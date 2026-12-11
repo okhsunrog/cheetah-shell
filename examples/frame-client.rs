@@ -142,6 +142,7 @@ fn main() -> anyhow::Result<()> {
         let surface = compositor.create_surface(&q, ());
         let xdg = wm.get_xdg_surface(&surface, &q, index);
         let top = xdg.get_toplevel(&q, index);
+        top.set_app_id("org.cheetah.FrameProbe".into());
         top.set_title("Frame callback probe".into());
         let mut file: File = tempfile::tempfile()?;
         let length = 200 * 400 * 4;
@@ -152,7 +153,9 @@ fn main() -> anyhow::Result<()> {
             let pixels: Vec<_> = (0..400)
                 .flat_map(|y| {
                     (0..200).flat_map(move |x| {
-                        let color = if x > 18 && x < 182 && (72..175).contains(&y) {
+                        let color = if y >= 376 {
+                            0xffeeeeee
+                        } else if x > 18 && x < 182 && (72..175).contains(&y) {
                             if (x - 22 - phase * 3).abs() < 3 {
                                 0xff9ed5de
                             } else {

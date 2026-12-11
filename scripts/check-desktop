@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-artifacts=${1:?usage: scripts/check-desktop ARTIFACT_DIRECTORY}
+artifacts=${1:?usage: scripts/check-desktop ARTIFACT_DIRECTORY [ROTATION] [reserved|edge]}
 rotation=${2:-0}
 case "$rotation" in
     0|180) width=411; height=891 ;;
@@ -13,7 +13,13 @@ artifacts=$(realpath "$artifacts")
 cargo build --locked --bin cheetah-shell --example frame-client
 # Keep the host desktop and its input devices out of this check.
 runtime=$(mktemp -d "${XDG_RUNTIME_DIR:?}/cheetah-check.XXXXXXXX")
-export XDG_RUNTIME_DIR=$runtime
+export XDG_RUNTIME_DIR=$runtime XDG_CONFIG_HOME=$runtime/config
+case "${3:-reserved}" in
+    edge) mkdir -p "$XDG_CONFIG_HOME/cheetah-shell"
+          echo org.cheetah.FrameProbe > "$XDG_CONFIG_HOME/cheetah-shell/edge-to-edge" ;;
+    reserved) ;;
+    *) echo "Expected edge or reserved" >&2; exit 2 ;;
+esac
 weston --backend=headless --renderer=gl --shell=kiosk-shell.so --width="$width" --height="$height" \
     --socket=display --idle-time=0 --no-config >"$artifacts/weston.log" 2>&1 &
 host_pid=$!
@@ -34,3 +40,10 @@ unset DISPLAY WAYLAND_SOCKET
 target=$(cargo metadata --no-deps --format-version 1 | jq -r .target_directory)
 timeout 25s "$target/debug/cheetah-shell" --rotation "$rotation" --check "$artifacts" \
     -- "$target/debug/examples/frame-client" 2>&1 | tee "$artifacts/shell.log"
+# Check the requested policy independently of the compositor's internal state.
+case "${3:-reserved}" in
+    edge) expected=636363 ;;
+    reserved) expected=EDEDED ;;
+esac
+magick "$artifacts/fullscreen.png" -crop "1x${height}+$((width/2))+0" +repage txt:- |
+    tail -n "$((height/6))" | rg -i "#${expected}" >/dev/null

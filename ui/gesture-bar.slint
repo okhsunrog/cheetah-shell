@@ -32,10 +32,6 @@ export component GestureBar inherits Window {
         text: root.capacity >= 0 ? "\{root.capacity}%" : "–"; font-size: 13px; color: white;
         vertical-alignment: center;
     }
-    Rectangle {
-        x: 32px; y: 40px; width: 116px; height: 16px; border-radius: 8px; background: #10202ba8;
-        Rectangle { x: 14px; y: 6px; width: 88px; height: 4px; border-radius: 2px; background: white; }
-    }
     Rectangle { x: 0px; y: 64px; width: 32px; height: 32px; border-radius: 16px; background: black; }
 
     in property <length> page-w: 411px;

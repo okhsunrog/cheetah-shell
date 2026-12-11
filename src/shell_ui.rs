@@ -182,7 +182,7 @@ pub fn render_bar(renderer: &GlesRenderer, atlas: Atlas) -> Result<ShellUi> {
             actions,
             apps: App::installed(),
             icons: HashMap::new(),
-            pins: pin_file()
+            pins: config_file("home-apps")
                 .and_then(|p| {
                     read_pins(&p)
                         .inspect_err(
@@ -268,12 +268,12 @@ pub struct ShellUi {
     gl: glow::Context,
     status: crate::status::Status,
 }
-fn pin_file() -> Option<PathBuf> {
+pub fn config_file(name: &str) -> Option<PathBuf> {
     let dir = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".config")))?;
-    Some(dir.join("cheetah-shell/home-apps"))
+    Some(dir.join("cheetah-shell").join(name))
 }
 fn read_pins(path: &Path) -> std::io::Result<Vec<String>> {
     match std::fs::read_to_string(path) {
@@ -431,7 +431,7 @@ impl ShellUi {
     }
     pub fn toggle_pin(&mut self, index: usize) -> Result<()> {
         let id = &self.apps[index].id;
-        let path = pin_file().ok_or_else(|| anyhow!("нет каталога конфигурации"))?;
+        let path = config_file("home-apps").ok_or_else(|| anyhow!("нет каталога конфигурации"))?;
         let dir = path.parent().unwrap();
         std::fs::create_dir_all(dir)?;
         // Serialize edits across concurrently running nested sessions.

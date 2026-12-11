@@ -35,6 +35,7 @@ impl Capture {
         mapping: &GlesMapping,
         size: Size<i32, Physical>,
         panel: &crate::panel::Panel,
+        edge_to_edge: bool,
     ) -> Result<()> {
         ensure!(
             size.w >= 200 && size.h >= 120,
@@ -79,49 +80,31 @@ impl Capture {
                 "missing status group"
             );
         }
-        ensure!(
-            pill.iter().all(|v| *v > 230),
-            "{name}: missing Slint pill: {pill:?}"
-        );
-        let corner = sample(size.w / 2 + 76, handle_y);
-        let edge = sample(panel.app.loc.x + panel.app.size.w / 12, handle_y);
         let background = [13, 23, 31];
         let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(&x, y)| x.abs_diff(y) <= 2);
-        // Texture corners are fully transparent, including over a live client.
-        if self.index == 0 {
-            ensure!(
-                !near(edge, background) && !near(corner, background),
-                "client missing behind transparent layer"
-            );
-        } else {
-            ensure!(
-                near(corner, background) && near(edge, background),
-                "held card did not expose background: {corner:?} {edge:?}"
-            );
-        }
+        let over_client = self.index == 0 && edge_to_edge;
+        let ink = if over_client { [99; 3] } else { [237; 3] };
+        ensure!(
+            near(pill, ink),
+            "{name}: wrong handle ink: {pill:?}, expected {ink:?}"
+        );
+        let edge = sample(panel.handle.loc.x - 3, handle_y);
+        let expected = if over_client { [238; 3] } else { background };
+        ensure!(
+            near(edge, expected),
+            "{name}: unexpected handle surround: {edge:?}, expected {expected:?}"
+        );
         if self.index > 0 {
             let x = size.w / 4;
             let margin = (panel.app.size.h as f64 * 0.11).round() as i32;
             let top = panel.app.loc.y + margin;
-            let bottom = panel.app.loc.y + panel.app.size.h - margin;
+            let bottom = top + (f64::from(panel.client_height(edge_to_edge)) * 0.78).round() as i32;
             ensure!(
                 near(sample(x, top - 2), background)
                     && !near(sample(x, top + 2), background)
                     && !near(sample(x, bottom - 2), background)
                     && near(sample(x, bottom + 2), background),
                 "{name}: card edges did not hold their expected positions"
-            );
-            // Dark translucent surround of the white line over the known background.
-            let expected = [16., 32., 43.].map(|c| c * 168. / 255.);
-            let blended = std::array::from_fn(|i| {
-                (expected[i] + f64::from(background[i]) * (1. - 168. / 255.)).round() as u8
-            });
-            ensure!(
-                near(
-                    sample(size.w / 2 + panel.handle.size.w * 50 / 180, handle_y),
-                    blended
-                ),
-                "{name}: wrong Slint alpha blend"
             );
         }
         let active = sample(

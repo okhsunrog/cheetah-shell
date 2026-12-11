@@ -24,6 +24,10 @@ Drag down from the status bar to open quick settings over an app, recents or hom
 
 The clock, battery and Wi-Fi indicators use the machine running the shell. The camera in the preview uses the Pixel 7 Pro panel profile. Resize the window to landscape to preview clockwise rotation. The binary also accepts `--rotation 0|90|180|270` before the client command. Closing the host window ends the session and its example client. The compositor prints its private socket name for other Wayland clients. Clients can submit shared-memory buffers or DMA-BUFs importable by the compositor GPU. GTK applications can bind the seat data device, and the launcher opens Chromium on the nested display with a session-specific profile.
 
+## Gesture navigation area
+
+Desktop apps get a 24 logical-pixel bottom inset by default. To let a window extend behind the gesture handle, put its exact Wayland app ID on a separate line in `$XDG_CONFIG_HOME/cheetah-shell/edge-to-edge` (default `~/.config/cheetah-shell/edge-to-edge`). For example, a file containing `firefox` enables edge-to-edge for Firefox. Blank lines and lines starting with `#` are ignored. Changes apply to open windows within five seconds. The compositor chooses the handle colour from the background beneath it. The status bar and camera keep their own safe area.
+
 ## Pixel renderer benchmarks
 
 [Pixel 7 Pro measurements and reproduction commands](docs/pixel-render-bench.md) cover Smithay GLES and Vulkan composition, the five Slint drawer renderer configurations and the live shell. Use `cheetah-shell --fullscreen` for an interactive nested session on a physical display.
@@ -35,6 +39,7 @@ Pass a directory for each run. Each check starts its own display, stores screens
 ```sh
 nix develop -c just check-desktop "$PWD/target/checks/weston"
 nix develop -c scripts/check-desktop "$PWD/target/checks/landscape" 90
+nix develop -c scripts/check-desktop "$PWD/target/checks/edge" 0 edge
 nix develop -c just check-pointer "$PWD/target/checks/pointer"
 nix develop -c cargo test --locked
 nix develop -c cargo clippy --locked --all-targets -- -D warnings

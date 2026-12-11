@@ -43,7 +43,18 @@ use smithay::{
     },
 };
 use std::{os::unix::fs::MetadataExt, sync::Arc};
+#[derive(Default)]
+struct EdgeToEdge(std::cell::Cell<bool>);
+pub fn edge_to_edge(surface: &WlSurface) -> bool {
+    smithay::wayland::compositor::with_states(surface, |state| {
+        state
+            .data_map
+            .get::<EdgeToEdge>()
+            .is_some_and(|flag| flag.0.get())
+    })
+}
 pub struct Server {
+    edge_apps: std::collections::HashSet<String>,
     compositor: CompositorState,
     shm: ShmState,
     seat: SeatState<Self>,
@@ -54,7 +65,7 @@ pub struct Server {
     pointer: PointerHandle<Self>,
     xdg: XdgShellState,
     active: Option<WlSurface>,
-    work_area: Option<(i32, i32)>,
+    work_area: Option<(i32, i32, i32)>,
     pub dirty: bool,
 }
 impl Server {
@@ -89,6 +100,7 @@ impl Server {
             pointer,
             active: None,
             work_area: None,
+            edge_apps: Default::default(),
             dirty: true,
         })
     }
@@ -192,15 +204,64 @@ impl Server {
             top.send_pending_configure();
         }
     }
-    pub fn configure_work_area(&mut self, w: i32, h: i32) {
-        if self.work_area == Some((w, h)) {
-            return;
+    pub fn reload_edge_apps(&mut self) -> bool {
+        let Some(path) = crate::shell_ui::config_file("edge-to-edge") else {
+            return false;
+        };
+        let contents = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => {
+                tracing::warn!(%e, path=%path.display(), "read edge-to-edge rules");
+                return false;
+            }
+        };
+        let rules = contents
+            .lines()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.starts_with('#'))
+            .map(str::to_owned)
+            .collect();
+        if self.edge_apps == rules {
+            return false;
         }
-        self.work_area = Some((w, h));
+        self.edge_apps = rules;
+        self.configure_windows();
+        true
+    }
+    pub fn configure_work_area(&mut self, panel: &crate::panel::Panel) {
+        let logical = |n: i32| (f64::from(n) / panel.pixels_per_logical).floor().max(1.) as i32;
+        let area = Some((
+            logical(panel.app.size.w),
+            logical(panel.client_height(false)),
+            logical(panel.client_height(true)),
+        ));
+        if self.work_area != area {
+            self.work_area = area;
+            self.configure_windows();
+        }
+    }
+    fn configure_windows(&self) {
         for top in self.xdg.toplevel_surfaces() {
-            top.with_pending_state(|s| s.size = Some((w, h).into()));
+            self.configure_window(top);
             top.send_pending_configure();
         }
+    }
+    fn configure_window(&self, top: &ToplevelSurface) {
+        let edge =
+            crate::session::app_id(top.wl_surface()).is_some_and(|id| self.edge_apps.contains(&id));
+        smithay::wayland::compositor::with_states(top.wl_surface(), |state| {
+            state
+                .data_map
+                .get_or_insert(EdgeToEdge::default)
+                .0
+                .set(edge);
+        });
+        top.with_pending_state(|s| {
+            s.size = self
+                .work_area
+                .map(|(w, h, full)| (w, if edge { full } else { h }).into())
+        });
     }
     pub fn surfaces(&self) -> Vec<WlSurface> {
         self.xdg
@@ -275,11 +336,16 @@ impl XdgShellHandler for Server {
         &mut self.xdg
     }
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
+        self.configure_window(&surface);
         surface.with_pending_state(|s| {
-            s.size = self.work_area.map(Into::into);
             s.states.set(xdg_toplevel::State::Maximized);
         });
         surface.send_configure();
+    }
+    fn app_id_changed(&mut self, surface: ToplevelSurface) {
+        self.configure_window(&surface);
+        surface.send_pending_configure();
+        self.dirty = true;
     }
     fn toplevel_destroyed(&mut self, _: ToplevelSurface) {
         self.dirty = true;

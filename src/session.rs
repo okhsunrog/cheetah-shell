@@ -16,7 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn app_id(s: &WlSurface) -> Option<String> {
+pub fn app_id(s: &WlSurface) -> Option<String> {
     with_states(s, |states| {
         states
             .data_map

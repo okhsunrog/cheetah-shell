@@ -128,10 +128,12 @@ fn main() -> Result<()> {
     };
     let initial = shell_ui::Atlas::new(&layout(backend.window_size()));
     let mut bar = shell_ui::render_bar(backend.renderer(), initial)?;
+    let mut scene = scene::Scene::new(backend.renderer())?;
     let mut session = session::Session::default();
     let mut display = Display::<Server>::new()?;
     let mut dh = display.handle();
     let mut server = Server::new(&dh, backend.renderer())?;
+    server.reload_edge_apps();
     let listener = ListeningSocket::bind_auto("cheetah-shell", 0..32)?;
     let socket = listener
         .socket_name()
@@ -229,9 +231,16 @@ fn main() -> Result<()> {
         let wait = next_status.saturating_duration_since(Instant::now());
         events.dispatch(Some(timeout.unwrap_or(wait).min(wait)), &mut input)?;
         for event in input.client_events.drain(..) {
+            let event = match event {
+                input::ClientPointer::Motion([x, y]) => {
+                    input::ClientPointer::Motion([x, y / input.client_height])
+                }
+                other => other,
+            };
             server.client_pointer(event, start.elapsed().as_millis() as u32);
         }
         if Instant::now() >= next_status {
+            input.redraw |= server.reload_edge_apps();
             input.redraw |= bar.refresh(backend.renderer())?;
             next_status = Instant::now() + Duration::from_secs(5);
         }
@@ -275,24 +284,18 @@ fn main() -> Result<()> {
         input.shelf_fraction = bar.atlas.shelf() as f64 / panel.app.size.h as f64;
         input.pins_top = bar.atlas.pins_top() as f64 / panel.app.size.h as f64;
         input.pins_height = (84. * bar.atlas.scale).round() / panel.app.size.h as f64;
-        input.handle_x = [panel.handle.loc.x, panel.handle.loc.x + panel.handle.size.w]
+        // Keep the gesture target generous independently of the visible ink.
+        let half_target = (90. * panel.pixels_per_logical).round() as i32;
+        input.handle_x = [size.w / 2 - half_target, size.w / 2 + half_target]
             .map(|x| f64::from(x - panel.app.loc.x) / f64::from(panel.app.size.w));
-        input.handle_top =
-            f64::from(panel.handle.loc.y - panel.app.loc.y) / f64::from(panel.app.size.h);
+        input.handle_top = 1. - 34. * panel.pixels_per_logical / f64::from(panel.app.size.h);
         input.viewport = [
             panel.app.loc.x as f64 / size.w as f64,
             panel.app.loc.y as f64 / size.h as f64,
             panel.app.size.w as f64 / size.w as f64,
             panel.app.size.h as f64 / size.h as f64,
         ];
-        server.configure_work_area(
-            (panel.app.size.w as f64 / panel.pixels_per_logical)
-                .floor()
-                .max(1.) as i32,
-            (panel.app.size.h as f64 / panel.pixels_per_logical)
-                .floor()
-                .max(1.) as i32,
-        );
+        server.configure_work_area(&panel);
         let mapped = server.surfaces();
         if mapped != surfaces {
             for surface in surfaces.iter().filter(|s| !mapped.contains(s)) {
@@ -321,18 +324,18 @@ fn main() -> Result<()> {
             bar.bar.set_launch_message("".into());
             bar.paint(backend.renderer())?;
         }
-        server.activate(
-            &dh,
-            input.lift.active_index().and_then(|i| surfaces.get(i)),
-            start.elapsed().as_millis() as u32,
-        );
+        let active = input.lift.active_index().and_then(|i| surfaces.get(i));
+        input.client_height =
+            f64::from(panel.client_height(active.is_some_and(server::edge_to_edge)))
+                / f64::from(panel.app.size.h);
+        server.activate(&dh, active, start.elapsed().as_millis() as u32);
         if bench && !surfaces.is_empty() {
             // Same fullscreen-to-overview trajectory on every run.
             input.lift.progress =
                 0.5 - 0.5 * (bench_frames.len() as f64 * std::f64::consts::TAU / 120.).cos();
         }
         let (renderer, mut target) = backend.bind()?;
-        let visible = scene::draw(renderer, &mut target, size, &surfaces, &bar, &input, &panel)?;
+        let visible = scene.draw(renderer, &mut target, &surfaces, &bar, &input, &panel)?;
         let mapping = if capture.is_some() && committed && !visible.is_empty() {
             Some(renderer.copy_framebuffer(
                 &target,
@@ -363,7 +366,13 @@ fn main() -> Result<()> {
         // after submitting the window surface.
         if let (Some(c), Some(mapping)) = (&mut capture, mapping) {
             let first = c.first();
-            c.record(backend.renderer(), &mapping, size, &panel)?;
+            c.record(
+                backend.renderer(),
+                &mapping,
+                size,
+                &panel,
+                server::edge_to_edge(&surfaces[visible[0]]),
+            )?;
             if first {
                 input.lift.down(0.5, 0.98, Instant::now());
                 input.lift.motion(0.5, 0.87, Instant::now());

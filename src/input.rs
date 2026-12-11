@@ -58,6 +58,7 @@ pub struct Input {
     contact: Option<Contact>,
     moved: bool,
     pub handle_top: f64,
+    pub client_height: f64,
     pub redraw: bool,
     pub close: bool,
 }
@@ -79,6 +80,7 @@ impl Input {
             contact: None,
             moved: false,
             handle_top: 1.,
+            client_height: 1.,
             redraw: true,
             close: false,
         }
@@ -91,6 +93,7 @@ impl Input {
         self.lift.active_index().is_some()
             && self.shade.position == 0.
             && self.drawer.position == 0.
+            && p[1] < self.client_height
             && p.iter().all(|v| (0. ..=1.).contains(v))
     }
     fn on_handle(&self, p: [f64; 2]) -> bool {

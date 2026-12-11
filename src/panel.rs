@@ -16,16 +16,25 @@ pub enum Rotation {
 }
 
 pub struct Panel {
+    pub output_size: Size<i32, Physical>,
     pub app: Rect,
     pub pixels_per_logical: f64,
     pub status: Rect,
     pub clock: Rect,
     pub indicators: Rect,
     pub handle: Rect,
+    pub navigation_height: i32,
     pub camera: Rect,
 }
 
 impl Panel {
+    pub fn client_height(&self, edge_to_edge: bool) -> i32 {
+        if edge_to_edge {
+            self.app.size.h
+        } else {
+            (self.app.size.h - self.navigation_height).max(1)
+        }
+    }
     pub fn new(size: Size<i32, Physical>, rotation: Rotation) -> Self {
         let (w, h) = (size.w, size.h);
         let landscape = matches!(rotation, Rotation::Right | Rotation::Left);
@@ -98,8 +107,11 @@ impl Panel {
         };
         let clock_w = dp(78.).min((clock_end - margin).max(0));
         let icons_w = dp(102.).min((w - margin - icons_start).max(0));
-        let handle_h = dp(32.);
+        let handle_w = dp(100.).clamp(1, w.max(1));
+        let handle_h = dp(4.).max(1);
         Self {
+            output_size: size,
+            navigation_height: dp(24.),
             pixels_per_logical: density,
             app: rect(
                 left,
@@ -111,9 +123,9 @@ impl Panel {
             clock: rect(margin, mid_y, clock_w, dp(32.)),
             indicators: rect(w - margin - icons_w, mid_y, icons_w, dp(32.)),
             handle: rect(
-                (w - dp(180.)) / 2,
-                h - bottom - handle_h - dp(2.),
-                dp(180.),
+                (w - handle_w) / 2,
+                h - bottom - handle_h - dp(9.),
+                handle_w,
                 handle_h,
             ),
             camera,

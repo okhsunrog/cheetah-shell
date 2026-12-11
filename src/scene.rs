@@ -5,151 +5,225 @@ use crate::{
 use anyhow::Result;
 use smithay::{
     backend::renderer::{
-        Color32F, Frame, Renderer,
+        Color32F, Frame, Offscreen, Renderer, Texture,
         element::{
             Kind,
             surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
             utils::{Relocate, RelocateRenderElement, RescaleRenderElement},
         },
-        gles::{GlesRenderer, GlesTarget, GlesTexture},
+        gles::{
+            GlesRenderer, GlesTarget, GlesTexProgram, GlesTexture, Uniform, UniformName,
+            UniformType, ffi,
+        },
         utils::draw_render_elements,
     },
     desktop::utils::bbox_from_surface_tree,
     reexports::wayland_server::protocol::wl_surface::WlSurface,
-    utils::{Physical, Rectangle, Scale, Size, Transform},
+    utils::{Rectangle, Scale, Transform},
 };
 
-/// Draw mapped cards and shell chrome. Return the visible trees for frame callbacks.
-pub fn draw(
-    renderer: &mut GlesRenderer,
-    target: &mut GlesTarget<'_>,
-    size: Size<i32, Physical>,
-    surfaces: &[WlSurface],
-    ui: &ShellUi,
-    input: &crate::Input,
-    panel: &Panel,
-) -> Result<Vec<usize>> {
-    let lift = &input.lift;
-    let shade = input.shade.position;
-    let a = ui.atlas;
-    let damage = Rectangle::from_size(size);
-    let mut elements = Vec::new();
-    let mut visible = Vec::new();
-    for (index, surface) in surfaces.iter().enumerate() {
-        let zoom = lift.scale();
-        let center = lift.center_x(index);
-        if shade >= 1.
-            || input.drawer.position >= 1.
-            || zoom < 0.001
-            || center + zoom / 2. <= 0.
-            || center - zoom / 2. >= 1.
-        {
-            continue;
-        }
-        let bounds = bbox_from_surface_tree(surface, (0, 0));
-        if !bounds.is_empty() {
-            visible.push(index);
-            let scale = Scale {
-                x: zoom * panel.app.size.w as f64 / bounds.size.w as f64,
-                y: zoom * panel.app.size.h as f64 / bounds.size.h as f64,
-            };
-            let loc = (
-                panel.app.loc.x as f64 + (center - zoom / 2.) * panel.app.size.w as f64,
-                panel.app.loc.y as f64
-                    + ((1. - zoom) / 2. + lift.card_offset(index)) * panel.app.size.h as f64,
-            );
-            let tree: Vec<WaylandSurfaceRenderElement<_>> = render_elements_from_surface_tree(
-                renderer,
-                surface,
-                (-bounds.loc.x, -bounds.loc.y),
-                1.,
-                1.,
-                Kind::Unspecified,
-            );
-            elements.extend(tree.into_iter().map(|elem| {
-                let scaled = RescaleRenderElement::from_element(elem, (0, 0).into(), scale);
-                RelocateRenderElement::from_element(
-                    scaled,
-                    (loc.0.round() as i32, loc.1.round() as i32),
-                    Relocate::Relative,
-                )
-            }));
-        }
-    }
-    let mut frame = renderer.render(target, size, Transform::Flipped180)?;
-    frame.clear(
-        Color32F::new(13. / 255., 23. / 255., 31. / 255., 1.),
-        &[damage],
-    )?;
-    let px = |dp: f64| (dp * a.scale).round() as i32;
-    let workspace = if surfaces.is_empty() {
-        1.
-    } else {
-        ((lift.progress - 0.55) / 0.45).clamp(0., 1.)
-    };
-    let home = if surfaces.is_empty() {
-        1.
-    } else {
-        (lift.progress - 1.).clamp(0., 1.)
-    };
-    if workspace > 0. {
-        blit(
-            &mut frame,
-            &ui.texture,
-            a.height,
-            crate::panel::rect(a.pw.max(px(240.)) + 1, 1, px(286.) - 2, px(292.) - 2),
-            panel.app,
-            workspace as f32,
+pub struct Scene {
+    program: GlesTexProgram,
+    samples: GlesTexture,
+}
+
+impl Scene {
+    pub fn new(renderer: &mut GlesRenderer) -> Result<Self> {
+        let program = renderer.compile_custom_texture_shader(
+            include_str!("handle.frag"),
+            &[
+                UniformName::new("dimensions", UniformType::_2f),
+                UniformName::new("adaptive", UniformType::_1f),
+            ],
         )?;
+        let samples =
+            renderer.create_buffer(smithay::backend::allocator::Fourcc::Abgr8888, (1, 1).into())?;
+        Ok(Self { program, samples })
     }
-    if home > 0. {
-        for (src_y, height, dst_y) in [(96., 112., px(18.)), (208., 84., a.pins_top())] {
-            let src = crate::panel::rect(0, px(src_y), a.pw, px(src_y + height) - px(src_y));
-            let dst =
-                crate::panel::rect(panel.app.loc.x, panel.app.loc.y + dst_y, a.pw, src.size.h);
-            blit(&mut frame, &ui.texture, a.height, src, dst, home as f32)?;
+    /// Draw mapped cards and shell chrome. Return the visible trees for frame callbacks.
+    pub fn draw(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        target: &mut GlesTarget<'_>,
+        surfaces: &[WlSurface],
+        ui: &ShellUi,
+        input: &crate::Input,
+        panel: &Panel,
+    ) -> Result<Vec<usize>> {
+        let size = panel.output_size;
+        let width = panel.handle.size.w;
+        if self.samples.size().w != width {
+            self.samples = renderer.create_buffer(
+                smithay::backend::allocator::Fourcc::Abgr8888,
+                (width, 1).into(),
+            )?;
         }
-    }
-    draw_render_elements(&mut frame, 1., &elements, &[panel.app])?;
-    // The suggestion row is the top of the same sheet as the catalog.
-    // Moving this cached texture keeps the live cards underneath it.
-    let shelf = f64::from(a.shelf()) * workspace;
-    let shown = (shelf + (f64::from(a.ph) - shelf) * input.drawer.position).round() as i32;
-    if shown > 0 {
-        let src = crate::panel::rect(0, a.top, a.pw, shown);
-        let dst = crate::panel::rect(panel.app.loc.x, panel.app.loc.y + a.ph - shown, a.pw, shown);
-        blit(&mut frame, &ui.texture, a.height, src, dst, 1.)?;
-    }
-    frame.draw_solid(
-        panel.status,
-        &[Rectangle::from_size(panel.status.size)],
-        Color32F::new(0.06, 0.10, 0.13, 1.),
-    )?;
-    let shown = (shade * panel.app.size.h as f64).round() as i32;
-    if shown > 0 {
-        let sample = crate::panel::rect(a.shade_x, a.shade_y, a.pw, shown);
-        let mut dst = panel.app;
-        dst.size.h = shown;
-        blit(&mut frame, &ui.texture, a.height, sample, dst, 1.)?;
-    }
-    let mut strip = |x: i32, y: i32, w: i32, h: i32, dst: Rect| -> Result<()> {
-        let px = |v: i32| (v as f64 * a.scale).round() as i32;
-        blit(
-            &mut frame,
-            &ui.texture,
-            a.height,
-            crate::panel::rect(px(x), px(y), px(x + w) - px(x), px(y + h) - px(y)),
-            dst,
+        let lift = &input.lift;
+        let shade = input.shade.position;
+        let a = ui.atlas;
+        let damage = Rectangle::from_size(size);
+        let mut elements = Vec::new();
+        let mut visible = Vec::new();
+        for (index, surface) in surfaces.iter().enumerate() {
+            let zoom = lift.scale();
+            let center = lift.center_x(index);
+            if shade >= 1.
+                || input.drawer.position >= 1.
+                || zoom < 0.001
+                || center + zoom / 2. <= 0.
+                || center - zoom / 2. >= 1.
+            {
+                continue;
+            }
+            let bounds = bbox_from_surface_tree(surface, (0, 0));
+            if !bounds.is_empty() {
+                visible.push(index);
+                let scale = Scale {
+                    x: zoom * panel.app.size.w as f64 / bounds.size.w as f64,
+                    y: zoom * f64::from(panel.client_height(crate::server::edge_to_edge(surface)))
+                        / bounds.size.h as f64,
+                };
+                let loc = (
+                    panel.app.loc.x as f64 + (center - zoom / 2.) * panel.app.size.w as f64,
+                    panel.app.loc.y as f64
+                        + ((1. - zoom) / 2. + lift.card_offset(index)) * panel.app.size.h as f64,
+                );
+                let tree: Vec<WaylandSurfaceRenderElement<_>> = render_elements_from_surface_tree(
+                    renderer,
+                    surface,
+                    (-bounds.loc.x, -bounds.loc.y),
+                    1.,
+                    1.,
+                    Kind::Unspecified,
+                );
+                elements.extend(tree.into_iter().map(|elem| {
+                    let scaled = RescaleRenderElement::from_element(elem, (0, 0).into(), scale);
+                    RelocateRenderElement::from_element(
+                        scaled,
+                        (loc.0.round() as i32, loc.1.round() as i32),
+                        Relocate::Relative,
+                    )
+                }));
+            }
+        }
+        let mut frame = renderer.render(target, size, Transform::Flipped180)?;
+        frame.clear(
+            Color32F::new(13. / 255., 23. / 255., 31. / 255., 1.),
+            &[damage],
+        )?;
+        let px = |dp: f64| (dp * a.scale).round() as i32;
+        let workspace = if surfaces.is_empty() {
+            1.
+        } else {
+            ((lift.progress - 0.55) / 0.45).clamp(0., 1.)
+        };
+        let home = if surfaces.is_empty() {
+            1.
+        } else {
+            (lift.progress - 1.).clamp(0., 1.)
+        };
+        if workspace > 0. {
+            blit(
+                &mut frame,
+                &ui.texture,
+                a.height,
+                crate::panel::rect(a.pw.max(px(240.)) + 1, 1, px(286.) - 2, px(292.) - 2),
+                panel.app,
+                workspace as f32,
+            )?;
+        }
+        if home > 0. {
+            for (src_y, height, dst_y) in [(96., 112., px(18.)), (208., 84., a.pins_top())] {
+                let src = crate::panel::rect(0, px(src_y), a.pw, px(src_y + height) - px(src_y));
+                let dst =
+                    crate::panel::rect(panel.app.loc.x, panel.app.loc.y + dst_y, a.pw, src.size.h);
+                blit(&mut frame, &ui.texture, a.height, src, dst, home as f32)?;
+            }
+        }
+        draw_render_elements(&mut frame, 1., &elements, &[panel.app])?;
+        // The suggestion row is the top of the same sheet as the catalog.
+        // Moving this cached texture keeps the live cards underneath it.
+        let shelf = f64::from(a.shelf()) * workspace;
+        let shown = (shelf + (f64::from(a.ph) - shelf) * input.drawer.position).round() as i32;
+        if shown > 0 {
+            let src = crate::panel::rect(0, a.top, a.pw, shown);
+            let dst =
+                crate::panel::rect(panel.app.loc.x, panel.app.loc.y + a.ph - shown, a.pw, shown);
+            blit(&mut frame, &ui.texture, a.height, src, dst, 1.)?;
+        }
+        frame.draw_solid(
+            panel.status,
+            &[Rectangle::from_size(panel.status.size)],
+            Color32F::new(0.06, 0.10, 0.13, 1.),
+        )?;
+        let shown = (shade * panel.app.size.h as f64).round() as i32;
+        if shown > 0 {
+            let sample = crate::panel::rect(a.shade_x, a.shade_y, a.pw, shown);
+            let mut dst = panel.app;
+            dst.size.h = shown;
+            blit(&mut frame, &ui.texture, a.height, sample, dst, 1.)?;
+        }
+        let mut strip = |x: i32, y: i32, w: i32, h: i32, dst: Rect| -> Result<()> {
+            let px = |v: i32| (v as f64 * a.scale).round() as i32;
+            blit(
+                &mut frame,
+                &ui.texture,
+                a.height,
+                crate::panel::rect(px(x), px(y), px(x + w) - px(x), px(y + h) - px(y)),
+                dst,
+                1.,
+            )
+        };
+        strip(0, 0, 78, 32, panel.clock)?;
+        strip(90, 0, 102, 32, panel.indicators)?;
+        // The nested output has no physical hole, so show the panel occlusion.
+        strip(0, 64, 32, 32, panel.camera)?;
+        let adaptive = surfaces
+            .iter()
+            .enumerate()
+            .any(|(i, s)| visible.contains(&i) && crate::server::edge_to_edge(s))
+            && shown < panel.app.size.h
+            && shelf == 0.
+            && input.drawer.position == 0.;
+        let handle = panel.handle;
+        if adaptive {
+            // Copy just the row under the handle before drawing it. GLES reads from the lower left.
+            let y = size.h - 1 - (handle.loc.y + handle.size.h / 2);
+            frame.with_context(|gl| unsafe {
+                let mut read_buffer = 0;
+                let mut framebuffer = 0;
+                gl.GetIntegerv(ffi::READ_BUFFER, &mut read_buffer);
+                gl.GetIntegerv(ffi::READ_FRAMEBUFFER_BINDING, &mut framebuffer);
+                gl.ReadBuffer(if framebuffer == 0 {
+                    ffi::BACK
+                } else {
+                    ffi::COLOR_ATTACHMENT0
+                });
+                let mut previous = 0;
+                gl.GetIntegerv(ffi::TEXTURE_BINDING_2D, &mut previous);
+                gl.BindTexture(ffi::TEXTURE_2D, self.samples.tex_id());
+                gl.CopyTexSubImage2D(ffi::TEXTURE_2D, 0, 0, 0, handle.loc.x, y, width, 1);
+                gl.BindTexture(ffi::TEXTURE_2D, previous as u32);
+                gl.ReadBuffer(read_buffer as u32);
+            })?;
+        }
+        frame.render_texture_from_to(
+            &self.samples,
+            Rectangle::from_size(self.samples.size()).to_f64(),
+            handle,
+            &[Rectangle::from_size(handle.size)],
+            &[],
+            Transform::Normal,
             1.,
-        )
-    };
-    strip(0, 0, 78, 32, panel.clock)?;
-    strip(90, 0, 102, 32, panel.indicators)?;
-    strip(0, 32, 180, 32, panel.handle)?;
-    // The nested output has no physical hole, so show the panel occlusion.
-    strip(0, 64, 32, 32, panel.camera)?;
-    let _sync = frame.finish()?;
-    Ok(visible)
+            Some(&self.program),
+            &[
+                Uniform::new("dimensions", (width as f32, handle.size.h as f32)),
+                Uniform::new("adaptive", f32::from(adaptive)),
+            ],
+        )?;
+        let _sync = frame.finish()?;
+        Ok(visible)
+    }
 }
 
 fn blit(
