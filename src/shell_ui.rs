@@ -18,8 +18,8 @@ use std::{
     rc::{Rc, Weak},
 };
 
-const WIDTH: i32 = 180;
-const HEIGHT: i32 = 32;
+const WIDTH: i32 = (240. * crate::panel::DEVICE_SCALE) as i32;
+pub const HEIGHT: i32 = (96. * crate::panel::DEVICE_SCALE) as i32;
 
 slint::include_modules!();
 
@@ -75,9 +75,9 @@ impl Platform for ShellPlatform {
     }
 }
 
-/// Rasterize the static bar once. The shared texture is subsequently sampled by
+/// Rasterize shell chrome into a shared texture subsequently sampled by
 /// Smithay. The two GL contexts isolate FemtoVG's state from the compositor.
-pub fn render_bar(renderer: &GlesRenderer) -> Result<GlesTexture> {
+pub fn render_bar(renderer: &GlesRenderer) -> Result<ShellUi> {
     let parent = renderer.egl_context();
     let context = EGLContext::new_shared(parent.display(), parent)?;
     unsafe {
@@ -139,19 +139,69 @@ pub fn render_bar(renderer: &GlesRenderer) -> Result<GlesTexture> {
         slint::platform::set_platform(Box::new(ShellPlatform(adapter.clone())))?;
         let bar = GestureBar::new()?;
         bar.show()?;
+        adapter
+            .window
+            .dispatch_event(WindowEvent::ScaleFactorChanged {
+                scale_factor: crate::panel::DEVICE_SCALE as f32,
+            });
         adapter.window.dispatch_event(WindowEvent::Resized {
-            size: adapter.size().to_logical(1.),
+            size: adapter.size().to_logical(crate::panel::DEVICE_SCALE as f32),
         });
+        let status = crate::status::Status::read();
+        apply_status(&bar, &status);
         adapter.renderer.render()?;
         // One-time publication across shared contexts. No per-frame CPU wait.
         gl.finish();
+        gl.bind_framebuffer(glow::FRAMEBUFFER, None);
         gl.delete_renderbuffer(stencil);
-        Ok(GlesTexture::from_raw(
+        let texture = GlesTexture::from_raw(
             renderer,
             Some(glow::RGBA8),
             false,
             texture.0.get(),
             (WIDTH, HEIGHT).into(),
-        ))
+        );
+        Ok(ShellUi {
+            adapter,
+            bar,
+            texture,
+            gl,
+            status,
+        })
+    }
+}
+
+pub struct ShellUi {
+    adapter: Rc<Adapter>,
+    bar: GestureBar,
+    pub texture: GlesTexture,
+    gl: glow::Context,
+    status: crate::status::Status,
+}
+fn apply_status(bar: &GestureBar, status: &crate::status::Status) {
+    bar.set_clock(status.clock.as_str().into());
+    bar.set_capacity(status.battery);
+    bar.set_charging(status.charging);
+    bar.set_wifi(status.wifi);
+}
+impl ShellUi {
+    pub fn refresh(&mut self, renderer: &GlesRenderer) -> Result<bool> {
+        let status = crate::status::Status::read();
+        if self.status == status {
+            return Ok(false);
+        }
+        // Retire Smithay's reads before writing the shared atlas, then publish
+        // the new contents before the compositor binds its context again.
+        unsafe {
+            renderer.egl_context().make_current()?;
+            self.gl.finish();
+        }
+        apply_status(&self.bar, &status);
+        self.adapter.renderer.render()?;
+        unsafe {
+            self.gl.finish();
+        }
+        self.status = status;
+        Ok(true)
     }
 }

@@ -38,7 +38,10 @@ fn main() -> Result<()> {
         match line.as_str() {
             "press" => pointer.button(time as u32, 0x110, ButtonState::Pressed),
             "release" => pointer.button(time as u32, 0x110, ButtonState::Released),
-            y => pointer.motion_absolute(time as u32, 200, y.parse()?, 400, 800),
+            coords => {
+                let (x, y) = coords.split_once(' ').unwrap_or(("200", coords));
+                pointer.motion_absolute(time as u32, x.parse()?, y.parse()?, 400, 800);
+            }
         }
         pointer.frame();
         queue.roundtrip(&mut Driver)?;

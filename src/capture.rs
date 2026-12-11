@@ -34,6 +34,7 @@ impl Capture {
         renderer: &mut GlesRenderer,
         mapping: &GlesMapping,
         size: Size<i32, Physical>,
+        panel: &crate::panel::Panel,
     ) -> Result<()> {
         ensure!(
             size.w >= 200 && size.h >= 120,
@@ -63,13 +64,27 @@ impl Capture {
             let i = y as usize * stride + x as usize * 4;
             pixels[i..i + 3].try_into().unwrap()
         };
-        let pill = sample(size.w / 2, size.h - 18);
+        let handle_y = panel.handle.loc.y + panel.handle.size.h / 2;
+        let pill = sample(size.w / 2, handle_y);
+        let cam = panel.camera;
+        ensure!(
+            sample(cam.loc.x + cam.size.w / 2, cam.loc.y + cam.size.h / 2) == [0; 3],
+            "camera mask missing"
+        );
+        for group in [panel.clock, panel.indicators] {
+            ensure!(
+                (group.loc.y..group.loc.y + group.size.h)
+                    .any(|y| (group.loc.x..group.loc.x + group.size.w)
+                        .any(|x| sample(x, y).iter().all(|v| *v > 200))),
+                "missing status group"
+            );
+        }
         ensure!(
             pill.iter().all(|v| *v > 230),
             "{name}: missing Slint pill: {pill:?}"
         );
-        let corner = sample(size.w / 2 + 76, size.h - 18);
-        let edge = sample(size.w / 32, size.h - 18);
+        let corner = sample(size.w / 2 + 76, handle_y);
+        let edge = sample(panel.app.loc.x + panel.app.size.w / 12, handle_y);
         let background = [13, 23, 31];
         let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(&x, y)| x.abs_diff(y) <= 2);
         // Texture corners are fully transparent, including over a live client.
@@ -86,8 +101,9 @@ impl Capture {
         }
         if self.index > 0 {
             let x = size.w / 4;
-            let top = (size.h as f64 * 0.11).round() as i32;
-            let bottom = size.h - top;
+            let margin = (panel.app.size.h as f64 * 0.11).round() as i32;
+            let top = panel.app.loc.y + margin;
+            let bottom = panel.app.loc.y + panel.app.size.h - margin;
             ensure!(
                 near(sample(x, top - 2), background)
                     && !near(sample(x, top + 2), background)
@@ -101,11 +117,17 @@ impl Capture {
                 (expected[i] + f64::from(background[i]) * (1. - 168. / 255.)).round() as u8
             });
             ensure!(
-                near(sample(size.w / 2 + 50, size.h - 18), blended),
+                near(
+                    sample(size.w / 2 + panel.handle.size.w * 50 / 180, handle_y),
+                    blended
+                ),
                 "{name}: wrong Slint alpha blend"
             );
         }
-        let active = sample(size.w / 2, size.h / 3);
+        let active = sample(
+            panel.app.loc.x + panel.app.size.w / 2,
+            panel.app.loc.y + panel.app.size.h / 3,
+        );
         ensure!(active[2] > 140, "missing client content: {active:?}");
         if self.index == 2 {
             ensure!(

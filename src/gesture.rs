@@ -1,94 +1,385 @@
-use std::time::{Duration, Instant};
+use std::{
+    collections::VecDeque,
+    time::{Duration, Instant},
+};
 
-const CARD_SCALE: f64 = 0.56;
-const EDGE_TRAVEL: f64 = (1. - CARD_SCALE) / 2.;
+const CARD: f64 = 0.56;
+const LIFT: f64 = (1. - CARD) / 2.;
+const HOLD: Duration = Duration::from_millis(220);
 
-/// Coordinates are fractions of the output, independent of host-window DPI.
+#[derive(Clone, Copy, PartialEq)]
+enum Axis {
+    Pending,
+    Vertical,
+    Horizontal,
+}
+
+struct Grab {
+    origin: [f64; 2],
+    last: [f64; 2],
+    anchor: [f64; 2],
+    still: Instant,
+    sample: Instant,
+    samples: VecDeque<(Instant, [f64; 2])>,
+    open: f64,
+    row: f64,
+    axis: Axis,
+    held: bool,
+}
+
+#[derive(Default)]
+struct Spring {
+    target: f64,
+    velocity: f64,
+}
+
+impl Spring {
+    // Exact critically damped step. Finger velocity is in axis units per second.
+    fn step(&mut self, value: &mut f64, dt: f64) -> bool {
+        let delta = *value - self.target;
+        let rate = self.velocity + 22. * delta;
+        let decay = (-22. * dt).exp();
+        *value = self.target + (delta + rate * dt) * decay;
+        self.velocity = (self.velocity - 22. * rate * dt) * decay;
+        if (*value - self.target).abs() < 0.0005 && self.velocity.abs() < 0.01 {
+            *value = self.target;
+            self.velocity = 0.;
+            false
+        } else {
+            true
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Destination {
+    #[default]
+    App,
+    Overview,
+    Home,
+}
+impl Destination {
+    fn progress(self) -> f64 {
+        match self {
+            Self::App => 0.,
+            Self::Overview => 1.,
+            Self::Home => 2.,
+        }
+    }
+}
+
+/// Positions are measured in app work-area widths and heights. Open goes from
+/// fullscreen (0) through overview (1) to the empty home surface (2).
 #[derive(Default)]
 pub struct Lift {
     pub progress: f64,
-    grab: Option<(f64, f64)>,
-    settle: Option<(Instant, f64, f64)>,
+    pub row: f64,
+    count: usize,
+    grab: Option<Grab>,
+    open_spring: Spring,
+    row_spring: Spring,
+    tick: Option<Instant>,
+    /// Stable mode to return to when a drag is cancelled.
+    mode: Destination,
 }
+
 impl Lift {
-    pub fn down(&mut self, y: f64) {
-        let bottom = (1. + self.scale()) / 2.;
-        if y >= 0.90 || (y - bottom).abs() < 0.06 {
-            self.settle = None;
-            self.grab = Some((y, self.progress));
+    pub fn reconcile(&mut self, count: usize, shift: f64) {
+        self.count = count;
+        let adjust = |x: f64| (x + shift).clamp(0., count.saturating_sub(1) as f64);
+        self.row = adjust(self.row);
+        self.row_spring.target = adjust(self.row_spring.target);
+        if let Some(grab) = &mut self.grab {
+            grab.row = adjust(grab.row);
         }
     }
-    pub fn motion(&mut self, y: f64) {
-        if let Some((origin, start)) = self.grab {
-            self.progress = (start + (origin - y) / EDGE_TRAVEL).clamp(0., 1.);
+
+    pub fn scale(&self) -> f64 {
+        (1. - (1. - CARD) * self.progress.min(1.)) * (2. - self.progress).clamp(0., 1.)
+    }
+    fn stride(&self) -> f64 {
+        self.scale().max(CARD) + 0.04
+    }
+    pub fn center_x(&self, index: usize) -> f64 {
+        0.5 + (index as f64 - self.row) * self.stride()
+    }
+    pub fn active_index(&self) -> Option<usize> {
+        (self.mode == Destination::App
+            && self.count > 0
+            && self.progress == 0.
+            && self.row.fract() == 0.)
+            .then_some(self.row as usize)
+    }
+    pub fn down(&mut self, x: f64, y: f64, now: Instant) {
+        let bottom = (1. + self.scale()) / 2.;
+        if self.grab.is_some()
+            || !(0. ..=1.).contains(&x)
+            || !(0. ..=1.).contains(&y)
+            || !(y >= 0.90 || (y - bottom).abs() < 0.06 || self.mode == Destination::Overview)
+        {
+            return;
+        }
+        self.tick = None;
+        self.grab = Some(Grab {
+            origin: [x, y],
+            last: [x, y],
+            anchor: [x, y],
+            still: now,
+            sample: now,
+            samples: VecDeque::from([(now, [x, y])]),
+            open: self.progress,
+            row: self.row,
+            axis: Axis::Pending,
+            held: false,
+        });
+    }
+    pub fn motion(&mut self, x: f64, y: f64, now: Instant) {
+        let stride = self.stride();
+        let Some(g) = &mut self.grab else { return };
+        let dx = x - g.origin[0];
+        let dy = y - g.origin[1];
+        if g.axis == Axis::Pending && dx.abs().max(dy.abs()) > 0.012 {
+            g.axis = if dx.abs() > dy.abs() * 1.2 {
+                Axis::Horizontal
+            } else {
+                Axis::Vertical
+            };
+        }
+        while g
+            .samples
+            .front()
+            .is_some_and(|(t, _)| now.duration_since(*t) > Duration::from_millis(100))
+        {
+            g.samples.pop_front();
+        }
+        g.samples.push_back((now, [x, y]));
+        g.last = [x, y];
+        g.sample = now;
+        if (x - g.anchor[0]).abs().max((y - g.anchor[1]).abs()) > 0.008 {
+            g.still = now;
+            g.anchor = [x, y];
+        }
+        match g.axis {
+            Axis::Vertical if !g.held => {
+                self.progress = if self.mode == Destination::Home && g.open >= 1. {
+                    (g.open + dy / LIFT).clamp(1., 2.)
+                } else {
+                    (g.open - dy / LIFT).clamp(0., 1.)
+                };
+            }
+            Axis::Horizontal => {
+                let position = g.row - dx / stride;
+                let edge = position.clamp(0., self.count.saturating_sub(1) as f64);
+                let past = position - edge;
+                self.row = edge + past / (2. + past.abs() * 6.);
+            }
+            _ => {}
         }
     }
     pub fn up(&mut self, now: Instant) {
-        if self.grab.take().is_some() {
-            self.settle = Some((now, self.progress, self.progress.round()));
+        self.animate(now);
+        let Some(g) = self.grab.take() else { return };
+        let mut speed = [0.; 2];
+        if now.duration_since(g.sample) <= Duration::from_millis(90)
+            && let Some(&(t, point)) = g.samples.front()
+        {
+            let dt = now.duration_since(t).as_secs_f64().max(0.008);
+            for (i, v) in speed.iter_mut().enumerate() {
+                *v = (g.last[i] - point[i]) / dt;
+            }
         }
+        let vx = if g.axis == Axis::Horizontal {
+            speed[0]
+        } else {
+            0.
+        };
+        let vy = if g.axis == Axis::Vertical && !g.held {
+            speed[1]
+        } else {
+            0.
+        };
+        let mut row = self.row.round();
+        let mode = match g.axis {
+            Axis::Pending if self.mode == Destination::Overview => {
+                let card = self.row + (g.last[0] - 0.5) / self.stride();
+                let index = card.round();
+                let on_card = (card - index).abs() * self.stride() <= self.scale() / 2.
+                    && (g.last[1] - 0.5).abs() <= self.scale() / 2.
+                    && index >= 0.
+                    && index < self.count as f64;
+                if on_card {
+                    row = index;
+                    Destination::App
+                } else {
+                    Destination::Home
+                }
+            }
+            Axis::Horizontal => {
+                let distance = self.row - g.row;
+                let rate = (-vx / self.stride()).clamp(-8., 8.);
+                row = (self.row + 0.24 * rate).round();
+                if self.mode == Destination::App {
+                    row = g.row.round()
+                        + if distance.abs() > 0.2 || rate.abs() > 0.9 {
+                            if rate.abs() > 0.9 {
+                                rate.signum()
+                            } else {
+                                distance.signum()
+                            }
+                        } else {
+                            0.
+                        };
+                }
+                self.mode
+            }
+            Axis::Vertical if g.held => Destination::Overview,
+            Axis::Vertical if self.mode == Destination::Home => {
+                if self.progress < 1.8 {
+                    Destination::Overview
+                } else {
+                    Destination::Home
+                }
+            }
+            Axis::Vertical if self.mode == Destination::Overview => {
+                if g.last[1] - g.origin[1] > 0.05 {
+                    Destination::App
+                } else {
+                    Destination::Overview
+                }
+            }
+            Axis::Vertical if self.progress >= 0.5 || (self.progress > 0.15 && vy < -0.8) => {
+                Destination::Home
+            }
+            _ => self.mode,
+        };
+        self.settle(
+            mode,
+            row,
+            [
+                -vx / self.stride(),
+                if self.mode == Destination::Home {
+                    vy / LIFT
+                } else {
+                    -vy / LIFT
+                },
+            ],
+            now,
+        );
+    }
+    fn settle(&mut self, mode: Destination, row: f64, velocity: [f64; 2], now: Instant) {
+        self.mode = mode;
+        self.open_spring = Spring {
+            target: mode.progress(),
+            velocity: velocity[1].clamp(-7., 7.),
+        };
+        self.row_spring = Spring {
+            target: row.clamp(0., self.count.saturating_sub(1) as f64),
+            velocity: velocity[0].clamp(-8., 8.),
+        };
+        self.tick = Some(now);
     }
     pub fn animate(&mut self, now: Instant) -> bool {
-        let Some((start, from, to)) = self.settle else {
+        if let Some(g) = &mut self.grab
+            && g.axis == Axis::Vertical
+            && !g.held
+            && self.mode == Destination::App
+            && self.progress >= 0.3
+            && now.duration_since(g.still) >= HOLD
+        {
+            g.held = true;
+            self.settle_hold(now);
+            return true;
+        }
+        let Some(previous) = self.tick else {
             return false;
         };
-        let t = (now.duration_since(start).as_secs_f64()
-            / Duration::from_millis(180).as_secs_f64())
-        .min(1.);
-        self.progress = to + (from - to) * (1. - t).powi(3);
-        if t == 1. {
-            self.settle = None;
-        }
+        let dt = now.duration_since(previous).as_secs_f64();
+        let open = self.open_spring.step(&mut self.progress, dt);
+        let row = self.row_spring.step(&mut self.row, dt);
+        self.progress = self.progress.clamp(0., 2.);
+        self.tick = (open || row).then_some(now);
         true
     }
-    pub fn settling(&self) -> bool {
-        self.settle.is_some()
+    fn settle_hold(&mut self, now: Instant) {
+        self.open_spring = Spring {
+            target: 1.,
+            velocity: 0.,
+        };
+        self.row_spring = Spring {
+            target: self.row.round(),
+            velocity: 0.,
+        };
+        self.tick = Some(now);
+    }
+    pub fn timeout(&self, now: Instant) -> Option<Duration> {
+        if self.tick.is_some() {
+            return Some(Duration::from_millis(8));
+        }
+        let g = self.grab.as_ref()?;
+        (self.mode == Destination::App
+            && g.axis == Axis::Vertical
+            && !g.held
+            && self.progress >= 0.3)
+            .then(|| (g.still + HOLD).saturating_duration_since(now))
     }
     pub fn cancel(&mut self) {
-        if let Some((_, start)) = self.grab.take() {
-            self.progress = start;
+        if let Some(g) = self.grab.take() {
+            self.settle(self.mode, g.row.round(), [0.; 2], Instant::now());
         }
     }
-    pub fn scale(&self) -> f64 {
-        1. - (1. - CARD_SCALE) * self.progress
-    }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn lower_edge_follows_finger_and_cancel_restores() {
-        let mut lift = Lift::default();
-        lift.down(0.98);
-        lift.motion(0.87);
-        assert!(((1. + lift.scale()) / 2. - 0.89).abs() < 1e-9);
-        lift.cancel();
-        assert_eq!(lift.progress, 0.);
+    fn deck() -> Lift {
+        let mut d = Lift::default();
+        d.reconcile(3, 0.);
+        d
     }
     #[test]
-    fn regrab_continues_at_displayed_position_and_closes_card() {
-        let now = Instant::now();
-        let mut lift = Lift::default();
-        lift.down(1.);
-        lift.motion(0.82);
-        lift.up(now);
-        lift.animate(now + Duration::from_millis(40));
-        let displayed = lift.progress;
-        let edge = (1. + lift.scale()) / 2.;
-        lift.down(edge);
-        lift.motion(edge);
-        assert_eq!(lift.progress, displayed);
-        lift.motion(1.);
-        lift.up(now);
-        lift.animate(now + Duration::from_millis(200));
-        assert_eq!(lift.progress, 0.);
+    fn held_lift_opens_without_another_input_event() {
+        let mut d = deck();
+        let t = Instant::now();
+        d.down(0.5, 0.98, t);
+        d.motion(0.5, 0.87, t + Duration::from_millis(50));
+        assert!(((1. + d.scale()) / 2. - 0.89).abs() < 1e-8);
+        d.animate(t + Duration::from_millis(280));
+        d.animate(t + Duration::from_secs(1));
+        assert_eq!(d.progress, 1.);
+        d.up(t + Duration::from_secs(1));
+        assert_eq!(d.mode, Destination::Overview);
     }
     #[test]
-    fn touch_outside_handle_does_not_move_card() {
-        let mut lift = Lift::default();
-        lift.down(0.5);
-        lift.motion(0.2);
-        lift.up(Instant::now());
-        assert_eq!(lift.progress, 0.);
+    fn fling_goes_home_and_a_new_contact_catches_the_row() {
+        let mut d = deck();
+        let t = Instant::now();
+        let end = t + Duration::from_millis(80);
+        d.down(0.5, 0.98, t);
+        d.motion(0.5, 0.80, end);
+        d.up(end);
+        assert_eq!(d.mode, Destination::Home);
+        let mut d = deck();
+        d.down(0.9, 0.98, t);
+        d.motion(0.55, 0.98, end);
+        d.up(end);
+        d.animate(end + Duration::from_millis(30));
+        let caught = d.row;
+        d.down(0.5, 0.98, end + Duration::from_millis(40));
+        d.animate(end + Duration::from_secs(1));
+        assert_eq!(d.row, caught);
+    }
+    #[test]
+    fn cancelled_drag_returns_and_an_outside_touch_is_ignored() {
+        let mut d = deck();
+        let t = Instant::now();
+        d.down(0.5, 0.4, t);
+        d.motion(0.5, 0.1, t);
+        assert_eq!(d.progress, 0.);
+        d.down(0.5, 0.98, t);
+        d.motion(0.5, 0.82, t);
+        d.cancel();
+        d.animate(t + Duration::from_secs(2));
+        assert_eq!(d.progress, 0.);
     }
 }

@@ -1,17 +1,38 @@
+// A texture atlas. Smithay places each strip in the output's safe area.
 export component GestureBar inherits Window {
-    preferred-width: 180px;
-    preferred-height: 32px;
+    preferred-width: 240px; preferred-height: 96px;
     background: transparent;
+    in property <string> clock;
+    in property <int> capacity: -1;
+    in property <bool> wifi;
+    in property <bool> charging;
+    Text {
+        x: 2px; y: 0px; width: 76px; height: 32px;
+        text: root.clock; font-size: 15px; font-weight: 600; color: white;
+        vertical-alignment: center;
+    }
+    Image {
+        x: 92px; y: 6px; width: 19px; height: 19px;
+        source: root.wifi ? @image-url("icons/wifi.svg") : @image-url("icons/wifi-off.svg");
+        accessible-label: root.wifi ? "Wi-Fi connected" : "Wi-Fi disconnected";
+    }
     Rectangle {
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        width: 116px; height: 16px; border-radius: 8px;
-        background: #10202ba8;
+        x: 118px; y: 10px; width: 22px; height: 12px; border-radius: 3px;
+        border-width: 1.5px; border-color: white;
         Rectangle {
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            width: 88px; height: 4px; border-radius: 2px;
-            background: #ffffff;
+            x: 3px; y: 3px; width: 16px * max(0, root.capacity) / 100; height: 6px;
+            border-radius: 1px; background: root.charging ? #8cebc4 : white;
         }
     }
+    Rectangle { x: 141px; y: 13px; width: 2px; height: 6px; border-radius: 1px; background: white; }
+    Text {
+        x: 148px; y: 0px; width: 45px; height: 32px;
+        text: root.capacity >= 0 ? "\{root.capacity}%" : "–"; font-size: 13px; color: white;
+        vertical-alignment: center;
+    }
+    Rectangle {
+        x: 32px; y: 40px; width: 116px; height: 16px; border-radius: 8px; background: #10202ba8;
+        Rectangle { x: 14px; y: 6px; width: 88px; height: 4px; border-radius: 2px; background: white; }
+    }
+    Rectangle { x: 0px; y: 64px; width: 32px; height: 32px; border-radius: 16px; background: black; }
 }

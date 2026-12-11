@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 anyhow = "1.0.105"
+chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 glow = "0.18.0"
 png = "0.18.1"
 slint = { version = "1.20.0", default-features = false, features = ["std", "compat-1-2", "renderer-femtovg"], path = ".deps/slint/api/rs/slint" }

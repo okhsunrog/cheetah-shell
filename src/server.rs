@@ -26,6 +26,8 @@ pub struct Server {
     shm: ShmState,
     seat: SeatState<Self>,
     xdg: XdgShellState,
+    active: Option<WlSurface>,
+    work_area: Option<(i32, i32)>,
     pub dirty: bool,
 }
 impl Server {
@@ -35,6 +37,8 @@ impl Server {
             shm: ShmState::new::<Self>(dh, vec![]),
             xdg: XdgShellState::new::<Self>(dh),
             seat: SeatState::new(),
+            active: None,
+            work_area: None,
             dirty: true,
         }
     }
@@ -44,11 +48,39 @@ impl Server {
         }
         Ok(())
     }
-    pub fn surface(&self) -> Option<WlSurface> {
+    pub fn activate(&mut self, active: Option<&WlSurface>) {
+        if self.active.as_ref() == active {
+            return;
+        }
+        self.active = active.cloned();
+        for top in self.xdg.toplevel_surfaces() {
+            top.with_pending_state(|s| {
+                if Some(top.wl_surface()) == active {
+                    s.states.set(xdg_toplevel::State::Activated);
+                } else {
+                    s.states.unset(xdg_toplevel::State::Activated);
+                }
+            });
+            top.send_pending_configure();
+        }
+    }
+    pub fn configure_work_area(&mut self, w: i32, h: i32) {
+        if self.work_area == Some((w, h)) {
+            return;
+        }
+        self.work_area = Some((w, h));
+        for top in self.xdg.toplevel_surfaces() {
+            top.with_pending_state(|s| s.size = Some((w, h).into()));
+            top.send_pending_configure();
+        }
+    }
+    pub fn surfaces(&self) -> Vec<WlSurface> {
         self.xdg
             .toplevel_surfaces()
-            .last()
+            .iter()
             .map(|t| t.wl_surface().clone())
+            .filter(|s| !smithay::desktop::utils::bbox_from_surface_tree(s, (0, 0)).is_empty())
+            .collect()
     }
 }
 #[derive(Default)]
@@ -93,7 +125,8 @@ impl XdgShellHandler for Server {
     }
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
         surface.with_pending_state(|s| {
-            s.states.set(xdg_toplevel::State::Activated);
+            s.size = self.work_area.map(Into::into);
+            s.states.set(xdg_toplevel::State::Maximized);
         });
         surface.send_configure();
     }

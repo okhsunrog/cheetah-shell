@@ -2,13 +2,19 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 artifacts=${1:?usage: scripts/check-desktop ARTIFACT_DIRECTORY}
+rotation=${2:-0}
+case "$rotation" in
+    0|180) width=411; height=891 ;;
+    90|270) width=891; height=411 ;;
+    *) echo "Invalid rotation $rotation" >&2; exit 2 ;;
+esac
 mkdir -p "$artifacts"
 artifacts=$(realpath "$artifacts")
 cargo build --locked --bin cheetah-shell --example frame-client
 # Keep the host desktop and its input devices out of this check.
 runtime=$(mktemp -d "${XDG_RUNTIME_DIR:?}/cheetah-check.XXXXXXXX")
 export XDG_RUNTIME_DIR=$runtime
-weston --backend=headless --renderer=gl --shell=kiosk-shell.so --width=400 --height=800 \
+weston --backend=headless --renderer=gl --shell=kiosk-shell.so --width="$width" --height="$height" \
     --socket=display --idle-time=0 --no-config >"$artifacts/weston.log" 2>&1 &
 host_pid=$!
 cleanup() {
@@ -26,5 +32,5 @@ done
 export WAYLAND_DISPLAY=display
 unset DISPLAY WAYLAND_SOCKET
 target=$(cargo metadata --no-deps --format-version 1 | jq -r .target_directory)
-timeout 25s "$target/debug/cheetah-shell" --check "$artifacts" \
+timeout 25s "$target/debug/cheetah-shell" --rotation "$rotation" --check "$artifacts" \
     -- "$target/debug/examples/frame-client" 2>&1 | tee "$artifacts/shell.log"

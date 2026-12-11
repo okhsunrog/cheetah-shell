@@ -1,8 +1,11 @@
-use crate::gesture::Lift;
+use crate::{
+    gesture::Lift,
+    panel::{Panel, Rect},
+};
 use anyhow::Result;
 use smithay::{
     backend::renderer::{
-        Color32F, Frame, Renderer, Texture,
+        Color32F, Frame, Renderer,
         element::{
             Kind,
             surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
@@ -16,29 +19,35 @@ use smithay::{
     utils::{Physical, Rectangle, Scale, Size, Transform},
 };
 
-/// Composite a client tree and the cached Slint layer into the supplied output.
-/// Returns whether client content contributed to the frame.
+/// Draw mapped cards and shell chrome. Return the visible trees for frame callbacks.
 pub fn draw(
     renderer: &mut GlesRenderer,
     target: &mut GlesTarget<'_>,
     size: Size<i32, Physical>,
-    surface: Option<&WlSurface>,
+    surfaces: &[WlSurface],
     bar: &GlesTexture,
     lift: &Lift,
-) -> Result<bool> {
+    panel: &Panel,
+) -> Result<Vec<usize>> {
     let damage = Rectangle::from_size(size);
     let mut elements = Vec::new();
-    if let Some(surface) = surface {
+    let mut visible = Vec::new();
+    for (index, surface) in surfaces.iter().enumerate() {
+        let zoom = lift.scale();
+        let center = lift.center_x(index);
+        if zoom < 0.001 || center + zoom / 2. <= 0. || center - zoom / 2. >= 1. {
+            continue;
+        }
         let bounds = bbox_from_surface_tree(surface, (0, 0));
         if !bounds.is_empty() {
-            let zoom = lift.scale();
+            visible.push(index);
             let scale = Scale {
-                x: zoom * size.w as f64 / bounds.size.w as f64,
-                y: zoom * size.h as f64 / bounds.size.h as f64,
+                x: zoom * panel.app.size.w as f64 / bounds.size.w as f64,
+                y: zoom * panel.app.size.h as f64 / bounds.size.h as f64,
             };
             let loc = (
-                (1. - zoom) * size.w as f64 / 2.,
-                (1. - zoom) * size.h as f64 / 2.,
+                panel.app.loc.x as f64 + (center - zoom / 2.) * panel.app.size.w as f64,
+                panel.app.loc.y as f64 + (1. - zoom) * panel.app.size.h as f64 / 2.,
             );
             let tree: Vec<WaylandSurfaceRenderElement<_>> = render_elements_from_surface_tree(
                 renderer,
@@ -63,18 +72,42 @@ pub fn draw(
         Color32F::new(13. / 255., 23. / 255., 31. / 255., 1.),
         &[damage],
     )?;
-    draw_render_elements(&mut frame, 1., &elements, &[damage])?;
-    let bar_size: Size<i32, Physical> = (bar.size().w, bar.size().h).into();
-    frame.render_texture_at(
-        bar,
-        ((size.w - bar_size.w) / 2, size.h - bar_size.h - 2).into(),
-        1,
-        1.,
-        Transform::Flipped180,
-        &[Rectangle::from_size(bar_size)],
-        &[],
-        1.,
+    draw_render_elements(&mut frame, 1., &elements, &[panel.app])?;
+    frame.draw_solid(
+        panel.status,
+        &[Rectangle::from_size(panel.status.size)],
+        Color32F::new(0.06, 0.10, 0.13, 1.),
     )?;
+    let mut strip = |x: i32, y: i32, w: i32, h: i32, dst: Rect| -> Result<()> {
+        if dst.is_empty() {
+            return Ok(());
+        }
+        let scale = crate::panel::DEVICE_SCALE;
+        let src = Rectangle::new(
+            (
+                x as f64 * scale,
+                crate::shell_ui::HEIGHT as f64 - (y + h) as f64 * scale,
+            )
+                .into(),
+            (w as f64 * scale, h as f64 * scale).into(),
+        );
+        Frame::render_texture_from_to(
+            &mut frame,
+            bar,
+            src,
+            dst,
+            &[Rectangle::from_size(dst.size)],
+            &[],
+            Transform::Flipped180,
+            1.,
+        )?;
+        Ok(())
+    };
+    strip(0, 0, 78, 32, panel.clock)?;
+    strip(90, 0, 102, 32, panel.indicators)?;
+    strip(0, 32, 180, 32, panel.handle)?;
+    // The nested output has no physical hole, so show the panel occlusion.
+    strip(0, 64, 32, 32, panel.camera)?;
     let _sync = frame.finish()?;
-    Ok(!elements.is_empty())
+    Ok(visible)
 }

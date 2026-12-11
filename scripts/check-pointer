@@ -47,28 +47,33 @@ for ((i=0; i<100; i++)); do
     sleep 0.05
 done
 grep -qx ready "$artifacts/pointer.log"
-"$target/debug/cheetah-shell" -- "$target/debug/examples/frame-client" >"$artifacts/shell.log" 2>&1 &
+"$target/debug/cheetah-shell" -- "$target/debug/examples/frame-client" --pair >"$artifacts/shell.log" 2>&1 &
 shell_pid=$!
 # Wait for the mapped client, then for each expected transition. Sampling
 # the captured host pixels avoids guessing startup or animation durations.
 await_frame() {
-    local name=$1 state=$2 pixel probe=14,22
-    if [[ $name == released ]]; then probe=1,1; fi
+    local name=$1 state=$2 probe=$3 pixel
     for ((i=0; i<60; i++)); do
         kill -0 "$shell_pid" || { cat "$artifacts/shell.log" >&2; return 1; }
         timeout 4s grim -o HEADLESS-1 "$artifacts/$name.png"
         pixel=$(magick "$artifacts/$name.png" -format "%[hex:p{$probe}]" info:)
         case "$state:${pixel:0:6}" in
-            full:254956|full:2B5261|held:0D171F) return 0 ;;
+            blue:254956|blue:2B5261|gap:0D171F|purple:45794E|purple:4B6279) return 0 ;;
         esac
         sleep 0.04
     done
     echo "$name: unexpected output pixel $pixel" >&2
     return 1
 }
-await_frame fullscreen full
-printf '%s\n' 790 press 740 >&3
-await_frame held held
+await_frame fullscreen blue 14,96
+printf '%s\n' 790 press 675 >&3
+# The neighbouring live tree enters at the right side before release.
+await_frame overview purple 330,495
 echo release >&3
-await_frame released full
-echo 'Pointer drag, hold and return verified on the host output.'
+printf '%s\n' '330 469' press '70 469' release >&3
+await_frame scrolled purple 200,500
+printf '%s\n' '200 469' press release >&3
+await_frame opened purple 14,96
+printf '%s\n' '65 783' press '320 783' release >&3
+await_frame switched blue 14,96
+echo 'Hold, live neighbour, carousel, tap-to-open and bottom-bar switch verified.'

@@ -10,20 +10,27 @@ use wayland_client::{
 };
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 
-struct Client {
+struct Window {
     surface: wl_surface::WlSurface,
     buffers: Vec<wl_buffer::WlBuffer>,
     frame: usize,
+}
+struct Client {
+    windows: Vec<Window>,
     running: bool,
 }
 impl Client {
-    fn draw(&mut self, q: &QueueHandle<Self>) {
-        self.surface
-            .attach(Some(&self.buffers[self.frame % self.buffers.len()]), 0, 0);
-        self.surface.damage(0, 0, 200, 400);
-        self.surface.frame(q, ());
-        self.surface.commit();
-        self.frame += 1;
+    fn draw(&mut self, index: usize, q: &QueueHandle<Self>) {
+        let window = &mut self.windows[index];
+        window.surface.attach(
+            Some(&window.buffers[window.frame % window.buffers.len()]),
+            0,
+            0,
+        );
+        window.surface.damage(0, 0, 200, 400);
+        window.surface.frame(q, index);
+        window.surface.commit();
+        window.frame += 1;
     }
 }
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Client {
@@ -56,31 +63,35 @@ impl Dispatch<xdg_wm_base::XdgWmBase, ()> for Client {
         }
     }
 }
-impl Dispatch<xdg_surface::XdgSurface, ()> for Client {
+impl Dispatch<xdg_surface::XdgSurface, usize> for Client {
     fn event(
         s: &mut Self,
         surface: &xdg_surface::XdgSurface,
         event: xdg_surface::Event,
-        _: &(),
+        index: &usize,
         _: &Connection,
         q: &QueueHandle<Self>,
     ) {
         if let xdg_surface::Event::Configure { serial } = event {
             surface.ack_configure(serial);
-            s.draw(q);
+            if s.windows[*index].frame == 0 {
+                s.draw(*index, q);
+            } else {
+                s.windows[*index].surface.commit();
+            }
         }
     }
 }
-impl Dispatch<wl_callback::WlCallback, ()> for Client {
+impl Dispatch<wl_callback::WlCallback, usize> for Client {
     fn event(
         s: &mut Self,
         _: &wl_callback::WlCallback,
         _: wl_callback::Event,
-        _: &(),
+        index: &usize,
         _: &Connection,
         q: &QueueHandle<Self>,
     ) {
-        s.draw(q);
+        s.draw(*index, q);
     }
 }
 impl Dispatch<xdg_toplevel::XdgToplevel, ()> for Client {
@@ -104,48 +115,65 @@ fn main() -> anyhow::Result<()> {
     let compositor: wl_compositor::WlCompositor = globals.bind(&q, 1..=4, ())?;
     let shm: wl_shm::WlShm = globals.bind(&q, 1..=1, ())?;
     let wm: xdg_wm_base::XdgWmBase = globals.bind(&q, 1..=1, ())?;
-    let surface = compositor.create_surface(&q, ());
-    let xdg = wm.get_xdg_surface(&surface, &q, ());
-    let top = xdg.get_toplevel(&q, ());
-    top.set_title("Frame callback probe".into());
-    let mut file: File = tempfile::tempfile()?;
-    let length = 200 * 400 * 4;
-    const PHASES: i32 = 48;
-    for phase in 0..PHASES {
-        let level = phase.min(PHASES - phase) as u32;
-        let accent = 0xff297aa0_u32 + (level << 8);
-        let pixels: Vec<_> = (0..400)
-            .flat_map(|y| {
-                (0..200).flat_map(move |x| {
-                    let color = if x > 18 && x < 182 && (72..175).contains(&y) {
-                        if (x - 22 - phase * 3).abs() < 3 {
-                            0xff9ed5de
-                        } else {
-                            accent
-                        }
-                    } else if (y / 38 + x / 50) % 2 == 0 {
-                        0xff254956
-                    } else {
-                        0xff2b5261
-                    };
-                    color.to_ne_bytes()
-                })
-            })
-            .collect();
-        file.write_all(&pixels)?;
-    }
-    let pool = shm.create_pool(file.as_fd(), length * PHASES, &q, ());
-    let buffers = (0..PHASES)
-        .map(|phase| length * phase)
-        .map(|offset| pool.create_buffer(offset, 200, 400, 800, wl_shm::Format::Xrgb8888, &q, ()))
-        .collect();
     let mut s = Client {
-        surface,
-        buffers,
-        frame: 0,
+        windows: Vec::new(),
         running: true,
     };
-    s.surface.commit();
+    let count = if std::env::args().any(|arg| arg == "--pair") {
+        2
+    } else {
+        1
+    };
+    for index in 0..count {
+        let surface = compositor.create_surface(&q, ());
+        let xdg = wm.get_xdg_surface(&surface, &q, index);
+        let top = xdg.get_toplevel(&q, ());
+        top.set_title("Frame callback probe".into());
+        let mut file: File = tempfile::tempfile()?;
+        let length = 200 * 400 * 4;
+        const PHASES: i32 = 48;
+        for phase in 0..PHASES {
+            let level = phase.min(PHASES - phase) as u32;
+            let accent = 0xff297aa0_u32 + (level << 8);
+            let pixels: Vec<_> = (0..400)
+                .flat_map(|y| {
+                    (0..200).flat_map(move |x| {
+                        let color = if x > 18 && x < 182 && (72..175).contains(&y) {
+                            if (x - 22 - phase * 3).abs() < 3 {
+                                0xff9ed5de
+                            } else {
+                                accent
+                            }
+                        } else if (y / 38 + x / 50) % 2 == 0 {
+                            0xff254956
+                        } else {
+                            0xff2b5261
+                        };
+                        let color = if index == 1 {
+                            color ^ 0x00603018
+                        } else {
+                            color
+                        };
+                        color.to_ne_bytes()
+                    })
+                })
+                .collect();
+            file.write_all(&pixels)?;
+        }
+        let pool = shm.create_pool(file.as_fd(), length * PHASES, &q, ());
+        let buffers = (0..PHASES)
+            .map(|phase| length * phase)
+            .map(|offset| {
+                pool.create_buffer(offset, 200, 400, 800, wl_shm::Format::Xrgb8888, &q, ())
+            })
+            .collect();
+        surface.commit();
+        s.windows.push(Window {
+            surface,
+            buffers,
+            frame: 0,
+        });
+    }
     while s.running {
         queue.blocking_dispatch(&mut s)?;
     }
