@@ -208,6 +208,9 @@ fn main() -> Result<()> {
         .min();
         let wait = next_status.saturating_duration_since(Instant::now());
         events.dispatch(Some(timeout.unwrap_or(wait).min(wait)), &mut input)?;
+        for event in input.client_events.drain(..) {
+            server.client_pointer(event, start.elapsed().as_millis() as u32);
+        }
         if Instant::now() >= next_status {
             input.redraw |= bar.refresh(backend.renderer())?;
             next_status = Instant::now() + Duration::from_secs(5);
@@ -247,6 +250,8 @@ fn main() -> Result<()> {
         let damage = Rectangle::from_size(size);
         let panel = layout(size);
         bar.resize(shell_ui::Atlas::new(&panel), backend.renderer())?;
+        input.handle_x = [panel.handle.loc.x, panel.handle.loc.x + panel.handle.size.w]
+            .map(|x| f64::from(x - panel.app.loc.x) / f64::from(panel.app.size.w));
         input.handle_top =
             f64::from(panel.handle.loc.y - panel.app.loc.y) / f64::from(panel.app.size.h);
         input.viewport = [
@@ -291,7 +296,10 @@ fn main() -> Result<()> {
             bar.bar.set_launch_message("".into());
             bar.paint(backend.renderer())?;
         }
-        server.activate(input.lift.active_index().and_then(|i| surfaces.get(i)));
+        server.activate(
+            input.lift.active_index().and_then(|i| surfaces.get(i)),
+            start.elapsed().as_millis() as u32,
+        );
         let (renderer, mut target) = backend.bind()?;
         let visible = scene::draw(renderer, &mut target, size, &surfaces, &bar, &input, &panel)?;
         let mapping = if capture.is_some() && committed && !visible.is_empty() {

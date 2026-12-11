@@ -1,7 +1,15 @@
+use crate::input::ClientPointer;
 use smithay::{
     backend::renderer::utils::on_commit_buffer_handler,
     delegate_compositor, delegate_seat, delegate_shm, delegate_xdg_shell,
-    input::{Seat, SeatHandler, SeatState, pointer::CursorImageStatus},
+    desktop::{
+        WindowSurfaceType,
+        utils::{bbox_from_surface_tree, under_from_surface_tree},
+    },
+    input::{
+        Seat, SeatHandler, SeatState,
+        pointer::{ButtonEvent, CursorImageStatus, MotionEvent, PointerHandle},
+    },
     reexports::{
         wayland_protocols::xdg::shell::server::xdg_toplevel,
         wayland_server::{
@@ -10,7 +18,7 @@ use smithay::{
             protocol::{wl_buffer::WlBuffer, wl_seat::WlSeat, wl_surface::WlSurface},
         },
     },
-    utils::Serial,
+    utils::{SERIAL_COUNTER, Serial},
     wayland::{
         buffer::BufferHandler,
         compositor::{CompositorClientState, CompositorHandler, CompositorState},
@@ -25,6 +33,7 @@ pub struct Server {
     compositor: CompositorState,
     shm: ShmState,
     seat: SeatState<Self>,
+    pointer: PointerHandle<Self>,
     xdg: XdgShellState,
     active: Option<WlSurface>,
     work_area: Option<(i32, i32)>,
@@ -32,11 +41,14 @@ pub struct Server {
 }
 impl Server {
     pub fn new(dh: &DisplayHandle) -> Self {
+        let mut seat = SeatState::new();
+        let pointer = seat.new_wl_seat(dh, "seat0").add_pointer();
         Self {
             compositor: CompositorState::new::<Self>(dh),
             shm: ShmState::new::<Self>(dh, vec![]),
             xdg: XdgShellState::new::<Self>(dh),
-            seat: SeatState::new(),
+            seat,
+            pointer,
             active: None,
             work_area: None,
             dirty: true,
@@ -58,10 +70,64 @@ impl Server {
             top.send_close();
         }
     }
-    pub fn activate(&mut self, active: Option<&WlSurface>) {
+    pub fn client_pointer(&mut self, event: ClientPointer, time: u32) {
+        let pointer = self.pointer.clone();
+        let serial = SERIAL_COUNTER.next_serial();
+        match event {
+            ClientPointer::Motion(p) => {
+                let Some(root) = self.active.as_ref() else {
+                    return;
+                };
+                // Invert the transform used by scene::draw, including an
+                // off-origin root and any input region on its subsurfaces.
+                let bounds = bbox_from_surface_tree(root, (0, 0));
+                let location = (
+                    f64::from(bounds.loc.x) + p[0] * f64::from(bounds.size.w),
+                    f64::from(bounds.loc.y) + p[1] * f64::from(bounds.size.h),
+                )
+                    .into();
+                let focus = under_from_surface_tree(root, location, (0, 0), WindowSurfaceType::ALL)
+                    .map(|(surface, origin)| (surface, origin.to_f64()));
+                pointer.motion(
+                    self,
+                    focus,
+                    &MotionEvent {
+                        location,
+                        serial,
+                        time,
+                    },
+                );
+            }
+            ClientPointer::Leave => {
+                pointer.motion(
+                    self,
+                    None,
+                    &MotionEvent {
+                        location: (-1., -1.).into(),
+                        serial,
+                        time,
+                    },
+                );
+            }
+            ClientPointer::Button(state) => {
+                pointer.button(
+                    self,
+                    &ButtonEvent {
+                        button: 0x110,
+                        state,
+                        serial,
+                        time,
+                    },
+                );
+            }
+        }
+        pointer.frame(self);
+    }
+    pub fn activate(&mut self, active: Option<&WlSurface>, time: u32) {
         if self.active.as_ref() == active {
             return;
         }
+        self.client_pointer(ClientPointer::Leave, time);
         self.active = active.cloned();
         for top in self.xdg.toplevel_surfaces() {
             top.with_pending_state(|s| {

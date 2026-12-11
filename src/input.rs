@@ -14,8 +14,14 @@ pub enum ShellEvent {
     Page(i32),
     Key(String),
 }
+pub enum ClientPointer {
+    Motion([f64; 2]),
+    Leave,
+    Button(ButtonState),
+}
 enum Contact {
-    Navigation,
+    Navigation { tap_at: Option<[f64; 2]> },
+    Client,
     Home([f64; 2]),
     Shade { start: [f64; 2], open: bool },
 }
@@ -23,6 +29,8 @@ pub struct Input {
     pub lift: Lift,
     pub shade: Shade,
     pub events: Vec<ShellEvent>,
+    pub client_events: Vec<ClientPointer>,
+    pub handle_x: [f64; 2],
     pub viewport: [f64; 4],
     pointer: [f64; 2],
     touch_slot: Option<TouchSlot>,
@@ -38,6 +46,8 @@ impl Input {
             lift: Lift::default(),
             shade: Shade::default(),
             events: vec![],
+            client_events: vec![],
+            handle_x: [0., 1.],
             viewport: [0., 0., 1., 1.],
             pointer: [0.; 2],
             touch_slot: None,
@@ -52,6 +62,14 @@ impl Input {
         let [l, t, w, h] = self.viewport;
         [(x - l) / w, (y - t) / h]
     }
+    fn over_app(&self, p: [f64; 2]) -> bool {
+        self.lift.active_index().is_some()
+            && self.shade.position == 0.
+            && p.iter().all(|v| (0. ..=1.).contains(v))
+    }
+    fn on_handle(&self, p: [f64; 2]) -> bool {
+        p[1] >= self.handle_top && (self.handle_x[0]..=self.handle_x[1]).contains(&p[0])
+    }
     fn down(&mut self, p: [f64; 2], now: Instant) {
         if self.contact.is_some() {
             return;
@@ -59,13 +77,24 @@ impl Input {
         self.moved = false;
         self.contact = Some(if p[1] < 0. || self.shade.captures(p[1]) {
             let open = self.shade.position >= 0.99;
+            self.client_events.push(ClientPointer::Leave);
             self.shade.begin(p[1], now);
             Contact::Shade { start: p, open }
         } else if self.lift.home_visible() && p[1] < self.handle_top {
             Contact::Home(p)
+        } else if self.over_app(p) && p[1] < self.handle_top {
+            self.client_events.extend([
+                ClientPointer::Motion(p),
+                ClientPointer::Button(ButtonState::Pressed),
+            ]);
+            Contact::Client
         } else {
+            // Keep bottom-edge drags for navigation, including those starting
+            // beside the handle. A stationary tap there belongs to the client.
+            let tap_at = (self.over_app(p) && !self.on_handle(p)).then_some(p);
+            self.client_events.push(ClientPointer::Leave);
             self.lift.down(p[0], p[1], now);
-            Contact::Navigation
+            Contact::Navigation { tap_at }
         });
     }
     fn motion(&mut self, p: [f64; 2], now: Instant) {
@@ -75,12 +104,27 @@ impl Input {
                 start
             }
             Some(Contact::Home(start)) => start,
-            Some(Contact::Navigation) => {
+            Some(Contact::Client) => {
+                self.client_events.push(ClientPointer::Motion(p));
+                return;
+            }
+            Some(Contact::Navigation { tap_at }) => {
+                if let Some(start) = tap_at {
+                    self.moved |= (p[0] - start[0]).abs().max((p[1] - start[1]).abs()) > 0.012;
+                }
                 self.lift.motion(p[0], p[1], now);
                 self.redraw = true;
                 return;
             }
-            None => return,
+            None => {
+                self.client_events
+                    .push(if self.over_app(p) && !self.on_handle(p) {
+                        ClientPointer::Motion(p)
+                    } else {
+                        ClientPointer::Leave
+                    });
+                return;
+            }
         };
         self.moved |= (start[0] - p[0]).abs() > 0.025 || (start[1] - p[1]).abs() > 0.016;
     }
@@ -103,15 +147,31 @@ impl Input {
                         .push(ShellEvent::Page(if p[0] < start[0] { 1 } else { -1 }));
                 }
             }
-            Some(Contact::Navigation) => self.lift.up(now),
+            Some(Contact::Navigation { tap_at }) => {
+                self.lift.up(now);
+                if tap_at.is_some() && !self.moved {
+                    self.client_events.extend([
+                        ClientPointer::Motion(p),
+                        ClientPointer::Button(ButtonState::Pressed),
+                        ClientPointer::Button(ButtonState::Released),
+                    ]);
+                }
+            }
+            Some(Contact::Client) => self
+                .client_events
+                .push(ClientPointer::Button(ButtonState::Released)),
             None => {}
         }
         self.redraw = true;
     }
     fn cancel(&mut self, now: Instant) {
+        self.client_events.push(ClientPointer::Leave);
         match self.contact.take() {
+            Some(Contact::Client) => self
+                .client_events
+                .push(ClientPointer::Button(ButtonState::Released)),
             Some(Contact::Shade { .. }) => self.shade.cancel(now),
-            Some(Contact::Navigation) => self.lift.cancel(),
+            Some(Contact::Navigation { .. }) => self.lift.cancel(),
             _ => {}
         }
         self.touch_slot = None;
@@ -143,6 +203,7 @@ impl Input {
             {
                 self.touch_slot = None;
                 self.up(now);
+                self.client_events.push(ClientPointer::Leave);
             }
             WinitEvent::Input(InputEvent::TouchCancel { event })
                 if self.touch_slot == Some(event.slot()) =>
@@ -192,5 +253,62 @@ impl Input {
             _ => {}
         }
         self.redraw |= old != (self.shade.position, self.lift.progress, self.lift.row);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tap_beside_the_handle_reaches_the_app_but_a_bottom_swipe_does_not() {
+        let now = Instant::now();
+        let mut input = Input::new();
+        input.lift.reconcile(1, 0.);
+        input.handle_top = 0.96;
+        input.handle_x = [0.35, 0.65];
+        input.pointer = [0.91, 0.98];
+        input.down(input.pointer, now);
+        input.up(now);
+        assert!(matches!(
+            input.client_events.as_slice(),
+            [
+                ClientPointer::Leave,
+                ClientPointer::Motion([0.91, 0.98]),
+                ClientPointer::Button(ButtonState::Pressed),
+                ClientPointer::Button(ButtonState::Released)
+            ]
+        ));
+
+        input.client_events.clear();
+        input.down(input.pointer, now);
+        input.pointer = [0.90, 0.68];
+        input.motion(input.pointer, now);
+        input.up(now);
+        assert!(matches!(
+            input.client_events.as_slice(),
+            [ClientPointer::Leave]
+        ));
+    }
+
+    #[test]
+    fn pressing_in_content_immediately_delivers_motion_and_button_and_cancel_releases_it() {
+        let now = Instant::now();
+        let mut input = Input::new();
+        input.lift.reconcile(1, 0.);
+        input.pointer = [0.9, 0.8];
+        input.down(input.pointer, now);
+        input.motion([0.8, 0.7], now);
+        input.cancel(now);
+        assert!(matches!(
+            input.client_events.as_slice(),
+            [
+                ClientPointer::Motion([0.9, 0.8]),
+                ClientPointer::Button(ButtonState::Pressed),
+                ClientPointer::Motion([0.8, 0.7]),
+                ClientPointer::Leave,
+                ClientPointer::Button(ButtonState::Released)
+            ]
+        ));
     }
 }
