@@ -79,3 +79,21 @@ controller sampling and OLED scanline/light response.
 | 115 | 16.892 ms | 26.152 ms | 28.219 ms | 56/115 |
 
 This initial full-frame composition path misses the 16.67 ms target at p95.
+
+## Screen-on idle power
+
+On the same Pixel, the max77759 buck was switched to force-discharge for
+both samples. The battery gauge then measured actual discharge while USB
+remained connected. The charger was restored to auto and the shell to
+Cheetah after the run. Both launchers showed their own home screen at
+backlight setting 1023. Each measurement used 27 one-second samples after
+a 12 s settling period. Power is the mean of instantaneous battery current
+times voltage; ± denotes the sample standard deviation.
+
+| Session | Mean ± SD |
+| --- | ---: |
+| Cheetah Shell, native GLES | 2.915 ± 0.225 W |
+| Phosh + Phoc | 3.077 ± 0.182 W |
+
+This is one short sequential run including the different launcher images
+on an OLED panel. It cannot isolate compositor overhead from display load.
