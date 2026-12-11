@@ -145,3 +145,6 @@ delegate_compositor!(Server);
 delegate_shm!(Server);
 delegate_xdg_shell!(Server);
 delegate_seat!(Server);
+
+impl smithay::wayland::output::OutputHandler for Server {}
+smithay::delegate_output!(Server);

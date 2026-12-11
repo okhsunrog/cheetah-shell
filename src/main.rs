@@ -23,7 +23,7 @@ use smithay::{
         winit::{self},
     },
     desktop::utils::send_frames_surface_tree,
-    output::{Output, PhysicalProperties, Subpixel},
+    output::{Mode as OutputMode, Output, PhysicalProperties, Subpixel},
     reexports::{
         calloop::{EventLoop, Interest, Mode, PostAction, generic::Generic},
         wayland_server::{Display, ListeningSocket},
@@ -136,6 +136,24 @@ fn main() -> Result<()> {
             model: "desktop".into(),
         },
     );
+    let mut output_size = backend.window_size();
+    let configure_output = |size, refresh| {
+        let mode = OutputMode { size, refresh };
+        let old_mode = output.current_mode();
+        output.change_current_state(Some(mode), None, None, None);
+        output.set_preferred(mode);
+        if let Some(old) = old_mode.filter(|old| *old != mode) {
+            output.delete_mode(old);
+        }
+    };
+    let host_refresh = |window: &Window| {
+        window
+            .current_monitor()
+            .and_then(|m| m.refresh_rate_millihertz())
+            .unwrap_or(60_000) as i32
+    };
+    configure_output(output_size, host_refresh(backend.window()));
+    output.create_global::<Server>(&dh);
     let _child = Spawned(if let Some((program, args)) = command.split_first() {
         Some(
             Command::new(program)
@@ -217,6 +235,10 @@ fn main() -> Result<()> {
         if size.w == 0 || size.h == 0 {
             continue;
         }
+        if size != output_size {
+            configure_output(size, host_refresh(backend.window()));
+            output_size = size;
+        }
         let damage = Rectangle::from_size(size);
         let panel = layout(size);
         bar.resize(shell_ui::Atlas::new(&panel), backend.renderer())?;
@@ -238,6 +260,12 @@ fn main() -> Result<()> {
         );
         let mapped = server.surfaces();
         if mapped != surfaces {
+            for surface in surfaces.iter().filter(|s| !mapped.contains(s)) {
+                output.leave(surface);
+            }
+            for surface in mapped.iter().filter(|s| !surfaces.contains(s)) {
+                output.enter(surface);
+            }
             // Keep the nearest surviving window under the finger when a client exits.
             let anchor = surfaces
                 .iter()

@@ -75,6 +75,33 @@ impl App {
     }
     pub fn launch(&self, socket: &OsStr) -> Result<Child> {
         let mut cmd = Command::new(&self.argv[0]);
+        // A running desktop instance accepts launches over its profile socket,
+        // even when WAYLAND_DISPLAY points to our nested compositor.
+        let executable = Path::new(&self.argv[0]).file_name().and_then(OsStr::to_str);
+        if matches!(
+            (self.id.as_str(), executable),
+            (
+                "google-chrome",
+                Some("google-chrome" | "google-chrome-stable")
+            ) | ("code", Some("code"))
+        ) {
+            let data = std::env::var_os("XDG_DATA_HOME")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+                .context("locate nested application profiles")?;
+            let profile = data
+                .join("cheetah-shell/profiles")
+                .join(socket)
+                .join(&self.id);
+            std::fs::create_dir_all(&profile).context("create nested application profile")?;
+            let mut profile_arg = std::ffi::OsString::from("--user-data-dir=");
+            profile_arg.push(profile);
+            cmd.arg("--ozone-platform=wayland").arg(profile_arg);
+            if self.id == "code" {
+                cmd.env_remove("VSCODE_IPC_HOOK_CLI");
+            }
+        }
         cmd.args(&self.argv[1..])
             .env("WAYLAND_DISPLAY", socket)
             .env_remove("WAYLAND_SOCKET")

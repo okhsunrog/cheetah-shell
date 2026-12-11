@@ -56,6 +56,7 @@ impl Session {
                     .is_some_and(|c| c.pid as u32 == *pid)
         });
         if let Some(index) = index {
+            tracing::info!(desktop_id = %id, window_app_id = ?app_id(&windows[index]), "launcher window mapped");
             input.lift.open_app(index, Instant::now());
             self.launch = None;
             true

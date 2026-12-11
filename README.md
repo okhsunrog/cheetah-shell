@@ -12,7 +12,7 @@ nix develop -c just home
 
 Run `nix develop` from the repository root on a fresh checkout. It links the patched Slint and Smithay sources under `.deps` for Cargo. The Smithay winit patch forwards the host keyboard layout’s logical keys and text to the launcher. The runtime, UI compiler and renderer come from the same upstream `master` revision pinned in `flake.lock`. To test a newer master, run `nix flake update slint`, enter the development shell again and run the desktop checks below. Refresh `Cargo.lock` with `cargo build` if dependencies changed.
 
-The home screen reads installed XDG desktop entries. Tap an icon to launch it on the private Wayland display. Tap the search field and type with the host keyboard to filter by name. Swipe sideways or use the page arrows to browse.
+The home screen reads installed XDG desktop entries. Tap an icon to launch it on the private Wayland display. Tap the search field and type with the host keyboard to filter by name. Swipe sideways or use the page arrows to browse. The native Google Chrome and VS Code launchers use Wayland and keep separate persistent user data under `$XDG_DATA_HOME/cheetah-shell/profiles/<socket>/` (default base `~/.local/share`). This lets them run alongside a desktop instance.
 
 Drag down from the status bar to open quick settings over an app, recents or home. Release midway to settle, or flick to open or close. Swipe up, tap the bottom handle or press Escape to dismiss. The Wi-Fi tile controls NetworkManager via `nmcli`. The sound tile toggles the default PipeWire sink via `wpctl`. Both report availability from the machine running the shell. The notification area is a placeholder for this phase.
 
