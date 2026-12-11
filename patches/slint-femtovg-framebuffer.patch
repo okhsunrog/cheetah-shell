@@ -1,0 +1,27 @@
+--- a/internal/renderers/femtovg/opengl.rs
++++ b/internal/renderers/femtovg/opengl.rs
+@@ -60,6 +60,11 @@
+         width: NonZeroU32,
+         height: NonZeroU32,
+     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>>;
++    /// Transfer an FBO in the current GL context to the renderer. FemtoVG
++    /// deletes it with the canvas; the caller retains its color texture.
++    #[cfg(not(target_arch = "wasm32"))]
++    fn take_framebuffer(&self) -> Option<NonZeroU32> { None }
++
+     /// Returns the address of the OpenGL function specified by name, or a null pointer if the
+     /// function does not exist.
+     fn get_proc_address(&self, name: &std::ffi::CStr) -> *const std::ffi::c_void;
+@@ -176,3 +181,12 @@
++        #[cfg(not(target_arch = "wasm32"))]
++        let gl_renderer = {
++            let mut renderer = gl_renderer;
++            if let Some(framebuffer) = opengl_context.take_framebuffer() {
++                renderer.set_screen_target(Some(glow::NativeFramebuffer(framebuffer)));
++            }
++            renderer
++        };
++
+         let femtovg_canvas = femtovg::Canvas::new_with_text_context(
+             gl_renderer,
+             crate::font_cache::FONT_CACHE.with(|cache| cache.borrow().text_context.clone()),

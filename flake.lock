@@ -18,7 +18,25 @@
     },
     "root": {
       "inputs": {
-        "nixpkgs": "nixpkgs"
+        "nixpkgs": "nixpkgs",
+        "slint": "slint"
+      }
+    },
+    "slint": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1797019231,
+        "narHash": "sha256-dH06enpAE6mVj6fIhOraoTGDxTlIUbZh/IyxKXgtbzc=",
+        "owner": "slint-ui",
+        "repo": "slint",
+        "rev": "493992dee393306d114c80d6ee4d17c9108b9957",
+        "type": "github"
+      },
+      "original": {
+        "owner": "slint-ui",
+        "ref": "master",
+        "repo": "slint",
+        "type": "github"
       }
     }
   },

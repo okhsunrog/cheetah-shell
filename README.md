@@ -10,6 +10,8 @@ From a Linux Wayland desktop with graphics drivers installed, run:
 nix develop -c just demo
 ```
 
+Run `nix develop` from the repository root on a fresh checkout. It links the patched Slint source at `.deps/slint` for Cargo. The runtime, UI compiler and renderer come from the same upstream `master` revision pinned in `flake.lock`. To test a newer master, run `nix flake update slint`, enter the development shell again and run the desktop checks below. Refresh `Cargo.lock` with `cargo build` if dependencies changed.
+
 Hold the left mouse button near the bottom edge and drag upwards. Stop partway and watch the moving stripe in the client. Release to settle at the nearer endpoint. Grab the lower edge of the card and drag it down to return. Closing the host window ends the session and its example client.
 
 The example client runs as a separate process on the compositor's private Wayland socket. Its two-dimensional pattern makes movement and scaling visible. Its animated stripe advances only after a frame callback. The compositor prints its socket name for experiments with other SHM clients.
