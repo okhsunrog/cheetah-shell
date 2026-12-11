@@ -11,6 +11,6 @@ check-desktop artifacts:
 check-pointer artifacts:
     scripts/check-pointer "{{artifacts}}"
 
-# Start directly on the home screen with the installed application catalog.
+# Open the home workspace. Swipe up to browse installed applications.
 home:
     cargo run --locked --bin cheetah-shell

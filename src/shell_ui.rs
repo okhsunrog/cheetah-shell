@@ -15,12 +15,13 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     ffi::{CStr, c_void},
+    io::Write,
     num::NonZeroU32,
-    path::Path,
+    path::{Path, PathBuf},
     rc::{Rc, Weak},
 };
 
-use crate::{launcher::App, panel::Panel, settings::Toggle};
+use crate::{input::Layer, launcher::App, panel::Panel, settings::Toggle};
 /// Two cached pages share an atlas with the system bars. Pack along the short
 /// axis so both portrait and landscape fit the GPU's texture limits.
 #[derive(Clone, Copy, PartialEq)]
@@ -38,11 +39,12 @@ impl Atlas {
     pub fn new(p: &Panel) -> Self {
         let scale = p.pixels_per_logical;
         let (pw, ph) = (p.app.size.w, p.app.size.h);
-        let top = (96. * scale).ceil() as i32;
+        let top = (292. * scale).ceil() as i32;
         let (shade_x, shade_y) = if pw < ph { (pw, top) } else { (0, top + ph) };
         Self {
             scale,
-            width: (shade_x + pw).max((240. * scale).ceil() as i32),
+            width: (shade_x + pw)
+                .max(pw.max((240. * scale).ceil() as i32) + (286. * scale).ceil() as i32),
             height: shade_y + ph,
             pw,
             ph,
@@ -51,11 +53,19 @@ impl Atlas {
             shade_y,
         }
     }
+    pub fn shelf(&self) -> i32 {
+        (128. * self.scale).min(f64::from(self.ph) * 0.21).round() as i32
+    }
+    pub fn pins_top(&self) -> i32 {
+        (150. * self.scale).min(f64::from(self.ph) * 0.43).round() as i32
+    }
 }
 pub enum Action {
     Search,
     Page(i32),
     Launch(usize),
+    Pin(usize),
+    Expand,
     Toggle(Toggle),
     Close,
 }
@@ -153,6 +163,7 @@ pub fn render_bar(renderer: &GlesRenderer, atlas: Atlas) -> Result<ShellUi> {
                 bar.$name(move |$($arg),*| queue.borrow_mut().push($action));
             }};
         }
+        on!(on_expand() => Action::Expand);
         on!(on_search(_query) => Action::Search);
         on!(on_turn(n) => Action::Page(n));
         on!(on_launch(i) => Action::Launch(i as usize));
@@ -171,7 +182,16 @@ pub fn render_bar(renderer: &GlesRenderer, atlas: Atlas) -> Result<ShellUi> {
             actions,
             apps: App::installed(),
             icons: HashMap::new(),
-            visible: Vec::new(),
+            pins: pin_file()
+                .and_then(|p| {
+                    read_pins(&p)
+                        .inspect_err(
+                            |e| tracing::warn!(path = %p.display(), "read home shortcuts: {e}"),
+                        )
+                        .ok()
+                })
+                .unwrap_or_default(),
+            recent: Vec::new(),
         };
         ui.configure();
         ui.paint(renderer)?;
@@ -240,12 +260,27 @@ pub struct ShellUi {
     pub actions: Rc<RefCell<Vec<Action>>>,
     pub apps: Vec<App>,
     icons: HashMap<String, slint::Image>,
-    pub visible: Vec<usize>,
+    pins: Vec<String>,
+    recent: Vec<usize>,
     adapter: Rc<Adapter>,
     pub bar: GestureBar,
     pub texture: GlesTexture,
     gl: glow::Context,
     status: crate::status::Status,
+}
+fn pin_file() -> Option<PathBuf> {
+    let dir = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".config")))?;
+    Some(dir.join("cheetah-shell/home-apps"))
+}
+fn read_pins(path: &Path) -> std::io::Result<Vec<String>> {
+    match std::fs::read_to_string(path) {
+        Ok(contents) => Ok(contents.lines().map(str::to_owned).take(5).collect()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
 }
 fn apply_status(bar: &GestureBar, status: &crate::status::Status) {
     bar.set_date(chrono::Local::now().format("%d.%m.%Y").to_string().into());
@@ -284,13 +319,15 @@ impl ShellUi {
         self.bar.set_page_y(logical(a.top));
         self.bar.set_shade_x(logical(a.shade_x));
         self.bar.set_shade_y(logical(a.shade_y));
+        self.bar.set_shelf_height(logical(a.shelf()));
+        self.update_rows();
         self.update_page(self.bar.get_page());
     }
     pub fn update_page(&mut self, page: i32) {
         let width = self.bar.get_page_w();
         let height = self.bar.get_page_h();
         let columns = ((width - 32.) / 92.).floor().clamp(1., 9.) as usize;
-        let grid_y = if height < 520. { 108. } else { 231. };
+        let grid_y = self.bar.get_shelf_height() + 114.;
         let rows = ((height - grid_y - 78.) / 85.).floor().clamp(1., 12.) as usize;
         let count = columns * rows;
         let q = self.bar.get_query().to_lowercase();
@@ -303,13 +340,19 @@ impl ShellUi {
             .collect();
         let pages = found.len().div_ceil(count).max(1);
         let page = page.clamp(0, pages as i32 - 1);
-        self.visible = found
+        let visible: Vec<_> = found
             .into_iter()
             .skip(page as usize * count)
             .take(count)
             .collect();
-        let tiles: Vec<_> = self
-            .visible
+        let tiles = self.tiles(&visible);
+        self.bar.set_apps(tiles);
+        self.bar.set_page(page);
+        self.bar.set_pages(pages as i32);
+        self.bar.set_columns(columns as i32);
+    }
+    fn tiles(&mut self, indices: &[usize]) -> slint::ModelRc<AppTile> {
+        let tiles: Vec<_> = indices
             .iter()
             .map(|&i| {
                 let app = &self.apps[i];
@@ -335,6 +378,7 @@ impl ShellUi {
                     })
                     .unwrap_or_default();
                 AppTile {
+                    app_index: i as i32,
                     title: app.name.as_str().into(),
                     initial: app.name.chars().take(1).collect::<String>().into(),
                     has_icon: icon.size().width > 0,
@@ -342,11 +386,78 @@ impl ShellUi {
                 }
             })
             .collect();
-        self.bar
-            .set_apps(Rc::new(slint::VecModel::from(tiles)).into());
-        self.bar.set_page(page);
-        self.bar.set_pages(pages as i32);
-        self.bar.set_columns(columns as i32);
+        Rc::new(slint::VecModel::from(tiles)).into()
+    }
+    fn update_rows(&mut self) {
+        let pins: Vec<_> = self
+            .pins
+            .iter()
+            .filter_map(|id| self.apps.iter().position(|a| a.id == *id))
+            .collect();
+        let tiles = self.tiles(&pins);
+        self.bar.set_shortcuts(tiles);
+        // Prefer apps used this session, then familiar installed apps on a cold start.
+        let mut suggestions = self.recent.clone();
+        let defaults = [
+            "firefox",
+            "google-chrome",
+            "org.gnome.Nautilus",
+            "org.kde.dolphin",
+            "org.gnome.Settings",
+            "org.kde.kate",
+        ];
+        for i in defaults
+            .iter()
+            .filter_map(|id| self.apps.iter().position(|a| a.id == *id))
+            .chain(0..self.apps.len())
+        {
+            if suggestions.len() >= 5 {
+                break;
+            }
+            if !suggestions.contains(&i) {
+                suggestions.push(i);
+            }
+        }
+        let tiles = self.tiles(&suggestions);
+        self.bar.set_suggestions(tiles);
+    }
+    pub fn launched(&mut self, index: usize) {
+        self.recent.retain(|i| *i != index);
+        self.recent.insert(0, index);
+        self.recent.truncate(5);
+        self.bar.set_query("".into());
+        self.update_rows();
+        self.update_page(0);
+    }
+    pub fn toggle_pin(&mut self, index: usize) -> Result<()> {
+        let id = &self.apps[index].id;
+        let path = pin_file().ok_or_else(|| anyhow!("нет каталога конфигурации"))?;
+        let dir = path.parent().unwrap();
+        std::fs::create_dir_all(dir)?;
+        // Serialize edits across concurrently running nested sessions.
+        let directory = std::fs::File::open(dir)?;
+        directory.lock()?;
+        let mut pins = read_pins(&path)?;
+        pins.retain(|id| self.apps.iter().any(|a| a.id == *id));
+        let message = if pins.contains(id) {
+            pins.retain(|p| p != id);
+            "Ярлык убран с домашнего экрана"
+        } else {
+            if pins.len() >= 5 {
+                self.bar
+                    .set_launch_message("На домашнем экране уже пять ярлыков".into());
+                return Ok(());
+            }
+            pins.push(id.clone());
+            "Ярлык добавлен на домашний экран"
+        };
+        let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+        tmp.write_all(pins.join("\n").as_bytes())?;
+        tmp.persist(path)?;
+        self.pins = pins;
+        self.update_rows();
+        self.bar.set_launch_message(message.into());
+        Ok(())
     }
     pub fn resize(&mut self, a: Atlas, parent: &GlesRenderer) -> Result<()> {
         if self.atlas == a {
@@ -376,13 +487,14 @@ impl ShellUi {
         }
         Ok(())
     }
-    pub fn tap(&self, p: [f64; 2], shade: bool) {
+    pub fn tap(&self, p: [f64; 2], layer: Layer, held: bool) {
         let a = self.atlas;
-        let (x, y) = if shade {
-            (a.shade_x, a.shade_y)
-        } else {
-            (0, a.top)
+        let (x, y) = match layer {
+            Layer::Shade => (a.shade_x, a.shade_y),
+            Layer::Drawer => (0, a.top),
+            Layer::Shortcuts => (0, (208. * a.scale).round() as i32),
         };
+        let first = self.actions.borrow().len();
         let position = slint::LogicalPosition::new(
             ((x as f64 + p[0] * a.pw as f64) / a.scale) as f32,
             ((y as f64 + p[1] * a.ph as f64) / a.scale) as f32,
@@ -394,6 +506,13 @@ impl ShellUi {
         self.adapter
             .window
             .dispatch_event(WindowEvent::PointerReleased { position, button });
+        if held {
+            for action in &mut self.actions.borrow_mut()[first..] {
+                if let Action::Launch(i) = action {
+                    *action = Action::Pin(*i);
+                }
+            }
+        }
     }
     pub fn key(&self, text: String) {
         self.adapter.window.dispatch_event(WindowEvent::KeyPressed {

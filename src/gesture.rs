@@ -127,6 +127,12 @@ impl Lift {
             && self.row.fract() == 0.)
             .then_some(self.row as usize)
     }
+    pub fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+    pub fn in_overview(&self) -> bool {
+        self.mode == Destination::Overview && self.count > 0
+    }
     pub fn home_visible(&self) -> bool {
         self.count == 0 || self.mode == Destination::Home && self.progress > 1.5
     }

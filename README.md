@@ -12,7 +12,11 @@ nix develop -c just home
 
 Run `nix develop` from the repository root on a fresh checkout. It links the patched Slint and Smithay sources under `.deps` for Cargo. The Smithay winit patch forwards the host keyboard layout’s logical keys and text to the launcher. The runtime, UI compiler and renderer come from the same upstream `master` revision pinned in `flake.lock`. To test a newer master, run `nix flake update slint`, enter the development shell again and run the desktop checks below. Refresh `Cargo.lock` with `cargo build` if dependencies changed.
 
-The home screen reads installed XDG desktop entries. Tap an icon to launch it on the private Wayland display. Tap the search field and type with the host keyboard to filter by name. Swipe sideways or use the page arrows to browse. The native Google Chrome and VS Code launchers use Wayland and keep separate persistent user data under `$XDG_DATA_HOME/cheetah-shell/profiles/<socket>/` (default base `~/.local/share`). This lets them run alongside a desktop instance.
+Home shows the clock, wallpaper and your shortcuts. Pull up on the workspace or drag the suggested apps row up from below the overview cards to open All Apps. Drag the drawer down or press Escape to return to the screen you opened it from. The shelf grip also toggles the drawer.
+
+All Apps reads installed XDG desktop entries. Tap an icon to launch it on the private Wayland display. Search by name with the host keyboard, or browse pages with a sideways swipe or the page arrows. Press and hold an icon, then release to pin or unpin it. The home row holds five shortcuts and remembers them across restarts. The separate suggestions row prioritizes apps launched in this session.
+
+The native Google Chrome and VS Code launchers use Wayland and keep separate persistent user data under `$XDG_DATA_HOME/cheetah-shell/profiles/<socket>/` (default base `~/.local/share`). This lets them run alongside a desktop instance.
 
 Drag down from the status bar to open quick settings over an app, recents or home. Release midway to settle, or flick to open or close. Swipe up, tap the bottom handle or press Escape to dismiss. The Wi-Fi tile controls NetworkManager via `nmcli`. The sound tile toggles the default PipeWire sink via `wpctl`. Both report availability from the machine running the shell. The notification area is a placeholder for this phase.
 
@@ -33,7 +37,7 @@ nix develop -c cargo clippy --locked --all-targets -- -D warnings
 ```
 
 - **Weston** runs the nested compositor with EGL on a virtual output. The check holds the gesture halfway, reads three composed frames, and verifies card geometry, client updates, the handle, the camera, the two status groups and alpha blending.
-- **Sway** runs the ordinary interactive binary on another virtual output. An external Wayland virtual pointer presses, drags and releases. The check samples host screenshots from `grim` to verify hold-to-overview, the neighbouring live surface, horizontal scrolling, tap-to-open and bottom-bar switching. It also drags the shade, operates both quick settings using private test providers, types into the home search field using `wtype` and launches a real Wayland client from a desktop entry.
+- **Sway** runs the ordinary interactive binary on another virtual output. An external Wayland virtual pointer presses, drags and releases. The check samples host screenshots from `grim` to verify hold-to-overview, the neighbouring live surface, horizontal scrolling, tap-to-open and bottom-bar switching. It also drags the shade, operates both quick settings using private test providers, opens the app drawer from Home and Overview, searches with `wtype`, launches a real Wayland client and verifies that a pinned shortcut survives a restart.
 - **Rust tests** cover the relationship between finger travel and card geometry, cancellation, input outside the gesture area and interrupting a settle animation.
 
 ## Source

@@ -1,4 +1,4 @@
-use crate::{gesture::Lift, shade::Shade};
+use crate::{gesture::Lift, sheet::Sheet};
 use smithay::backend::{
     input::{
         AbsolutePositionEvent, ButtonState, InputEvent, KeyState, KeyboardKeyEvent,
@@ -7,10 +7,17 @@ use smithay::backend::{
     winit::WinitEvent,
 };
 use smithay::reexports::winit::keyboard::{Key, NamedKey};
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy)]
+pub enum Layer {
+    Drawer,
+    Shortcuts,
+    Shade,
+}
 
 pub enum ShellEvent {
-    Tap([f64; 2], bool),
+    Tap([f64; 2], Layer, bool),
     Page(i32),
     Key(String),
 }
@@ -20,14 +27,28 @@ pub enum ClientPointer {
     Button(ButtonState),
 }
 enum Contact {
-    Navigation { tap_at: Option<[f64; 2]> },
+    Navigation {
+        tap_at: Option<[f64; 2]>,
+    },
     Client,
-    Home([f64; 2]),
-    Shade { start: [f64; 2], open: bool },
+    Launcher {
+        start: [f64; 2],
+        down: Instant,
+        top: f64,
+        vertical: Option<bool>,
+    },
+    Shade {
+        start: [f64; 2],
+        open: bool,
+    },
 }
 pub struct Input {
     pub lift: Lift,
-    pub shade: Shade,
+    pub shade: Sheet,
+    pub drawer: Sheet,
+    pub shelf_fraction: f64,
+    pub pins_top: f64,
+    pub pins_height: f64,
     pub events: Vec<ShellEvent>,
     pub client_events: Vec<ClientPointer>,
     pub handle_x: [f64; 2],
@@ -44,7 +65,11 @@ impl Input {
     pub fn new() -> Self {
         Self {
             lift: Lift::default(),
-            shade: Shade::default(),
+            shade: Sheet::default(),
+            drawer: Sheet::default(),
+            shelf_fraction: 0.16,
+            pins_top: 0.28,
+            pins_height: 0.1,
             events: vec![],
             client_events: vec![],
             handle_x: [0., 1.],
@@ -65,6 +90,7 @@ impl Input {
     fn over_app(&self, p: [f64; 2]) -> bool {
         self.lift.active_index().is_some()
             && self.shade.position == 0.
+            && self.drawer.position == 0.
             && p.iter().all(|v| (0. ..=1.).contains(v))
     }
     fn on_handle(&self, p: [f64; 2]) -> bool {
@@ -80,8 +106,21 @@ impl Input {
             self.client_events.push(ClientPointer::Leave);
             self.shade.begin(p[1], now);
             Contact::Shade { start: p, open }
-        } else if self.lift.home_visible() && p[1] < self.handle_top {
-            Contact::Home(p)
+        } else if self
+            .drawer
+            .captures((1. - p[1]) / (1. - self.shelf_fraction))
+            || (self.lift.home_visible() && (!self.on_handle(p) || self.lift.is_empty()))
+            || (self.lift.in_overview() && p[1] >= 1. - self.shelf_fraction)
+        {
+            let travel = 1. - self.shelf_fraction;
+            let top = travel * (1. - self.drawer.position);
+            self.drawer.begin(-p[1] / travel, now);
+            Contact::Launcher {
+                start: p,
+                down: now,
+                top,
+                vertical: None,
+            }
         } else if self.over_app(p) && p[1] < self.handle_top {
             self.client_events.extend([
                 ClientPointer::Motion(p),
@@ -103,7 +142,21 @@ impl Input {
                 self.shade.motion(p[1]);
                 start
             }
-            Some(Contact::Home(start)) => start,
+            Some(Contact::Launcher {
+                start,
+                ref mut vertical,
+                ..
+            }) => {
+                let dx = (p[0] - start[0]).abs();
+                let dy = (p[1] - start[1]).abs();
+                if vertical.is_none() && dx.max(dy) > 0.012 {
+                    *vertical = Some(dy > dx);
+                }
+                if *vertical == Some(true) {
+                    self.drawer.motion(-p[1] / (1. - self.shelf_fraction));
+                }
+                start
+            }
             Some(Contact::Client) => {
                 self.client_events.push(ClientPointer::Motion(p));
                 return;
@@ -134,17 +187,41 @@ impl Input {
             Some(Contact::Shade { open, .. }) => {
                 self.shade.end(p[1], now);
                 if open && !self.moved && p[1] >= 0. {
-                    self.events.push(ShellEvent::Tap(p, true));
+                    self.events.push(ShellEvent::Tap(p, Layer::Shade, false));
                 }
             }
-            Some(Contact::Home(start)) => {
-                if !self.moved {
-                    self.events.push(ShellEvent::Tap(p, false));
-                } else if (p[0] - start[0]).abs() > 0.12
-                    && (p[0] - start[0]).abs() > (p[1] - start[1]).abs()
-                {
-                    self.events
-                        .push(ShellEvent::Page(if p[0] < start[0] { 1 } else { -1 }));
+            Some(Contact::Launcher {
+                start,
+                down,
+                top,
+                vertical,
+            }) => {
+                let travel = 1. - self.shelf_fraction;
+                if vertical == Some(true) {
+                    self.drawer.end(-p[1] / travel, now);
+                } else {
+                    self.drawer.cancel(now);
+                    if !self.moved {
+                        let held = now.duration_since(down) >= Duration::from_millis(450);
+                        if p[1] >= top {
+                            self.events.push(ShellEvent::Tap(
+                                [p[0], p[1] - top],
+                                Layer::Drawer,
+                                held,
+                            ));
+                        } else if self.lift.home_visible()
+                            && (self.pins_top..self.pins_top + self.pins_height).contains(&p[1])
+                        {
+                            self.events.push(ShellEvent::Tap(
+                                [p[0], p[1] - self.pins_top],
+                                Layer::Shortcuts,
+                                held,
+                            ));
+                        }
+                    } else if top < 0.01 && (p[0] - start[0]).abs() > 0.12 {
+                        self.events
+                            .push(ShellEvent::Page(if p[0] < start[0] { 1 } else { -1 }));
+                    }
                 }
             }
             Some(Contact::Navigation { tap_at }) => {
@@ -171,6 +248,7 @@ impl Input {
                 .client_events
                 .push(ClientPointer::Button(ButtonState::Released)),
             Some(Contact::Shade { .. }) => self.shade.cancel(now),
+            Some(Contact::Launcher { .. }) => self.drawer.cancel(now),
             Some(Contact::Navigation { .. }) => self.lift.cancel(),
             _ => {}
         }
@@ -179,7 +257,12 @@ impl Input {
     }
     pub fn handle(&mut self, event: WinitEvent) {
         let now = Instant::now();
-        let old = (self.shade.position, self.lift.progress, self.lift.row);
+        let old = (
+            self.drawer.position,
+            self.shade.position,
+            self.lift.progress,
+            self.lift.row,
+        );
         match event {
             WinitEvent::CloseRequested => self.close = true,
             WinitEvent::Focus(false) => self.cancel(now),
@@ -231,7 +314,12 @@ impl Input {
                 if event.logical_key == Key::Named(NamedKey::Escape) && self.shade.position > 0. {
                     self.shade.close(now);
                     self.redraw = true;
-                } else if self.shade.position == 0. && self.lift.home_visible() {
+                } else if event.logical_key == Key::Named(NamedKey::Escape)
+                    && self.drawer.position > 0.
+                {
+                    self.drawer.close(now);
+                    self.redraw = true;
+                } else if self.shade.position == 0. && self.drawer.position >= 0.99 {
                     let special = match event.logical_key {
                         Key::Named(NamedKey::Backspace) => Some(slint::platform::Key::Backspace),
                         Key::Named(NamedKey::Delete) => Some(slint::platform::Key::Delete),
@@ -252,7 +340,13 @@ impl Input {
             }
             _ => {}
         }
-        self.redraw |= old != (self.shade.position, self.lift.progress, self.lift.row);
+        self.redraw |= old
+            != (
+                self.drawer.position,
+                self.shade.position,
+                self.lift.progress,
+                self.lift.row,
+            );
     }
 }
 

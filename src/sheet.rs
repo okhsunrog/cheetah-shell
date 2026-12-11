@@ -1,13 +1,13 @@
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
-pub struct Shade {
+pub struct Sheet {
     pub position: f64,
     target: f64,
     drag: Option<(f64, f64, Instant)>,
     settle: Option<(Instant, f64)>,
 }
-impl Shade {
+impl Sheet {
     pub fn captures(&self, y: f64) -> bool {
         self.position > 0. && (self.target == 1. || y <= self.position)
     }
@@ -33,11 +33,15 @@ impl Shade {
         } else {
             0.
         };
-        self.settle = Some((now, self.position));
+        self.settle = (self.target != self.position).then_some((now, self.position));
     }
     pub fn cancel(&mut self, now: Instant) {
         self.drag = None;
-        self.settle = Some((now, self.position));
+        self.settle = (self.target != self.position).then_some((now, self.position));
+    }
+    pub fn open(&mut self, now: Instant) {
+        self.target = 1.;
+        self.cancel(now);
     }
     pub fn close(&mut self, now: Instant) {
         self.target = 0.;
@@ -65,7 +69,7 @@ mod tests {
     #[test]
     fn cancel_restores_the_original_detent_and_a_flick_can_open() {
         let t = Instant::now();
-        let mut s = Shade::default();
+        let mut s = Sheet::default();
         s.begin(0., t);
         s.motion(0.35);
         assert_eq!(s.position, 0.35);

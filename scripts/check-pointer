@@ -50,7 +50,7 @@ grep -qx ready "$artifacts/pointer.log"
 # A uniquely named desktop entry launches a real Wayland client on the nested
 # socket. Settings actions use private test providers instead of host devices.
 mkdir -p "$runtime/apps/applications" "$runtime/bin"
-export XDG_DATA_HOME="$runtime/apps"
+export XDG_DATA_HOME="$runtime/apps" XDG_CONFIG_HOME="$runtime/config-home"
 cat > "$runtime/apps/applications/org.cheetah.Probe.desktop" <<ENTRY
 [Desktop Entry]
 Type=Application
@@ -91,8 +91,13 @@ await_frame() {
         kill -0 "$shell_pid" || { cat "$artifacts/shell.log" >&2; return 1; }
         timeout 4s grim -o HEADLESS-1 "$artifacts/$name.png"
         pixel=$(magick "$artifacts/$name.png" -format "%[hex:p{$probe}]" info:)
+        if [[ $state == background ]]; then
+            local wallpaper
+            wallpaper=$(magick "$artifacts/home.png" -format "%[hex:p{$probe}]" info:)
+            [[ $pixel == "$wallpaper" ]] && return 0
+        fi
         case "$state:${pixel:0:6}" in
-            wallpaper:24544F|shade:15252C|home:102B30|tile:B7EBD8|inactive:293C43|blue:254956|blue:2B5261|gap:0D171F|purple:45794E|purple:4B6279) return 0 ;;
+            drawer:193438|shelf:204345|shade:15252C|home:102B30|tile:B7EBD8|inactive:293C43|blue:254956|blue:2B5261|gap:0D171F|purple:45794E|purple:4B6279) return 0 ;;
         esac
         sleep 0.04
     done
@@ -128,22 +133,44 @@ grep -q MUTED "$runtime/volume"
 printf '%s\n' '160 706' press '160 68' release >&3
 await_frame shade-closed blue 14,42
 printf '%s\n' '200 787' press '200 514' release >&3
-await_frame home home 280,204
-printf '%s\n' '135 203' press release >&3
+await_frame home shelf 18,696
+sleep 0.55
+grim -o HEADLESS-1 "$artifacts/home.png"
+# Workspace drag from empty wallpaper; inspect the sheet before letting go.
+printf '%s\n' '135 620' press '135 360' >&3
+await_frame drawer-half shelf 20,442
+printf '%s\n' '135 100' release >&3
+await_frame catalog home 280,218
+sleep 0.25
+grim -o HEADLESS-1 "$artifacts/catalog.png"
+printf '%s\n' '135 218' press release >&3
 wtype -s 200 -d 45 zephyr
 # Wait for the second tile to disappear before tapping the unique result.
 # The second tile has a pale backing. Filtering leaves the dark wallpaper here.
-await_frame search wallpaper 130,259
+await_frame search drawer 148,275
+printf '%s\n' '64 278' press >&3
+sleep 0.6
+echo release >&3
+for ((i=0; i<80; i++)); do
+    [[ -s "$XDG_CONFIG_HOME/cheetah-shell/home-apps" ]] && break
+    sleep 0.04
+done
+grep -qx 'org.cheetah.Probe' "$XDG_CONFIG_HOME/cheetah-shell/home-apps"
+
 # Clicking the sole match must create and activate a client in the nested session.
-printf '%s\n' '67 268' press release >&3
+printf '%s\n' '64 278' press release >&3
 await_frame launched blue 14,96
 grep -q '^cheetah-shell-' "$runtime/launched-on"
 # Close the new client and then one of the two windows of the original client.
 printf '%s\n' 790 press 675 >&3
 await_frame before-dismiss purple 60,495
 echo release >&3
+printf '%s\n' '180 710' press '180 100' release >&3
+await_frame overview-catalog home 280,218
+printf '%s\n' '180 124' press '180 732' release >&3
+await_frame overview-restored purple 60,495
 printf '%s\n' '200 469' press '200 183' >&3
-await_frame dismiss-drag gap 200,550
+await_frame dismiss-drag background 200,550
 echo release >&3
 await_frame after-dismiss purple 216,525
 printf '%s\n' '200 469' press '200 140' release >&3
@@ -157,3 +184,29 @@ await_frame rotated blue 14,96
 printf '%s\n' '160 12' press '160 369' release >&3
 await_frame shade-landscape shade 350,315
 echo 'Shade drag, Wi-Fi, mute, search and launch verified.'
+
+# Restart with the same private configuration. The workspace must show its
+# saved shortcut even before any clients or search results exist.
+kill "$shell_pid"
+wait "$shell_pid" || true
+shell_pid=
+swaymsg 'output HEADLESS-1 mode --custom 400x800' >/dev/null
+"$target/debug/cheetah-shell" >"$artifacts/restart.log" 2>&1 &
+shell_pid=$!
+await_frame restored-home shelf 18,696
+rm "$runtime/launched-on"
+printf '%s\n' '49 198' press release >&3
+await_frame shortcut-launched blue 14,96
+grep -q '^cheetah-shell-' "$runtime/launched-on"
+printf '%s\n' '200 787' press '200 514' release >&3
+await_frame home-again shelf 18,696
+sleep 0.55
+printf '%s\n' '49 198' press >&3
+sleep 0.6
+echo release >&3
+for ((i=0; i<80; i++)); do
+    [[ ! -s "$XDG_CONFIG_HOME/cheetah-shell/home-apps" ]] && break
+    sleep 0.04
+done
+[[ ! -s "$XDG_CONFIG_HOME/cheetah-shell/home-apps" ]]
+echo 'Home shortcuts survive restart, launch their app and can be removed.'

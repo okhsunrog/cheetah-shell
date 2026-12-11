@@ -35,16 +35,22 @@ pub struct Session {
     pending: VecDeque<Toggle>,
     shade_visible: bool,
     last_read: Option<Instant>,
+    message_until: Option<Instant>,
 }
 impl Session {
-    pub fn polling(&self) -> bool {
-        self.settings.is_some() || self.launch.is_some()
+    pub fn timeout(&self, now: Instant) -> Option<Duration> {
+        if self.settings.is_some() || self.launch.is_some() {
+            Some(Duration::from_millis(60))
+        } else {
+            self.message_until.map(|t| t.saturating_duration_since(now))
+        }
     }
     pub fn focus_launch(
         &mut self,
         windows: &[WlSurface],
         dh: &DisplayHandle,
         input: &mut Input,
+        ui: &mut ShellUi,
     ) -> bool {
         let Some((pid, id, _)) = &self.launch else {
             return false;
@@ -57,6 +63,10 @@ impl Session {
         });
         if let Some(index) = index {
             tracing::info!(desktop_id = %id, window_app_id = ?app_id(&windows[index]), "launcher window mapped");
+            if let Some(i) = ui.apps.iter().position(|a| a.id == *id) {
+                ui.launched(i);
+            }
+            input.drawer = Default::default();
             input.lift.open_app(index, Instant::now());
             self.launch = None;
             true
@@ -77,7 +87,7 @@ impl Session {
         for event in input.events.drain(..) {
             match event {
                 ShellEvent::Key(text) => ui.key(text),
-                ShellEvent::Tap(p, shade) => ui.tap(p, shade),
+                ShellEvent::Tap(p, layer, held) => ui.tap(p, layer, held),
                 ShellEvent::Page(n) => ui.update_page(ui.bar.get_page() + n),
             }
         }
@@ -88,15 +98,29 @@ impl Session {
                 Action::Search => ui.update_page(0),
                 Action::Page(n) => ui.update_page(ui.bar.get_page() + n),
                 Action::Close => input.shade.close(now),
-                Action::Launch(slot) => {
-                    let Some(&i) = ui.visible.get(slot) else {
-                        continue;
-                    };
+                Action::Expand => {
+                    if input.drawer.position >= 0.99 {
+                        input.drawer.close(now);
+                    } else {
+                        input.drawer.open(now);
+                    }
+                }
+                Action::Pin(i) => {
+                    self.message_until = None;
+                    if let Err(e) = ui.toggle_pin(i) {
+                        tracing::warn!("save home shortcut: {e}");
+                        ui.bar
+                            .set_launch_message("Не удалось сохранить ярлык".into());
+                    }
+                }
+                Action::Launch(i) => {
                     let app = &ui.apps[i];
                     if let Some(index) = windows
                         .iter()
                         .position(|s| app_id(s).as_ref() == Some(&app.id))
                     {
+                        ui.launched(i);
+                        input.drawer = Default::default();
                         input.lift.open_app(index, now);
                         ui.bar.set_launch_message("".into());
                     } else if self.launch.is_none() {
@@ -129,6 +153,17 @@ impl Session {
             self.launch = None;
             ui.bar
                 .set_launch_message("Приложение не открыло окно".into());
+            dirty = true;
+        }
+        if self.launch.is_some() || ui.bar.get_launch_message().is_empty() {
+            self.message_until = None;
+        } else if now
+            >= *self
+                .message_until
+                .get_or_insert(now + Duration::from_secs(3))
+        {
+            ui.bar.set_launch_message("".into());
+            self.message_until = None;
             dirty = true;
         }
         let shown = input.shade.position > 0.;

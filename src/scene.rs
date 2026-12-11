@@ -38,7 +38,12 @@ pub fn draw(
     for (index, surface) in surfaces.iter().enumerate() {
         let zoom = lift.scale();
         let center = lift.center_x(index);
-        if shade >= 1. || zoom < 0.001 || center + zoom / 2. <= 0. || center - zoom / 2. >= 1. {
+        if shade >= 1.
+            || input.drawer.position >= 1.
+            || zoom < 0.001
+            || center + zoom / 2. <= 0.
+            || center - zoom / 2. >= 1.
+        {
             continue;
         }
         let bounds = bbox_from_surface_tree(surface, (0, 0));
@@ -76,22 +81,45 @@ pub fn draw(
         Color32F::new(13. / 255., 23. / 255., 31. / 255., 1.),
         &[damage],
     )?;
-    if surfaces.is_empty() || lift.progress > 1. {
-        let opacity = if surfaces.is_empty() {
-            1.
-        } else {
-            (lift.progress - 1.).clamp(0., 1.) as f32
-        };
+    let px = |dp: f64| (dp * a.scale).round() as i32;
+    let workspace = if surfaces.is_empty() {
+        1.
+    } else {
+        ((lift.progress - 0.55) / 0.45).clamp(0., 1.)
+    };
+    let home = if surfaces.is_empty() {
+        1.
+    } else {
+        (lift.progress - 1.).clamp(0., 1.)
+    };
+    if workspace > 0. {
         blit(
             &mut frame,
             &ui.texture,
             a.height,
-            crate::panel::rect(0, a.top, a.pw, a.ph),
+            crate::panel::rect(a.pw.max(px(240.)) + 1, 1, px(286.) - 2, px(292.) - 2),
             panel.app,
-            opacity,
+            workspace as f32,
         )?;
     }
+    if home > 0. {
+        for (src_y, height, dst_y) in [(96., 112., px(18.)), (208., 84., a.pins_top())] {
+            let src = crate::panel::rect(0, px(src_y), a.pw, px(src_y + height) - px(src_y));
+            let dst =
+                crate::panel::rect(panel.app.loc.x, panel.app.loc.y + dst_y, a.pw, src.size.h);
+            blit(&mut frame, &ui.texture, a.height, src, dst, home as f32)?;
+        }
+    }
     draw_render_elements(&mut frame, 1., &elements, &[panel.app])?;
+    // The suggestion row is the top of the same sheet as the catalog.
+    // Moving this cached texture keeps the live cards underneath it.
+    let shelf = f64::from(a.shelf()) * workspace;
+    let shown = (shelf + (f64::from(a.ph) - shelf) * input.drawer.position).round() as i32;
+    if shown > 0 {
+        let src = crate::panel::rect(0, a.top, a.pw, shown);
+        let dst = crate::panel::rect(panel.app.loc.x, panel.app.loc.y + a.ph - shown, a.pw, shown);
+        blit(&mut frame, &ui.texture, a.height, src, dst, 1.)?;
+    }
     frame.draw_solid(
         panel.status,
         &[Rectangle::from_size(panel.status.size)],

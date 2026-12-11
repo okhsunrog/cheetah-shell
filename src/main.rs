@@ -12,7 +12,7 @@ mod input;
 mod launcher;
 mod session;
 mod settings;
-mod shade;
+mod sheet;
 use input::Input;
 use server::Server;
 use smithay::{
@@ -201,7 +201,8 @@ fn main() -> Result<()> {
         let timeout = [
             timeout,
             input.shade.timeout(),
-            session.polling().then_some(Duration::from_millis(60)),
+            input.drawer.timeout(),
+            session.timeout(Instant::now()),
         ]
         .into_iter()
         .flatten()
@@ -215,6 +216,7 @@ fn main() -> Result<()> {
             input.redraw |= bar.refresh(backend.renderer())?;
             next_status = Instant::now() + Duration::from_secs(5);
         }
+        input.redraw |= input.drawer.tick(Instant::now());
         input.redraw |= input.shade.tick(Instant::now());
         input.redraw |=
             session.update(&mut bar, &mut input, &surfaces, &socket, backend.renderer())?;
@@ -250,6 +252,9 @@ fn main() -> Result<()> {
         let damage = Rectangle::from_size(size);
         let panel = layout(size);
         bar.resize(shell_ui::Atlas::new(&panel), backend.renderer())?;
+        input.shelf_fraction = bar.atlas.shelf() as f64 / panel.app.size.h as f64;
+        input.pins_top = bar.atlas.pins_top() as f64 / panel.app.size.h as f64;
+        input.pins_height = (84. * bar.atlas.scale).round() / panel.app.size.h as f64;
         input.handle_x = [panel.handle.loc.x, panel.handle.loc.x + panel.handle.size.w]
             .map(|x| f64::from(x - panel.app.loc.x) / f64::from(panel.app.size.w));
         input.handle_top =
@@ -292,7 +297,7 @@ fn main() -> Result<()> {
             input.lift.reconcile(mapped.len(), shift);
             surfaces = mapped;
         }
-        if session.focus_launch(&surfaces, &dh, &mut input) {
+        if session.focus_launch(&surfaces, &dh, &mut input, &mut bar) {
             bar.bar.set_launch_message("".into());
             bar.paint(backend.renderer())?;
         }

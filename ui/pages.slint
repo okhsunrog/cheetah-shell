@@ -1,22 +1,24 @@
-export struct AppTile { title: string, icon: image, has-icon: bool, initial: string }
-component AppButton inherits Rectangle {
+export struct AppTile { app-index: int, title: string, icon: image, has-icon: bool, initial: string }
+export component AppButton inherits Rectangle {
     in property <AppTile> app;
+    in property <bool> compact;
     callback activated();
     accessible-role: button; accessible-label: app.title; accessible-action-default => {root.activated();}
     Rectangle {
-        y: 1px; width: 52px; height: 52px; border-radius: 17px;
+        y: 1px; width: root.compact ? 34px : 52px; height: self.width; border-radius: 17px;
         background: #d3ebe4; border-width: 1px; border-color: #ffffff60;
-        if root.app.has-icon : Image { width: 39px; height: 39px; source: root.app.icon; }
+        if root.app.has-icon : Image { width: parent.width * 0.75; height: self.width; source: root.app.icon; }
         if !root.app.has-icon : Text { text: root.app.initial; color: #173c36; font-size: 24px; font-weight: 650; }
     }
-    Text { x: 2px; y: 57px; width: parent.width - 4px; height: 19px; text: root.app.title;
+    if !root.compact : Text { x: 2px; y: 57px; width: parent.width - 4px; height: 19px; text: root.app.title;
         horizontal-alignment: center; overflow: elide; color: #fff; font-size: 12px; }
     TouchArea { clicked => { root.activated(); } }
 }
-export component HomePage inherits Rectangle {
+export component AppDrawer inherits Rectangle {
     in property <[AppTile]> apps;
-    in property <string> clock;
-    in property <string> date;
+    in property <[AppTile]> suggestions;
+    in property <length> shelf-height;
+    callback expand();
     in property <string> message;
     in property <int> page;
     in property <int> pages;
@@ -25,13 +27,27 @@ export component HomePage inherits Rectangle {
     callback search(string);
     callback launch(int);
     callback turn(int);
-    background: @linear-gradient(151deg, #12302f 0%, #295e58 38%, #274a55 71%, #172334 100%);
-    private property <bool> compact: root.height < 520px;
-    private property <length> margin: compact ? 28px : 20px;
-    Text { x: root.margin; y: root.compact ? 9px : 40px; text: root.date; color: #d6f0e2; font-size: 15px; }
-    if !root.compact : Text { x: root.margin - 3px; y: 63px; text: root.clock; font-size: 68px; font-weight: 350; color: #f3faed; }
+    border-radius: 16px; background: #193438; clip: true;
+    private property <length> margin: 20px;
+    shelf := Rectangle {
+        x: 0; y: 0; width: root.width; height: root.shelf-height;
+        background: #204345;
+        Rectangle { y: 9px; width: 35px; height: 4px; border-radius: 2px; background: #acd0c5; }
+        TouchArea {
+            x: 0; y: 0; width: parent.width; height: 22px;
+            accessible-role: button; accessible-label: "Все приложения";
+            clicked => { root.expand(); }
+        }
+        for app[i] in root.suggestions : AppButton {
+            width: (parent.width - 16px) / max(1,root.suggestions.length);
+            x: 8px + i*self.width; y: 23px; height: min(80px, parent.height - self.y);
+            compact: root.shelf-height < 105px;
+            app: app; activated => {root.launch(app.app-index);}
+        }
+    }
+    Text { x: root.margin; y: shelf.height + 8px; text: "Все приложения"; color: #eef6ee; font-size: 22px; font-weight: 600; }
     search-box := Rectangle {
-        x: root.margin; y: root.compact ? 42px : 165px; width: parent.width - 2*root.margin; height: 44px;
+        x: root.margin; y: shelf.height + 48px; width: parent.width - 2*root.margin; height: 44px;
         border-radius: 22px; background: #102b30; border-width: 1px; border-color: #95cec24d;
         Text { x: 15px; text: "⌕"; color: #ddf5ea; font-size: 25px; }
         input := TextInput { x: 44px; width: parent.width - 58px; height: parent.height;
@@ -45,7 +61,7 @@ export component HomePage inherits Rectangle {
         for app[i] in root.apps : AppButton {
             x: mod(i,root.columns)*self.width; y: floor(i/root.columns)*85px;
             width: parent.width / root.columns; height: 80px; app: app;
-            activated => {root.launch(i);}
+            activated => {root.launch(app.app-index);}
         }
         if root.apps.length == 0 : Text { y: 10px; text: root.query == "" ? "Нет доступных приложений" : "Ничего не найдено"; color: #e2eee8; }
     }
