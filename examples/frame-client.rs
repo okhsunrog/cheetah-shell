@@ -5,7 +5,8 @@ use wayland_client::{
     Connection, Dispatch, QueueHandle, delegate_noop,
     globals::{GlobalListContents, registry_queue_init},
     protocol::{
-        wl_buffer, wl_callback, wl_compositor, wl_registry, wl_shm, wl_shm_pool, wl_surface,
+        wl_buffer, wl_callback, wl_compositor, wl_data_device_manager, wl_registry, wl_shm,
+        wl_shm_pool, wl_surface,
     },
 };
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
@@ -47,6 +48,7 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Client {
     }
 }
 delegate_noop!(Client: ignore wl_compositor::WlCompositor);
+delegate_noop!(Client: ignore wl_data_device_manager::WlDataDeviceManager);
 delegate_noop!(Client: ignore wl_surface::WlSurface);
 delegate_noop!(Client: ignore wl_shm::WlShm);
 delegate_noop!(Client: ignore wl_shm_pool::WlShmPool);
@@ -125,6 +127,8 @@ fn main() -> anyhow::Result<()> {
     let q = queue.handle();
     let compositor: wl_compositor::WlCompositor = globals.bind(&q, 1..=4, ())?;
     let shm: wl_shm::WlShm = globals.bind(&q, 1..=1, ())?;
+    // GTK requires this global before it will create any Wayland windows.
+    let _: wl_data_device_manager::WlDataDeviceManager = globals.bind(&q, 1..=3, ())?;
     let wm: xdg_wm_base::XdgWmBase = globals.bind(&q, 1..=1, ())?;
     let mut s = Client {
         windows: Vec::new(),

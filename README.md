@@ -22,7 +22,7 @@ Drag down from the status bar to open quick settings over an app, recents or hom
 
 `nix develop -c just demo` opens two Wayland toplevels with distinct colours. Drag up from the bottom and pause for 220 ms to enter recents. Drag sideways across the cards, catch a moving row with a new press, then tap a card to open it. Swipe a card upward in recents to request that window close. A short drag springs back. The application handles the close request and can prompt to save changes. A horizontal drag on the bottom handle switches directly to an adjacent app. A quick upward release goes home. Drag up from its handle to return to recents.
 
-The clock, battery and Wi-Fi indicators use the machine running the shell. The camera in the preview uses the Pixel 7 Pro panel profile. Resize the window to landscape to preview clockwise rotation. The binary also accepts `--rotation 0|90|180|270` before the client command. Closing the host window ends the session and its example client. The compositor prints its private socket name for experiments with other SHM clients.
+The clock, battery and Wi-Fi indicators use the machine running the shell. The camera in the preview uses the Pixel 7 Pro panel profile. Resize the window to landscape to preview clockwise rotation. The binary also accepts `--rotation 0|90|180|270` before the client command. Closing the host window ends the session and its example client. The compositor prints its private socket name for other Wayland clients. Clients can submit shared-memory buffers or DMA-BUFs importable by the compositor GPU. GTK applications can bind the seat data device, and the launcher opens Chromium on the nested display with a session-specific profile.
 
 ## Pixel renderer benchmarks
 

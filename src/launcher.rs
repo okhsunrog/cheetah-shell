@@ -83,6 +83,9 @@ impl App {
             (
                 "google-chrome",
                 Some("google-chrome" | "google-chrome-stable")
+            ) | (
+                "chromium-browser" | "chromium",
+                Some("chromium" | "chromium-browser")
             ) | ("code", Some("code"))
         ) {
             let data = std::env::var_os("XDG_DATA_HOME")

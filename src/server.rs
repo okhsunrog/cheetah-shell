@@ -1,7 +1,12 @@
 use crate::input::ClientPointer;
 use smithay::{
-    backend::renderer::utils::on_commit_buffer_handler,
-    delegate_compositor, delegate_seat, delegate_shm, delegate_xdg_shell,
+    backend::{
+        allocator::dmabuf::Dmabuf,
+        egl::EGLDevice,
+        renderer::{ImportDma, gles::GlesRenderer, utils::on_commit_buffer_handler},
+    },
+    delegate_compositor, delegate_data_device, delegate_dmabuf, delegate_seat, delegate_shm,
+    delegate_viewporter, delegate_xdg_shell,
     desktop::{
         WindowSurfaceType,
         utils::{bbox_from_surface_tree, under_from_surface_tree},
@@ -13,7 +18,7 @@ use smithay::{
     reexports::{
         wayland_protocols::xdg::shell::server::xdg_toplevel,
         wayland_server::{
-            Client, DisplayHandle, ListeningSocket,
+            Client, DisplayHandle, ListeningSocket, Resource,
             backend::ClientData,
             protocol::{wl_buffer::WlBuffer, wl_seat::WlSeat, wl_surface::WlSurface},
         },
@@ -22,17 +27,30 @@ use smithay::{
     wayland::{
         buffer::BufferHandler,
         compositor::{CompositorClientState, CompositorHandler, CompositorState},
+        dmabuf::{DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
+        selection::{
+            SelectionHandler,
+            data_device::{
+                ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
+                set_data_device_focus,
+            },
+        },
         shell::xdg::{
             PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
         },
         shm::{ShmHandler, ShmState},
+        viewporter::ViewporterState,
     },
 };
-use std::sync::Arc;
+use std::{os::unix::fs::MetadataExt, sync::Arc};
 pub struct Server {
     compositor: CompositorState,
     shm: ShmState,
     seat: SeatState<Self>,
+    seat_handle: Seat<Self>,
+    data_device: DataDeviceState,
+    dmabuf: DmabufState,
+    imports: Vec<(Dmabuf, ImportNotifier)>,
     pointer: PointerHandle<Self>,
     xdg: XdgShellState,
     active: Option<WlSurface>,
@@ -40,18 +58,51 @@ pub struct Server {
     pub dirty: bool,
 }
 impl Server {
-    pub fn new(dh: &DisplayHandle) -> Self {
+    pub fn new(dh: &DisplayHandle, renderer: &GlesRenderer) -> anyhow::Result<Self> {
         let mut seat = SeatState::new();
-        let pointer = seat.new_wl_seat(dh, "seat0").add_pointer();
-        Self {
+        let mut seat_handle = seat.new_wl_seat(dh, "seat0");
+        let pointer = seat_handle.add_pointer();
+        ViewporterState::new::<Self>(dh);
+        let mut dmabuf = DmabufState::new();
+        let formats = renderer.dmabuf_formats();
+        if formats.iter().next().is_some() {
+            let device = EGLDevice::device_for_display(renderer.egl_context().display())
+                .and_then(|gpu| gpu.render_device_path().or_else(|_| gpu.drm_device_path()))
+                .ok()
+                .and_then(|path| std::fs::metadata(path).ok());
+            if let Some(device) = device {
+                let feedback = DmabufFeedbackBuilder::new(device.rdev(), formats).build()?;
+                dmabuf.create_global_with_default_feedback::<Self>(dh, &feedback);
+            } else {
+                dmabuf.create_global::<Self>(dh, formats);
+            }
+        }
+        Ok(Self {
             compositor: CompositorState::new::<Self>(dh),
             shm: ShmState::new::<Self>(dh, vec![]),
             xdg: XdgShellState::new::<Self>(dh),
             seat,
+            seat_handle,
+            data_device: DataDeviceState::new::<Self>(dh),
+            dmabuf,
+            imports: Vec::new(),
             pointer,
             active: None,
             work_area: None,
             dirty: true,
+        })
+    }
+    pub fn import_buffers(&mut self, renderer: &mut GlesRenderer) {
+        for (buffer, notifier) in self.imports.drain(..) {
+            match renderer.import_dmabuf(&buffer, None) {
+                Ok(_) => {
+                    let _ = notifier.successful::<Self>();
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "reject client DMA-BUF");
+                    notifier.failed();
+                }
+            }
         }
     }
     pub fn accept(&self, listener: &ListeningSocket, dh: &mut DisplayHandle) -> anyhow::Result<()> {
@@ -123,12 +174,13 @@ impl Server {
         }
         pointer.frame(self);
     }
-    pub fn activate(&mut self, active: Option<&WlSurface>, time: u32) {
+    pub fn activate(&mut self, dh: &DisplayHandle, active: Option<&WlSurface>, time: u32) {
         if self.active.as_ref() == active {
             return;
         }
         self.client_pointer(ClientPointer::Leave, time);
         self.active = active.cloned();
+        set_data_device_focus(dh, &self.seat_handle, active.and_then(Resource::client));
         for top in self.xdg.toplevel_surfaces() {
             top.with_pending_state(|s| {
                 if Some(top.wl_surface()) == active {
@@ -185,6 +237,29 @@ impl ShmHandler for Server {
         &self.shm
     }
 }
+impl DmabufHandler for Server {
+    fn dmabuf_state(&mut self) -> &mut DmabufState {
+        &mut self.dmabuf
+    }
+    fn dmabuf_imported(&mut self, _: &DmabufGlobal, buffer: Dmabuf, notifier: ImportNotifier) {
+        self.imports.push((buffer, notifier));
+    }
+}
+delegate_dmabuf!(Server);
+delegate_viewporter!(Server);
+
+impl SelectionHandler for Server {
+    type SelectionUserData = ();
+}
+impl DataDeviceHandler for Server {
+    fn data_device_state(&self) -> &DataDeviceState {
+        &self.data_device
+    }
+}
+impl ClientDndGrabHandler for Server {}
+impl ServerDndGrabHandler for Server {}
+delegate_data_device!(Server);
+
 impl SeatHandler for Server {
     type KeyboardFocus = WlSurface;
     type PointerFocus = WlSurface;

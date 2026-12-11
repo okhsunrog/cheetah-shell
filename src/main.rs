@@ -131,7 +131,7 @@ fn main() -> Result<()> {
     let mut session = session::Session::default();
     let mut display = Display::<Server>::new()?;
     let mut dh = display.handle();
-    let mut server = Server::new(&dh);
+    let mut server = Server::new(&dh, backend.renderer())?;
     let listener = ListeningSocket::bind_auto("cheetah-shell", 0..32)?;
     let socket = listener
         .socket_name()
@@ -254,6 +254,7 @@ fn main() -> Result<()> {
         }
         server.accept(&listener, &mut dh)?;
         display.dispatch_clients(&mut server)?;
+        server.import_buffers(backend.renderer());
         display.flush_clients()?;
         let committed = std::mem::take(&mut server.dirty);
         if !committed && !input.redraw {
@@ -321,6 +322,7 @@ fn main() -> Result<()> {
             bar.paint(backend.renderer())?;
         }
         server.activate(
+            &dh,
             input.lift.active_index().and_then(|i| surfaces.get(i)),
             start.elapsed().as_millis() as u32,
         );
