@@ -40,3 +40,13 @@
 -            action.sa_sigaction = sigbus_handler as _;
 +            action.sa_sigaction = sigbus_handler as *const () as _;
              action.sa_flags = libc::SA_SIGINFO | libc::SA_NODEFER;
+--- a/src/backend/drm/surface/gbm.rs
++++ b/src/backend/drm/surface/gbm.rs
+@@ -19 +19 @@
+-use tracing::{debug, error, info_span, instrument, trace, warn};
++use tracing::{debug, info_span, instrument, trace, warn};
+--- a/src/backend/session/libseat.rs
++++ b/src/backend/session/libseat.rs
+@@ -28 +28 @@
+-use tracing::{debug, error, info_span, instrument};
++use tracing::{debug, info_span, instrument};

@@ -1,6 +1,9 @@
+mod backend;
 mod capture;
 mod gesture;
 mod panel;
+#[cfg(feature = "phone")]
+mod phone;
 mod scene;
 mod server;
 mod shell_ui;
@@ -16,12 +19,7 @@ mod sheet;
 use input::Input;
 use server::Server;
 use smithay::{
-    backend::{
-        allocator::Fourcc,
-        egl::context::GlAttributes,
-        renderer::{ExportMem, gles::GlesRenderer},
-        winit::{self},
-    },
+    backend::{allocator::Fourcc, renderer::ExportMem},
     desktop::utils::send_frames_surface_tree,
     output::{Mode as OutputMode, Output, PhysicalProperties, Subpixel},
     reexports::{
@@ -69,6 +67,10 @@ fn main() -> Result<()> {
     } else {
         None
     };
+    let native = args.peek().is_some_and(|s| s == "--drm");
+    if native {
+        args.next();
+    }
     let fullscreen = args.peek().is_some_and(|s| s == "--fullscreen");
     if fullscreen {
         args.next();
@@ -106,16 +108,18 @@ fn main() -> Result<()> {
                 PhysicalSize::new(411, 891)
             },
         );
-    let (mut backend, winit) = winit::init_from_attributes_with_gl_attr::<GlesRenderer>(
-        attributes,
-        GlAttributes {
-            version: (3, 0),
-            profile: None,
-            debug: false,
-            vsync: true,
-        },
-    )
-    .map_err(|e| anyhow!("initialize nested backend: {e:?}"))?;
+    let mut events = EventLoop::try_new()?;
+    let handle = events.handle();
+    let mut backend = if native {
+        #[cfg(feature = "phone")]
+        {
+            backend::Backend::Phone(Box::new(phone::Phone::open(&handle)?))
+        }
+        #[cfg(not(feature = "phone"))]
+        anyhow::bail!("build with --features phone for the DRM backend");
+    } else {
+        backend::Backend::nested(attributes, &handle)?
+    };
     let layout = |size: smithay::utils::Size<i32, smithay::utils::Physical>| {
         panel::Panel::new(
             size,
@@ -126,7 +130,7 @@ fn main() -> Result<()> {
             }),
         )
     };
-    let initial = shell_ui::Atlas::new(&layout(backend.window_size()));
+    let initial = shell_ui::Atlas::new(&layout(backend.size()));
     let mut bar = shell_ui::render_bar(backend.renderer(), initial)?;
     let mut scene = scene::Scene::new(backend.renderer())?;
     let mut session = session::Session::default();
@@ -139,17 +143,17 @@ fn main() -> Result<()> {
         .socket_name()
         .context("missing socket name")?
         .to_owned();
-    tracing::info!(socket=?socket, "nested display ready");
+    tracing::info!(socket=?socket, "Wayland display ready");
     let output = Output::new(
-        "nested".into(),
+        if native { "DSI-1" } else { "nested" }.into(),
         PhysicalProperties {
-            size: (0, 0).into(),
+            size: if native { (71, 155) } else { (0, 0) }.into(),
             subpixel: Subpixel::Unknown,
-            make: "nested".into(),
-            model: "desktop".into(),
+            make: if native { "Google" } else { "nested" }.into(),
+            model: if native { "Pixel 7 Pro" } else { "desktop" }.into(),
         },
     );
-    let mut output_size = backend.window_size();
+    let mut output_size = backend.size();
     let configure_output = |size, refresh| {
         let mode = OutputMode { size, refresh };
         let old_mode = output.current_mode();
@@ -166,14 +170,8 @@ fn main() -> Result<()> {
             output.delete_mode(old);
         }
     };
-    let host_refresh = |window: &Window| {
-        window
-            .current_monitor()
-            .and_then(|m| m.refresh_rate_millihertz())
-            .unwrap_or(60_000) as i32
-    };
     server.configure_work_area(&layout(output_size));
-    configure_output(output_size, host_refresh(backend.window()));
+    configure_output(output_size, backend.refresh());
     output.create_global::<Server>(&dh);
     let _child = Spawned(if let Some((program, args)) = command.split_first() {
         Some(
@@ -188,11 +186,6 @@ fn main() -> Result<()> {
         None
     });
 
-    let mut events = EventLoop::try_new()?;
-    let handle = events.handle();
-    handle
-        .insert_source(winit, |event, _, input: &mut Input| input.handle(event))
-        .map_err(|e| anyhow!(e.error))?;
     for fd in [listener.as_fd(), display.as_fd()] {
         handle
             .insert_source(
@@ -220,7 +213,7 @@ fn main() -> Result<()> {
                 "timed out waiting for animated frame-client"
             );
         }
-        let timeout = if input.redraw {
+        let timeout = if input.redraw && backend.ready() {
             Some(Duration::ZERO)
         } else if let Some(wait) = input.lift.timeout(Instant::now()) {
             Some(wait)
@@ -277,13 +270,17 @@ fn main() -> Result<()> {
         if !committed && !input.redraw {
             continue;
         }
+        if !backend.ready() {
+            input.redraw = true;
+            continue;
+        }
         input.redraw = false;
-        let size = backend.window_size();
+        let size = backend.size();
         if size.w == 0 || size.h == 0 {
             continue;
         }
         if size != output_size {
-            configure_output(size, host_refresh(backend.window()));
+            configure_output(size, backend.refresh());
             output_size = size;
         }
         let damage = Rectangle::from_size(size);
@@ -342,8 +339,9 @@ fn main() -> Result<()> {
             input.lift.progress =
                 0.5 - 0.5 * (bench_frames.len() as f64 * std::f64::consts::TAU / 120.).cos();
         }
+        scene.transform = backend.transform();
         let (renderer, mut target) = backend.bind()?;
-        let visible = scene.draw(renderer, &mut target, &surfaces, &bar, &input, &panel)?;
+        let (visible, sync) = scene.draw(renderer, &mut target, &surfaces, &bar, &input, &panel)?;
         let mapping = if capture.is_some() && committed && !visible.is_empty() {
             Some(renderer.copy_framebuffer(
                 &target,
@@ -354,7 +352,7 @@ fn main() -> Result<()> {
             None
         };
         drop(target);
-        backend.submit(Some(&[damage]))?;
+        backend.submit(damage, sync)?;
         if bench && committed && !visible.is_empty() {
             let now = Instant::now();
             if let Some(last) = previous_submit.replace(now) {

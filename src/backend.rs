@@ -1,0 +1,94 @@
+use crate::{input::Input, panel::Rect};
+use anyhow::{Result, anyhow};
+use smithay::{
+    backend::{
+        egl::context::GlAttributes,
+        renderer::{
+            gles::{GlesRenderer, GlesTarget},
+            sync::SyncPoint,
+        },
+        winit::{self, WinitGraphicsBackend},
+    },
+    reexports::{calloop::LoopHandle, winit::window::WindowAttributes},
+    utils::{Physical, Size, Transform},
+};
+
+pub enum Backend {
+    Nested(Box<WinitGraphicsBackend<GlesRenderer>>),
+    #[cfg(feature = "phone")]
+    Phone(Box<crate::phone::Phone>),
+}
+impl Backend {
+    pub fn nested(attributes: WindowAttributes, handle: &LoopHandle<'_, Input>) -> Result<Self> {
+        let (backend, events) = winit::init_from_attributes_with_gl_attr(
+            attributes,
+            GlAttributes {
+                version: (3, 0),
+                profile: None,
+                debug: false,
+                vsync: true,
+            },
+        )
+        .map_err(|e| anyhow!("initialize nested backend: {e:?}"))?;
+        handle
+            .insert_source(events, |event, _, input| input.handle(event))
+            .map_err(|e| anyhow!("register nested input: {e}"))?;
+        Ok(Self::Nested(Box::new(backend)))
+    }
+    pub fn renderer(&mut self) -> &mut GlesRenderer {
+        match self {
+            Self::Nested(b) => b.renderer(),
+            #[cfg(feature = "phone")]
+            Self::Phone(b) => &mut b.renderer,
+        }
+    }
+    pub fn size(&self) -> Size<i32, Physical> {
+        match self {
+            Self::Nested(b) => b.window_size(),
+            #[cfg(feature = "phone")]
+            Self::Phone(b) => b.mode.size,
+        }
+    }
+    pub fn refresh(&self) -> i32 {
+        match self {
+            Self::Nested(b) => b
+                .window()
+                .current_monitor()
+                .and_then(|m| m.refresh_rate_millihertz())
+                .unwrap_or(60_000) as i32,
+            #[cfg(feature = "phone")]
+            Self::Phone(b) => b.mode.refresh,
+        }
+    }
+    pub fn transform(&self) -> Transform {
+        match self {
+            Self::Nested(_) => Transform::Flipped180,
+            #[cfg(feature = "phone")]
+            Self::Phone(_) => Transform::Normal,
+        }
+    }
+    pub fn ready(&self) -> bool {
+        match self {
+            Self::Nested(_) => true,
+            #[cfg(feature = "phone")]
+            Self::Phone(b) => b.ready(),
+        }
+    }
+    pub fn bind(&mut self) -> Result<(&mut GlesRenderer, GlesTarget<'_>)> {
+        match self {
+            Self::Nested(b) => Ok(b.bind()?),
+            #[cfg(feature = "phone")]
+            Self::Phone(b) => b.bind(),
+        }
+    }
+    pub fn submit(&mut self, damage: Rect, sync: SyncPoint) -> Result<()> {
+        match self {
+            Self::Nested(b) => {
+                drop(sync);
+                Ok(b.submit(Some(&[damage]))?)
+            }
+            #[cfg(feature = "phone")]
+            Self::Phone(b) => b.submit(damage, sync),
+        }
+    }
+}

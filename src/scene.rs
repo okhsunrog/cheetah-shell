@@ -22,6 +22,7 @@ use smithay::{
 };
 
 pub struct Scene {
+    pub transform: Transform,
     program: GlesTexProgram,
     samples: GlesTexture,
 }
@@ -37,7 +38,11 @@ impl Scene {
         )?;
         let samples =
             renderer.create_buffer(smithay::backend::allocator::Fourcc::Abgr8888, (1, 1).into())?;
-        Ok(Self { program, samples })
+        Ok(Self {
+            program,
+            samples,
+            transform: Transform::Flipped180,
+        })
     }
     /// Draw mapped cards and shell chrome. Return the visible trees for frame callbacks.
     pub fn draw(
@@ -48,7 +53,7 @@ impl Scene {
         ui: &ShellUi,
         input: &crate::Input,
         panel: &Panel,
-    ) -> Result<Vec<usize>> {
+    ) -> Result<(Vec<usize>, smithay::backend::renderer::sync::SyncPoint)> {
         let size = panel.output_size;
         let width = panel.handle.size.w;
         if self.samples.size().w != width {
@@ -114,7 +119,7 @@ impl Scene {
                 }));
             }
         }
-        let mut frame = renderer.render(target, size, Transform::Flipped180)?;
+        let mut frame = renderer.render(target, size, self.transform)?;
         frame.clear(
             Color32F::new(13. / 255., 23. / 255., 31. / 255., 1.),
             &[damage],
@@ -196,7 +201,12 @@ impl Scene {
         let handle = panel.handle;
         if adaptive {
             // Copy just the row under the handle before drawing it. GLES reads from the lower left.
-            let y = size.h - 1 - (handle.loc.y + handle.size.h / 2);
+            let y = handle.loc.y + handle.size.h / 2;
+            let y = if self.transform == Transform::Flipped180 {
+                size.h - 1 - y
+            } else {
+                y
+            };
             frame.with_context(|gl| unsafe {
                 let mut read_buffer = 0;
                 let mut framebuffer = 0;
@@ -229,8 +239,8 @@ impl Scene {
                 Uniform::new("adaptive", f32::from(adaptive)),
             ],
         )?;
-        let _sync = frame.finish()?;
-        Ok(visible)
+        let sync = frame.finish()?;
+        Ok((visible, sync))
     }
 }
 

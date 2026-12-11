@@ -258,6 +258,32 @@ impl Input {
         self.touch_slot = None;
         self.redraw = true;
     }
+    #[cfg(feature = "phone")]
+    pub fn hardware(
+        &mut self,
+        event: InputEvent<smithay::backend::libinput::LibinputInputBackend>,
+    ) {
+        let now = Instant::now();
+        match event {
+            InputEvent::TouchDown { event } if self.touch_slot.is_none() => {
+                self.touch_slot = Some(event.slot());
+                self.pointer = self.content(event.x_transformed(1), event.y_transformed(1));
+                self.down(self.pointer, now);
+            }
+            InputEvent::TouchMotion { event } if self.touch_slot == Some(event.slot()) => {
+                self.pointer = self.content(event.x_transformed(1), event.y_transformed(1));
+                self.motion(self.pointer, now);
+            }
+            InputEvent::TouchUp { event } if self.touch_slot == Some(event.slot()) => {
+                self.touch_slot = None;
+                self.up(now);
+                self.client_events.push(ClientPointer::Leave);
+            }
+            InputEvent::TouchCancel { .. } => self.cancel(now),
+            _ => return,
+        }
+        self.redraw = true;
+    }
     pub fn handle(&mut self, event: WinitEvent) {
         let now = Instant::now();
         let old = (

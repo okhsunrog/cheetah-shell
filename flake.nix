@@ -30,7 +30,7 @@
           src = vulkan-renderer;
           patches = [ ./patches/vulkan-renderer-c-char.patch ./patches/vulkan-renderer-poll.patch ];
         };
-        graphics = with pkgs; [ fontconfig wayland libxkbcommon libglvnd libdrm libgbm vulkan-loader ];
+        graphics = with pkgs; [ fontconfig wayland libinput seatd systemd libxkbcommon libglvnd libdrm libgbm vulkan-loader ];
       in {
         default = pkgs.mkShell {
           packages = with pkgs; [ cargo rustc rustfmt clippy pkg-config jq just weston sway grim imagemagick wtype ] ++ graphics;
