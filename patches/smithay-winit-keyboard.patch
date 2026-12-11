@@ -1,0 +1,25 @@
+--- a/src/backend/winit/input.rs
++++ b/src/backend/winit/input.rs
+@@ -48,6 +48,10 @@
+ /// Winit-Backend internal event wrapping `winit`'s types into a [`KeyboardKeyEvent`]
+-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
++#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+ pub struct WinitKeyboardInputEvent {
++    /// Logical key interpreted using the host keyboard layout.
++    pub logical_key: winit::keyboard::Key,
++    /// Text produced by the host for this key event.
++    pub text: Option<String>,
+     pub(crate) time: u64,
+     pub(crate) key: u32,
+     pub(crate) count: u32,
+--- a/src/backend/winit/mod.rs
++++ b/src/backend/winit/mod.rs
+@@ -472,6 +472,8 @@
+                     event: WinitKeyboardInputEvent {
+                         time: self.timestamp(),
+                         key: scancode,
++                        logical_key: event.logical_key,
++                        text: event.text.map(|text| text.to_string()),
+                         count: self.inner.key_counter,
+                         state: event.state,
+                     },

@@ -8,18 +8,19 @@ mod status;
 
 use anyhow::{Context, Result, anyhow, ensure};
 use capture::Capture;
-use gesture::Lift;
+mod input;
+mod launcher;
+mod session;
+mod settings;
+mod shade;
+use input::Input;
 use server::Server;
 use smithay::{
     backend::{
         allocator::Fourcc,
         egl::context::GlAttributes,
-        input::{
-            AbsolutePositionEvent, ButtonState, InputEvent, PointerButtonEvent, TouchEvent,
-            TouchSlot,
-        },
         renderer::{ExportMem, gles::GlesRenderer},
-        winit::{self, WinitEvent},
+        winit::{self},
     },
     desktop::utils::send_frames_surface_tree,
     output::{Output, PhysicalProperties, Subpixel},
@@ -37,76 +38,6 @@ use std::{
     process::{Child, Command},
     time::{Duration, Instant},
 };
-
-struct Input {
-    lift: Lift,
-    pointer: [f64; 2],
-    // Origin and extent of app content, in normalized output coordinates.
-    viewport: [f64; 4],
-    touch_slot: Option<TouchSlot>,
-    redraw: bool,
-    close: bool,
-}
-impl Input {
-    fn content_point(&self, x: f64, y: f64) -> [f64; 2] {
-        let [left, top, width, height] = self.viewport;
-        [(x - left) / width, (y - top) / height]
-    }
-    fn handle(&mut self, event: WinitEvent) {
-        let old = (self.lift.progress, self.lift.row);
-        let now = Instant::now();
-        match event {
-            WinitEvent::CloseRequested => self.close = true,
-            WinitEvent::Focus(false) => {
-                self.touch_slot = None;
-                self.lift.cancel();
-            }
-            WinitEvent::Resized { .. } => {
-                self.redraw = true;
-            }
-            WinitEvent::Redraw => self.redraw = true,
-            WinitEvent::Input(InputEvent::TouchDown { event }) if self.touch_slot.is_none() => {
-                self.touch_slot = Some(event.slot());
-                let [x, y] = self.content_point(event.x_transformed(1), event.y_transformed(1));
-                self.lift.down(x, y, now);
-            }
-            WinitEvent::Input(InputEvent::TouchMotion { event })
-                if Some(event.slot()) == self.touch_slot =>
-            {
-                let [x, y] = self.content_point(event.x_transformed(1), event.y_transformed(1));
-                self.lift.motion(x, y, now);
-            }
-            WinitEvent::Input(InputEvent::TouchUp { event })
-                if Some(event.slot()) == self.touch_slot =>
-            {
-                self.touch_slot = None;
-                self.lift.up(Instant::now());
-            }
-            WinitEvent::Input(InputEvent::TouchCancel { event })
-                if Some(event.slot()) == self.touch_slot =>
-            {
-                self.touch_slot = None;
-                self.lift.cancel();
-            }
-            WinitEvent::Input(InputEvent::PointerMotionAbsolute { event })
-                if self.touch_slot.is_none() =>
-            {
-                self.pointer = self.content_point(event.x_transformed(1), event.y_transformed(1));
-                self.lift.motion(self.pointer[0], self.pointer[1], now);
-            }
-            WinitEvent::Input(InputEvent::PointerButton { event })
-                if self.touch_slot.is_none() && event.button_code() == 0x110 =>
-            {
-                match event.state() {
-                    ButtonState::Pressed => self.lift.down(self.pointer[0], self.pointer[1], now),
-                    ButtonState::Released => self.lift.up(Instant::now()),
-                }
-            }
-            _ => {}
-        }
-        self.redraw |= (self.lift.progress, self.lift.row) != old;
-    }
-}
 
 struct Spawned(Option<Child>);
 impl Drop for Spawned {
@@ -174,7 +105,19 @@ fn main() -> Result<()> {
         },
     )
     .map_err(|e| anyhow!("initialize nested backend: {e:?}"))?;
-    let mut bar = shell_ui::render_bar(backend.renderer())?;
+    let layout = |size: smithay::utils::Size<i32, smithay::utils::Physical>| {
+        panel::Panel::new(
+            size,
+            forced_rotation.unwrap_or(if size.w > size.h {
+                panel::Rotation::Right
+            } else {
+                panel::Rotation::Upright
+            }),
+        )
+    };
+    let initial = shell_ui::Atlas::new(&layout(backend.window_size()));
+    let mut bar = shell_ui::render_bar(backend.renderer(), initial)?;
+    let mut session = session::Session::default();
     let mut display = Display::<Server>::new()?;
     let mut dh = display.handle();
     let mut server = Server::new(&dh);
@@ -219,14 +162,7 @@ fn main() -> Result<()> {
             )
             .map_err(|e| anyhow!(e.error))?;
     }
-    let mut input = Input {
-        lift: Lift::default(),
-        pointer: [0.; 2],
-        viewport: [0., 0., 1., 1.],
-        touch_slot: None,
-        redraw: true,
-        close: false,
-    };
+    let mut input = Input::new();
     let mut surfaces = Vec::new();
     let start = Instant::now();
     let mut next_status = Instant::now() + Duration::from_secs(5);
@@ -244,12 +180,23 @@ fn main() -> Result<()> {
         } else {
             capture.as_ref().map(|_| Duration::from_secs(1))
         };
+        let timeout = [
+            timeout,
+            input.shade.timeout(),
+            session.polling().then_some(Duration::from_millis(60)),
+        ]
+        .into_iter()
+        .flatten()
+        .min();
         let wait = next_status.saturating_duration_since(Instant::now());
         events.dispatch(Some(timeout.unwrap_or(wait).min(wait)), &mut input)?;
         if Instant::now() >= next_status {
             input.redraw |= bar.refresh(backend.renderer())?;
             next_status = Instant::now() + Duration::from_secs(5);
         }
+        input.redraw |= input.shade.tick(Instant::now());
+        input.redraw |=
+            session.update(&mut bar, &mut input, &surfaces, &socket, backend.renderer())?;
         input.redraw |= input.lift.animate(Instant::now());
         if input.close {
             ensure!(
@@ -271,12 +218,10 @@ fn main() -> Result<()> {
             continue;
         }
         let damage = Rectangle::from_size(size);
-        let rotation = forced_rotation.unwrap_or(if size.w > size.h {
-            panel::Rotation::Right
-        } else {
-            panel::Rotation::Upright
-        });
-        let panel = panel::Panel::new(size, rotation);
+        let panel = layout(size);
+        bar.resize(shell_ui::Atlas::new(&panel), backend.renderer())?;
+        input.handle_top =
+            f64::from(panel.handle.loc.y - panel.app.loc.y) / f64::from(panel.app.size.h);
         input.viewport = [
             panel.app.loc.x as f64 / size.w as f64,
             panel.app.loc.y as f64 / size.h as f64,
@@ -309,17 +254,13 @@ fn main() -> Result<()> {
             input.lift.reconcile(mapped.len(), shift);
             surfaces = mapped;
         }
+        if session.focus_launch(&surfaces, &dh, &mut input) {
+            bar.bar.set_launch_message("".into());
+            bar.paint(backend.renderer())?;
+        }
         server.activate(input.lift.active_index().and_then(|i| surfaces.get(i)));
         let (renderer, mut target) = backend.bind()?;
-        let visible = scene::draw(
-            renderer,
-            &mut target,
-            size,
-            &surfaces,
-            &bar.texture,
-            &input.lift,
-            &panel,
-        )?;
+        let visible = scene::draw(renderer, &mut target, size, &surfaces, &bar, &input, &panel)?;
         let mapping = if capture.is_some() && committed && !visible.is_empty() {
             Some(renderer.copy_framebuffer(
                 &target,

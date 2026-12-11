@@ -47,6 +47,40 @@ for ((i=0; i<100; i++)); do
     sleep 0.05
 done
 grep -qx ready "$artifacts/pointer.log"
+# A uniquely named desktop entry launches a real Wayland client on the nested
+# socket. Settings actions use private test providers instead of host devices.
+mkdir -p "$runtime/apps/applications" "$runtime/bin"
+export XDG_DATA_HOME="$runtime/apps"
+cat > "$runtime/apps/applications/org.cheetah.Probe.desktop" <<ENTRY
+[Desktop Entry]
+Type=Application
+Name=Zephyr Frame Probe
+Exec="$runtime/bin/launch-probe" %U
+ENTRY
+cat > "$runtime/bin/launch-probe" <<PROBE
+#!/usr/bin/env bash
+echo "\$WAYLAND_DISPLAY" > "$runtime/launched-on"
+exec "$target/debug/examples/frame-client"
+PROBE
+cat > "$runtime/bin/nmcli" <<'STUB'
+#!/usr/bin/env bash
+case "${*: -1}" in
+    wifi) cat "$XDG_RUNTIME_DIR/radio" ;;
+    on) echo enabled > "$XDG_RUNTIME_DIR/radio" ;;
+    off) echo disabled > "$XDG_RUNTIME_DIR/radio" ;;
+esac
+STUB
+cat > "$runtime/bin/wpctl" <<'STUB'
+#!/usr/bin/env bash
+case "$1" in
+    get-volume) cat "$XDG_RUNTIME_DIR/volume" ;;
+    set-mute) echo 'Volume: 0.50 [MUTED]' > "$XDG_RUNTIME_DIR/volume" ;;
+esac
+STUB
+chmod +x "$runtime/bin/"*
+export PATH="$runtime/bin:$PATH"
+echo enabled > "$runtime/radio"
+echo 'Volume: 0.50' > "$runtime/volume"
 "$target/debug/cheetah-shell" -- "$target/debug/examples/frame-client" --pair >"$artifacts/shell.log" 2>&1 &
 shell_pid=$!
 # Wait for the mapped client, then for each expected transition. Sampling
@@ -58,7 +92,7 @@ await_frame() {
         timeout 4s grim -o HEADLESS-1 "$artifacts/$name.png"
         pixel=$(magick "$artifacts/$name.png" -format "%[hex:p{$probe}]" info:)
         case "$state:${pixel:0:6}" in
-            blue:254956|blue:2B5261|gap:0D171F|purple:45794E|purple:4B6279) return 0 ;;
+            wallpaper:24544F|shade:15252C|home:102B30|tile:B7EBD8|inactive:293C43|blue:254956|blue:2B5261|gap:0D171F|purple:45794E|purple:4B6279) return 0 ;;
         esac
         sleep 0.04
     done
@@ -79,3 +113,34 @@ await_frame opened purple 14,96
 printf '%s\n' '65 783' press '320 783' release >&3
 await_frame switched blue 14,96
 echo 'Hold, live neighbour, carousel, tap-to-open and bottom-bar switch verified.'
+
+printf '%s\n' '160 12' press '160 377' >&3
+await_frame shade-half shade 350,315
+printf '%s\n' '160 704' release >&3
+await_frame shade-open shade 350,798
+await_frame settings-ready tile 85,155
+printf '%s\n' '95 182' press release >&3
+await_frame wifi-off inactive 85,155
+grep -qx disabled "$runtime/radio"
+printf '%s\n' '294 182' press release >&3
+await_frame muted inactive 295,155
+grep -q MUTED "$runtime/volume"
+printf '%s\n' '160 706' press '160 68' release >&3
+await_frame shade-closed blue 14,42
+printf '%s\n' '200 787' press '200 514' release >&3
+await_frame home home 280,204
+printf '%s\n' '135 203' press release >&3
+wtype -s 200 -d 45 zephyr
+# Wait for the second tile to disappear before tapping the unique result.
+# The second tile has a pale backing. Filtering leaves the dark wallpaper here.
+await_frame search wallpaper 130,259
+# Clicking the sole match must create and activate a client in the nested session.
+printf '%s\n' '67 268' press release >&3
+await_frame launched blue 14,96
+grep -q '^cheetah-shell-' "$runtime/launched-on"
+# Exercise a live atlas resize and the cutout on the side of the panel.
+swaymsg 'output HEADLESS-1 mode --custom 800x400' >/dev/null
+await_frame rotated blue 14,96
+printf '%s\n' '160 12' press '160 369' release >&3
+await_frame shade-landscape shade 350,315
+echo 'Shade drag, Wi-Fi, mute, search and launch verified.'

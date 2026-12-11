@@ -10,3 +10,7 @@ check-desktop artifacts:
 # Drive a virtual pointer in a private Sway and inspect the host screenshots.
 check-pointer artifacts:
     scripts/check-pointer "{{artifacts}}"
+
+# Start directly on the home screen with the installed application catalog.
+home:
+    cargo run --locked --bin cheetah-shell

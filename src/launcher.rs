@@ -1,0 +1,87 @@
+use anyhow::{Context, Result};
+use freedesktop_desktop_entry as desktop;
+use std::{
+    collections::HashSet,
+    ffi::OsStr,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::{Child, Command},
+};
+
+pub struct App {
+    pub name: String,
+    pub id: String,
+    pub icon: Option<String>,
+    argv: Vec<String>,
+    directory: Option<PathBuf>,
+}
+fn executable(name: &str) -> bool {
+    let check = |p: &Path| {
+        p.metadata()
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    };
+    if name.contains('/') {
+        return check(Path::new(name));
+    }
+    std::env::var_os("PATH")
+        .is_some_and(|paths| std::env::split_paths(&paths).any(|p| check(&p.join(name))))
+}
+impl App {
+    pub fn installed() -> Vec<Self> {
+        let locales = desktop::get_languages_from_env();
+        let mut seen = HashSet::new();
+        let mut apps = Vec::new();
+        for entry in desktop::desktop_entries(&locales) {
+            if !seen.insert(entry.id().to_owned())
+                || entry.hidden()
+                || entry.no_display()
+                || entry.desktop_entry("Type") != Some("Application")
+                || entry
+                    .only_show_in()
+                    .is_some_and(|d| !d.contains(&"Cheetah"))
+                || entry.not_show_in().is_some_and(|d| d.contains(&"Cheetah"))
+                || entry.try_exec().is_some_and(|s| !executable(s))
+            {
+                continue;
+            }
+            let Some(name) = entry.name(&locales) else {
+                continue;
+            };
+            let Ok(mut argv) = entry.parse_exec_with_uris(&[], &locales) else {
+                continue;
+            };
+            if argv.is_empty() {
+                continue;
+            }
+            if entry.terminal() {
+                if !executable("xdg-terminal-exec") {
+                    continue;
+                }
+                argv.insert(0, "xdg-terminal-exec".into());
+            }
+            apps.push(Self {
+                id: entry.id().to_owned(),
+                name: name.into_owned(),
+                icon: entry.icon().map(str::to_owned),
+                argv,
+                directory: entry
+                    .desktop_entry("Path")
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from),
+            });
+        }
+        apps.sort_by_cached_key(|a| a.name.to_lowercase());
+        apps
+    }
+    pub fn launch(&self, socket: &OsStr) -> Result<Child> {
+        let mut cmd = Command::new(&self.argv[0]);
+        cmd.args(&self.argv[1..])
+            .env("WAYLAND_DISPLAY", socket)
+            .env_remove("WAYLAND_SOCKET")
+            .env_remove("DISPLAY");
+        if let Some(dir) = &self.directory {
+            cmd.current_dir(dir);
+        }
+        cmd.spawn().with_context(|| format!("launch {}", self.name))
+    }
+}

@@ -1,3 +1,5 @@
+import {HomePage, ShadePage, AppTile} from "pages.slint";
+export { AppTile } from "pages.slint";
 // A texture atlas. Smithay places each strip in the output's safe area.
 export component GestureBar inherits Window {
     preferred-width: 240px; preferred-height: 96px;
@@ -35,4 +37,37 @@ export component GestureBar inherits Window {
         Rectangle { x: 14px; y: 6px; width: 88px; height: 4px; border-radius: 2px; background: white; }
     }
     Rectangle { x: 0px; y: 64px; width: 32px; height: 32px; border-radius: 16px; background: black; }
+
+    in property <length> page-w: 411px;
+    in property <length> page-h: 850px;
+    in property <length> page-y: 96px;
+    in property <length> shade-x: 411px;
+    in property <length> shade-y: 96px;
+    in property <[AppTile]> apps;
+    in property <string> date;
+    in property <int> columns: 4;
+    in property <int> page;
+    in property <int> pages;
+    in-out property <string> query;
+    in property <string> launch-message;
+    in property <string> settings-message;
+    in property <int> radio: -1;
+    in property <int> audible: -1;
+    callback search(string); callback turn(int); callback launch(int);
+    callback toggle-wifi(); callback toggle-sound(); callback close-shade();
+    HomePage {
+        x: 0px; y: root.page-y; width: root.page-w; height: root.page-h;
+        apps:root.apps; clock:root.clock; date:root.date; columns:root.columns; page:root.page; pages:root.pages;
+        query <=> root.query; message:root.launch-message;
+        search(s) => {root.search(s);} turn(n) => {root.turn(n);} launch(i) => {root.launch(i);}
+    }
+    ShadePage {
+        x:root.shade-x; y:root.shade-y; width:root.page-w; height:root.page-h;
+        clock:root.clock; date:root.date; battery:root.capacity < 0 ? "" : (root.charging ? "Зарядка · " : "Батарея · ") + root.capacity + "%";
+        radio:root.radio == 1; audible:root.audible == 1;
+        network:root.radio < 0 ? "Недоступно" : root.radio == 0 ? "Выключен" : root.wifi ? "Подключено" : "Нет сети";
+        sound:root.audible < 0 ? "Недоступно" : root.audible == 1 ? "Включён" : "Без звука";
+        message:root.settings-message;
+        toggle-wifi => {root.toggle-wifi();} toggle-sound => {root.toggle-sound();} close => {root.close-shade();}
+    }
 }

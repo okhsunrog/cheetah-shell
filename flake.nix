@@ -11,15 +11,25 @@
           src = slint;
           patches = [ ./patches/slint-femtovg-framebuffer.patch ];
         };
+        smithaySource = pkgs.applyPatches {
+          name = "smithay-cheetah";
+          src = pkgs.fetchurl {
+            name = "smithay-0.7.0.tar.gz";
+            url = "https://static.crates.io/crates/smithay/smithay-0.7.0.crate";
+            sha256 = "740cea6927892bc182d5bf70c8f79806c8bc9f68f2fb96e55a30be171b63af98";
+          };
+          patches = [ ./patches/smithay-winit-keyboard.patch ];
+        };
         graphics = with pkgs; [ fontconfig wayland libxkbcommon libglvnd ];
       in {
         default = pkgs.mkShell {
-          packages = with pkgs; [ cargo rustc rustfmt clippy pkg-config jq just weston sway grim imagemagick ] ++ graphics;
+          packages = with pkgs; [ cargo rustc rustfmt clippy pkg-config jq just weston sway grim imagemagick wtype ] ++ graphics;
           LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath graphics;
           shellHook = ''
             if [ -f Cargo.toml ] && [ -f patches/slint-femtovg-framebuffer.patch ]; then
               mkdir -p .deps
               ln -sfnT "${slintSource}" .deps/slint
+              ln -sfnT "${smithaySource}" .deps/smithay
             fi
           '';
         };

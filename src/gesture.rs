@@ -110,6 +110,14 @@ impl Lift {
             && self.row.fract() == 0.)
             .then_some(self.row as usize)
     }
+    pub fn home_visible(&self) -> bool {
+        self.count == 0 || self.mode == Destination::Home && self.progress > 1.5
+    }
+    pub fn open_app(&mut self, index: usize, now: Instant) {
+        self.row = index as f64;
+        self.grab = None;
+        self.settle(Destination::App, self.row, [0.; 2], now);
+    }
     pub fn down(&mut self, x: f64, y: f64, now: Instant) {
         let bottom = (1. + self.scale()) / 2.;
         if self.grab.is_some()

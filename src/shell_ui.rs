@@ -12,15 +12,53 @@ use smithay::backend::{
     renderer::gles::{GlesRenderer, GlesTexture},
 };
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
+    collections::HashMap,
     ffi::{CStr, c_void},
     num::NonZeroU32,
+    path::Path,
     rc::{Rc, Weak},
 };
 
-const WIDTH: i32 = (240. * crate::panel::DEVICE_SCALE) as i32;
-pub const HEIGHT: i32 = (96. * crate::panel::DEVICE_SCALE) as i32;
-
+use crate::{launcher::App, panel::Panel, settings::Toggle};
+/// Two cached pages share an atlas with the system bars. Pack along the short
+/// axis so both portrait and landscape fit the GPU's texture limits.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Atlas {
+    pub scale: f64,
+    pub width: i32,
+    pub height: i32,
+    pub pw: i32,
+    pub ph: i32,
+    pub top: i32,
+    pub shade_x: i32,
+    pub shade_y: i32,
+}
+impl Atlas {
+    pub fn new(p: &Panel) -> Self {
+        let scale = p.pixels_per_logical;
+        let (pw, ph) = (p.app.size.w, p.app.size.h);
+        let top = (96. * scale).ceil() as i32;
+        let (shade_x, shade_y) = if pw < ph { (pw, top) } else { (0, top + ph) };
+        Self {
+            scale,
+            width: (shade_x + pw).max((240. * scale).ceil() as i32),
+            height: shade_y + ph,
+            pw,
+            ph,
+            top,
+            shade_x,
+            shade_y,
+        }
+    }
+}
+pub enum Action {
+    Search,
+    Page(i32),
+    Launch(usize),
+    Toggle(Toggle),
+    Close,
+}
 slint::include_modules!();
 
 type GlResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
@@ -54,6 +92,7 @@ unsafe impl OpenGLInterface for Target {
 }
 
 struct Adapter {
+    size: Cell<PhysicalSize>,
     window: slint::Window,
     renderer: FemtoVGRenderer,
 }
@@ -62,7 +101,7 @@ impl WindowAdapter for Adapter {
         &self.window
     }
     fn size(&self) -> PhysicalSize {
-        PhysicalSize::new(WIDTH as u32, HEIGHT as u32)
+        self.size.get()
     }
     fn renderer(&self) -> &dyn slint::platform::Renderer {
         &self.renderer
@@ -77,7 +116,7 @@ impl Platform for ShellPlatform {
 
 /// Rasterize shell chrome into a shared texture subsequently sampled by
 /// Smithay. The two GL contexts isolate FemtoVG's state from the compositor.
-pub fn render_bar(renderer: &GlesRenderer) -> Result<ShellUi> {
+pub fn render_bar(renderer: &GlesRenderer, atlas: Atlas) -> Result<ShellUi> {
     let parent = renderer.egl_context();
     let context = EGLContext::new_shared(parent.display(), parent)?;
     unsafe {
@@ -88,34 +127,92 @@ pub fn render_bar(renderer: &GlesRenderer) -> Result<ShellUi> {
     // framebuffer; Smithay takes the color texture. GL retains the attached stencil.
     unsafe {
         tracing::info!(gpu = %gl.get_parameter_string(glow::RENDERER), "rendering Slint layer");
-        let texture = gl.create_texture().map_err(|e| anyhow!(e))?;
-        gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+        let framebuffer = gl.create_framebuffer().map_err(|e| anyhow!(e))?;
+        let stencil = gl.create_renderbuffer().map_err(|e| anyhow!(e))?;
+        let texture = allocate(renderer, &gl, framebuffer, stencil, atlas)?;
+        // FemtoVG rebinds its screen target as needed during rendering.
+        let target = Target {
+            context,
+            framebuffer: Cell::new(Some(framebuffer.0)),
+        };
+        let femto = FemtoVGRenderer::new(target)?;
+        let adapter = Rc::new_cyclic(|weak: &Weak<Adapter>| Adapter {
+            size: Cell::new(PhysicalSize::new(atlas.width as _, atlas.height as _)),
+            window: slint::Window::new(weak.clone()),
+            renderer: femto,
+        });
+        slint::platform::set_platform(Box::new(ShellPlatform(adapter.clone())))?;
+        let bar = GestureBar::new()?;
+        bar.show()?;
+        let status = crate::status::Status::read();
+        apply_status(&bar, &status);
+        let actions = Rc::new(RefCell::new(Vec::new()));
+        macro_rules! on {
+            ($name:ident($($arg:ident),*) => $action:expr) => {{
+                let queue = actions.clone();
+                bar.$name(move |$($arg),*| queue.borrow_mut().push($action));
+            }};
+        }
+        on!(on_search(_query) => Action::Search);
+        on!(on_turn(n) => Action::Page(n));
+        on!(on_launch(i) => Action::Launch(i as usize));
+        on!(on_toggle_wifi() => Action::Toggle(Toggle::Wifi));
+        on!(on_toggle_sound() => Action::Toggle(Toggle::Sound));
+        on!(on_close_shade() => Action::Close);
+        let mut ui = ShellUi {
+            adapter,
+            bar,
+            texture,
+            gl,
+            status,
+            atlas,
+            framebuffer,
+            stencil,
+            actions,
+            apps: App::installed(),
+            icons: HashMap::new(),
+            visible: Vec::new(),
+        };
+        ui.configure();
+        ui.paint(renderer)?;
+        Ok(ui)
+    }
+}
+
+fn allocate(
+    renderer: &GlesRenderer,
+    gl: &glow::Context,
+    fb: glow::NativeFramebuffer,
+    stencil: glow::NativeRenderbuffer,
+    a: Atlas,
+) -> Result<GlesTexture> {
+    unsafe {
+        let t = gl.create_texture().map_err(|e| anyhow!(e))?;
+        gl.bind_texture(glow::TEXTURE_2D, Some(t));
         gl.tex_image_2d(
             glow::TEXTURE_2D,
             0,
             glow::RGBA as i32,
-            WIDTH,
-            HEIGHT,
+            a.width,
+            a.height,
             0,
             glow::RGBA,
             glow::UNSIGNED_BYTE,
             glow::PixelUnpackData::Slice(None),
         );
-        for parameter in [glow::TEXTURE_MIN_FILTER, glow::TEXTURE_MAG_FILTER] {
-            gl.tex_parameter_i32(glow::TEXTURE_2D, parameter, glow::LINEAR as i32);
+        for key in [glow::TEXTURE_MIN_FILTER, glow::TEXTURE_MAG_FILTER] {
+            gl.tex_parameter_i32(glow::TEXTURE_2D, key, glow::LINEAR as i32);
         }
-        let framebuffer = gl.create_framebuffer().map_err(|e| anyhow!(e))?;
-        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
+        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fb));
         gl.framebuffer_texture_2d(
             glow::FRAMEBUFFER,
             glow::COLOR_ATTACHMENT0,
             glow::TEXTURE_2D,
-            Some(texture),
+            Some(t),
             0,
         );
-        let stencil = gl.create_renderbuffer().map_err(|e| anyhow!(e))?;
         gl.bind_renderbuffer(glow::RENDERBUFFER, Some(stencil));
-        gl.renderbuffer_storage(glow::RENDERBUFFER, glow::STENCIL_INDEX8, WIDTH, HEIGHT);
+        gl.renderbuffer_storage(glow::RENDERBUFFER, glow::STENCIL_INDEX8, a.width, a.height);
         gl.framebuffer_renderbuffer(
             glow::FRAMEBUFFER,
             glow::STENCIL_ATTACHMENT,
@@ -124,61 +221,34 @@ pub fn render_bar(renderer: &GlesRenderer) -> Result<ShellUi> {
         );
         ensure!(
             gl.check_framebuffer_status(glow::FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE,
-            "incomplete Slint framebuffer"
+            "incomplete shell atlas"
         );
-        // FemtoVG rebinds its screen target as needed during rendering.
-        let target = Target {
-            context,
-            framebuffer: Cell::new(Some(framebuffer.0)),
-        };
-        let femto = FemtoVGRenderer::new(target)?;
-        let adapter = Rc::new_cyclic(|weak: &Weak<Adapter>| Adapter {
-            window: slint::Window::new(weak.clone()),
-            renderer: femto,
-        });
-        slint::platform::set_platform(Box::new(ShellPlatform(adapter.clone())))?;
-        let bar = GestureBar::new()?;
-        bar.show()?;
-        adapter
-            .window
-            .dispatch_event(WindowEvent::ScaleFactorChanged {
-                scale_factor: crate::panel::DEVICE_SCALE as f32,
-            });
-        adapter.window.dispatch_event(WindowEvent::Resized {
-            size: adapter.size().to_logical(crate::panel::DEVICE_SCALE as f32),
-        });
-        let status = crate::status::Status::read();
-        apply_status(&bar, &status);
-        adapter.renderer.render()?;
-        // One-time publication across shared contexts. No per-frame CPU wait.
-        gl.finish();
-        gl.bind_framebuffer(glow::FRAMEBUFFER, None);
-        gl.delete_renderbuffer(stencil);
-        let texture = GlesTexture::from_raw(
+        Ok(GlesTexture::from_raw(
             renderer,
             Some(glow::RGBA8),
             false,
-            texture.0.get(),
-            (WIDTH, HEIGHT).into(),
-        );
-        Ok(ShellUi {
-            adapter,
-            bar,
-            texture,
-            gl,
-            status,
-        })
+            t.0.get(),
+            (a.width, a.height).into(),
+        ))
     }
 }
 
 pub struct ShellUi {
+    pub atlas: Atlas,
+    framebuffer: glow::NativeFramebuffer,
+    stencil: glow::NativeRenderbuffer,
+    pub actions: Rc<RefCell<Vec<Action>>>,
+    pub apps: Vec<App>,
+    icons: HashMap<String, slint::Image>,
+    pub visible: Vec<usize>,
     adapter: Rc<Adapter>,
-    bar: GestureBar,
+    pub bar: GestureBar,
     pub texture: GlesTexture,
     gl: glow::Context,
     status: crate::status::Status,
 }
 fn apply_status(bar: &GestureBar, status: &crate::status::Status) {
+    bar.set_date(chrono::Local::now().format("%d.%m.%Y").to_string().into());
     bar.set_clock(status.clock.as_str().into());
     bar.set_capacity(status.battery);
     bar.set_charging(status.charging);
@@ -190,18 +260,147 @@ impl ShellUi {
         if self.status == status {
             return Ok(false);
         }
-        // Retire Smithay's reads before writing the shared atlas, then publish
-        // the new contents before the compositor binds its context again.
+        apply_status(&self.bar, &status);
+        self.status = status;
+        self.paint(renderer)?;
+        Ok(true)
+    }
+    fn configure(&mut self) {
+        let a = self.atlas;
+        let logical = |n: i32| (n as f64 / a.scale) as f32;
+        self.adapter
+            .size
+            .set(PhysicalSize::new(a.width as _, a.height as _));
+        self.adapter
+            .window
+            .dispatch_event(WindowEvent::ScaleFactorChanged {
+                scale_factor: a.scale as f32,
+            });
+        self.adapter.window.dispatch_event(WindowEvent::Resized {
+            size: self.adapter.size().to_logical(a.scale as f32),
+        });
+        self.bar.set_page_w(logical(a.pw));
+        self.bar.set_page_h(logical(a.ph));
+        self.bar.set_page_y(logical(a.top));
+        self.bar.set_shade_x(logical(a.shade_x));
+        self.bar.set_shade_y(logical(a.shade_y));
+        self.update_page(self.bar.get_page());
+    }
+    pub fn update_page(&mut self, page: i32) {
+        let width = self.bar.get_page_w();
+        let height = self.bar.get_page_h();
+        let columns = ((width - 32.) / 92.).floor().clamp(1., 9.) as usize;
+        let grid_y = if height < 520. { 108. } else { 231. };
+        let rows = ((height - grid_y - 78.) / 85.).floor().clamp(1., 12.) as usize;
+        let count = columns * rows;
+        let q = self.bar.get_query().to_lowercase();
+        let found: Vec<_> = self
+            .apps
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| a.name.to_lowercase().contains(&q))
+            .map(|(i, _)| i)
+            .collect();
+        let pages = found.len().div_ceil(count).max(1);
+        let page = page.clamp(0, pages as i32 - 1);
+        self.visible = found
+            .into_iter()
+            .skip(page as usize * count)
+            .take(count)
+            .collect();
+        let tiles: Vec<_> = self
+            .visible
+            .iter()
+            .map(|&i| {
+                let app = &self.apps[i];
+                let icon = app
+                    .icon
+                    .as_ref()
+                    .map(|name| {
+                        self.icons
+                            .entry(name.clone())
+                            .or_insert_with(|| {
+                                let path = if Path::new(name).is_absolute() {
+                                    Some(name.into())
+                                } else {
+                                    freedesktop_icons::lookup(name)
+                                        .with_size(64)
+                                        .with_cache()
+                                        .find()
+                                };
+                                path.and_then(|p| slint::Image::load_from_path(&p).ok())
+                                    .unwrap_or_default()
+                            })
+                            .clone()
+                    })
+                    .unwrap_or_default();
+                AppTile {
+                    title: app.name.as_str().into(),
+                    initial: app.name.chars().take(1).collect::<String>().into(),
+                    has_icon: icon.size().width > 0,
+                    icon,
+                }
+            })
+            .collect();
+        self.bar
+            .set_apps(Rc::new(slint::VecModel::from(tiles)).into());
+        self.bar.set_page(page);
+        self.bar.set_pages(pages as i32);
+        self.bar.set_columns(columns as i32);
+    }
+    pub fn resize(&mut self, a: Atlas, parent: &GlesRenderer) -> Result<()> {
+        if self.atlas == a {
+            return Ok(());
+        }
+        // Retire reads, then acquire the shell context via the renderer before
+        // replacing its colour attachment. FemtoVG keeps the same FBO name.
+        self.retire(parent)?;
+        self.adapter.renderer.render()?;
+        self.texture = allocate(parent, &self.gl, self.framebuffer, self.stencil, a)?;
+        self.atlas = a;
+        self.configure();
+        self.paint(parent)
+    }
+    fn retire(&self, parent: &GlesRenderer) -> Result<()> {
         unsafe {
-            renderer.egl_context().make_current()?;
+            parent.egl_context().make_current()?;
             self.gl.finish();
         }
-        apply_status(&self.bar, &status);
+        Ok(())
+    }
+    pub fn paint(&mut self, parent: &GlesRenderer) -> Result<()> {
+        self.retire(parent)?;
         self.adapter.renderer.render()?;
         unsafe {
             self.gl.finish();
         }
-        self.status = status;
-        Ok(true)
+        Ok(())
+    }
+    pub fn tap(&self, p: [f64; 2], shade: bool) {
+        let a = self.atlas;
+        let (x, y) = if shade {
+            (a.shade_x, a.shade_y)
+        } else {
+            (0, a.top)
+        };
+        let position = slint::LogicalPosition::new(
+            ((x as f64 + p[0] * a.pw as f64) / a.scale) as f32,
+            ((y as f64 + p[1] * a.ph as f64) / a.scale) as f32,
+        );
+        let button = slint::platform::PointerEventButton::Left;
+        self.adapter
+            .window
+            .dispatch_event(WindowEvent::PointerPressed { position, button });
+        self.adapter
+            .window
+            .dispatch_event(WindowEvent::PointerReleased { position, button });
+    }
+    pub fn key(&self, text: String) {
+        self.adapter.window.dispatch_event(WindowEvent::KeyPressed {
+            text: text.as_str().into(),
+        });
+        self.adapter
+            .window
+            .dispatch_event(WindowEvent::KeyReleased { text: text.into() });
     }
 }

@@ -1,18 +1,22 @@
 # Cheetah Shell
 
-A desktop experiment for the Pixel 7 Pro phone shell. The nested compositor displays live Wayland windows, a Slint status bar and gesture handle in one window.
+A desktop experiment for the Pixel 7 Pro phone shell. The nested compositor displays live Wayland windows, a Slint home screen, pull-down shade, status bar and gesture handle in one window.
 
 ## Try it
 
 From a Linux Wayland desktop with graphics drivers installed, run:
 
 ```sh
-nix develop -c just demo
+nix develop -c just home
 ```
 
-Run `nix develop` from the repository root on a fresh checkout. It links the patched Slint source at `.deps/slint` for Cargo. The runtime, UI compiler and renderer come from the same upstream `master` revision pinned in `flake.lock`. To test a newer master, run `nix flake update slint`, enter the development shell again and run the desktop checks below. Refresh `Cargo.lock` with `cargo build` if dependencies changed.
+Run `nix develop` from the repository root on a fresh checkout. It links the patched Slint and Smithay sources under `.deps` for Cargo. The Smithay winit patch forwards the host keyboard layout’s logical keys and text to the launcher. The runtime, UI compiler and renderer come from the same upstream `master` revision pinned in `flake.lock`. To test a newer master, run `nix flake update slint`, enter the development shell again and run the desktop checks below. Refresh `Cargo.lock` with `cargo build` if dependencies changed.
 
-The demo opens two Wayland toplevels with distinct colours. Drag up from the bottom and pause for 220 ms to enter recents. Drag sideways across the cards, catch a moving row with a new press, then tap a card to open it. A horizontal drag on the bottom handle switches directly to an adjacent app. A quick upward release goes home. Home is an empty surface in this experiment. Drag up from its handle to return to recents.
+The home screen reads installed XDG desktop entries. Tap an icon to launch it on the private Wayland display. Tap the search field and type with the host keyboard to filter by name. Swipe sideways or use the page arrows to browse.
+
+Drag down from the status bar to open quick settings over an app, recents or home. Release midway to settle, or flick to open or close. Swipe up, tap the bottom handle or press Escape to dismiss. The Wi-Fi tile controls NetworkManager via `nmcli`. The sound tile toggles the default PipeWire sink via `wpctl`. Both report availability from the machine running the shell. The notification area is a placeholder for this phase.
+
+`nix develop -c just demo` opens two Wayland toplevels with distinct colours. Drag up from the bottom and pause for 220 ms to enter recents. Drag sideways across the cards, catch a moving row with a new press, then tap a card to open it. A horizontal drag on the bottom handle switches directly to an adjacent app. A quick upward release goes home. Drag up from its handle to return to recents.
 
 The clock, battery and Wi-Fi indicators use the machine running the shell. The camera in the preview uses the Pixel 7 Pro panel profile. Resize the window to landscape to preview clockwise rotation. The binary also accepts `--rotation 0|90|180|270` before the client command. Closing the host window ends the session and its example client. The compositor prints its private socket name for experiments with other SHM clients.
 
@@ -29,13 +33,13 @@ nix develop -c cargo clippy --locked --all-targets -- -D warnings
 ```
 
 - **Weston** runs the nested compositor with EGL on a virtual output. The check holds the gesture halfway, reads three composed frames, and verifies card geometry, client updates, the handle, the camera, the two status groups and alpha blending.
-- **Sway** runs the ordinary interactive binary on another virtual output. An external Wayland virtual pointer presses, drags and releases. The check samples host screenshots from `grim` to verify hold-to-overview, the neighbouring live surface, horizontal scrolling, tap-to-open and bottom-bar switching. This exercises the winit event path as well as presentation to the host.
+- **Sway** runs the ordinary interactive binary on another virtual output. An external Wayland virtual pointer presses, drags and releases. The check samples host screenshots from `grim` to verify hold-to-overview, the neighbouring live surface, horizontal scrolling, tap-to-open and bottom-bar switching. It also drags the shade, operates both quick settings using private test providers, types into the home search field using `wtype` and launches a real Wayland client from a desktop entry.
 - **Rust tests** cover the relationship between finger travel and card geometry, cancellation, input outside the gesture area and interrupting a settle animation.
 
 ## Source
 
 - [scene.rs](src/scene.rs) composites the current client surface tree and the cached shell texture into a supplied GLES target.
-- [shell_ui.rs](src/shell_ui.rs) owns the Slint platform adapter. [gesture-bar.slint](ui/gesture-bar.slint) contains the visual component.
+- [shell_ui.rs](src/shell_ui.rs) owns the Slint platform adapter. [gesture-bar.slint](ui/gesture-bar.slint) composes the chrome and the [home and shade pages](ui/pages.slint).
 - [gesture.rs](src/gesture.rs) maps normalized input to card scale. Mouse and touch share the same transitions.
 - [server.rs](src/server.rs) owns the Wayland globals and tracks client commits.
 

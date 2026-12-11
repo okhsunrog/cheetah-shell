@@ -1,0 +1,163 @@
+use crate::{
+    input::{Input, ShellEvent},
+    settings::{self, Settings, Toggle},
+    shell_ui::{Action, ShellUi},
+};
+use smithay::{
+    backend::renderer::gles::GlesRenderer,
+    reexports::wayland_server::{DisplayHandle, Resource, protocol::wl_surface::WlSurface},
+    wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData},
+};
+use std::{
+    collections::VecDeque,
+    ffi::OsStr,
+    process::Child,
+    sync::mpsc::{Receiver, TryRecvError},
+    time::{Duration, Instant},
+};
+
+fn app_id(s: &WlSurface) -> Option<String> {
+    with_states(s, |states| {
+        states
+            .data_map
+            .get::<XdgToplevelSurfaceData>()?
+            .lock()
+            .ok()?
+            .app_id
+            .clone()
+    })
+}
+#[derive(Default)]
+pub struct Session {
+    children: Vec<Child>,
+    launch: Option<(u32, String, Instant)>,
+    settings: Option<Receiver<Settings>>,
+    pending: VecDeque<Toggle>,
+    shade_visible: bool,
+    last_read: Option<Instant>,
+}
+impl Session {
+    pub fn polling(&self) -> bool {
+        self.settings.is_some() || self.launch.is_some()
+    }
+    pub fn focus_launch(
+        &mut self,
+        windows: &[WlSurface],
+        dh: &DisplayHandle,
+        input: &mut Input,
+    ) -> bool {
+        let Some((pid, id, _)) = &self.launch else {
+            return false;
+        };
+        let index = windows.iter().position(|s| {
+            app_id(s).as_ref() == Some(id)
+                || s.client()
+                    .and_then(|c| c.get_credentials(dh).ok())
+                    .is_some_and(|c| c.pid as u32 == *pid)
+        });
+        if let Some(index) = index {
+            input.lift.open_app(index, Instant::now());
+            self.launch = None;
+            true
+        } else {
+            false
+        }
+    }
+    pub fn update(
+        &mut self,
+        ui: &mut ShellUi,
+        input: &mut Input,
+        windows: &[WlSurface],
+        socket: &OsStr,
+        renderer: &GlesRenderer,
+    ) -> anyhow::Result<bool> {
+        let now = Instant::now();
+        let mut dirty = !input.events.is_empty();
+        for event in input.events.drain(..) {
+            match event {
+                ShellEvent::Key(text) => ui.key(text),
+                ShellEvent::Tap(p, shade) => ui.tap(p, shade),
+                ShellEvent::Page(n) => ui.update_page(ui.bar.get_page() + n),
+            }
+        }
+        let actions = std::mem::take(&mut *ui.actions.borrow_mut());
+        for action in actions {
+            dirty = true;
+            match action {
+                Action::Search => ui.update_page(0),
+                Action::Page(n) => ui.update_page(ui.bar.get_page() + n),
+                Action::Close => input.shade.close(now),
+                Action::Launch(slot) => {
+                    let Some(&i) = ui.visible.get(slot) else {
+                        continue;
+                    };
+                    let app = &ui.apps[i];
+                    if let Some(index) = windows
+                        .iter()
+                        .position(|s| app_id(s).as_ref() == Some(&app.id))
+                    {
+                        input.lift.open_app(index, now);
+                        ui.bar.set_launch_message("".into());
+                    } else if self.launch.is_none() {
+                        match app.launch(socket) {
+                            Ok(child) => {
+                                self.launch = Some((child.id(), app.id.clone(), now));
+                                self.children.push(child);
+                                ui.bar
+                                    .set_launch_message(format!("Открывается {}", app.name).into());
+                            }
+                            Err(e) => {
+                                tracing::warn!("{e:#}");
+                                ui.bar.set_launch_message(
+                                    format!("Не удалось открыть {}", app.name).into(),
+                                );
+                            }
+                        }
+                    }
+                }
+                Action::Toggle(kind) => self.pending.push_back(kind),
+            }
+        }
+        self.children
+            .retain_mut(|c| !matches!(c.try_wait(), Ok(Some(_))));
+        if self
+            .launch
+            .as_ref()
+            .is_some_and(|(_, _, t)| now.duration_since(*t) > Duration::from_secs(8))
+        {
+            self.launch = None;
+            ui.bar
+                .set_launch_message("Приложение не открыло окно".into());
+            dirty = true;
+        }
+        let shown = input.shade.position > 0.;
+        if let Some(result) = self.settings.as_ref().map(Receiver::try_recv) {
+            match result {
+                Ok(state) => {
+                    self.settings = None;
+                    ui.bar.set_radio(state.radio.map(i32::from).unwrap_or(-1));
+                    ui.bar
+                        .set_audible(state.audible.map(i32::from).unwrap_or(-1));
+                    ui.bar.set_settings_message(state.error.into());
+                    dirty = true;
+                }
+                Err(TryRecvError::Disconnected) => self.settings = None,
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        let refresh_due = shown
+            && (!self.shade_visible
+                || self
+                    .last_read
+                    .is_none_or(|t| now.duration_since(t) > Duration::from_secs(5)));
+        if self.settings.is_none() && (!self.pending.is_empty() || refresh_due) {
+            self.settings = Some(settings::request(self.pending.pop_front()));
+            self.last_read = Some(now);
+        }
+        self.shade_visible = shown;
+        if dirty {
+            ui.paint(renderer)?;
+        }
+        Ok(dirty)
+    }
+}

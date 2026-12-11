@@ -1,6 +1,6 @@
 use crate::{
-    gesture::Lift,
     panel::{Panel, Rect},
+    shell_ui::ShellUi,
 };
 use anyhow::Result;
 use smithay::{
@@ -25,17 +25,20 @@ pub fn draw(
     target: &mut GlesTarget<'_>,
     size: Size<i32, Physical>,
     surfaces: &[WlSurface],
-    bar: &GlesTexture,
-    lift: &Lift,
+    ui: &ShellUi,
+    input: &crate::Input,
     panel: &Panel,
 ) -> Result<Vec<usize>> {
+    let lift = &input.lift;
+    let shade = input.shade.position;
+    let a = ui.atlas;
     let damage = Rectangle::from_size(size);
     let mut elements = Vec::new();
     let mut visible = Vec::new();
     for (index, surface) in surfaces.iter().enumerate() {
         let zoom = lift.scale();
         let center = lift.center_x(index);
-        if zoom < 0.001 || center + zoom / 2. <= 0. || center - zoom / 2. >= 1. {
+        if shade >= 1. || zoom < 0.001 || center + zoom / 2. <= 0. || center - zoom / 2. >= 1. {
             continue;
         }
         let bounds = bbox_from_surface_tree(surface, (0, 0));
@@ -72,36 +75,44 @@ pub fn draw(
         Color32F::new(13. / 255., 23. / 255., 31. / 255., 1.),
         &[damage],
     )?;
+    if surfaces.is_empty() || lift.progress > 1. {
+        let opacity = if surfaces.is_empty() {
+            1.
+        } else {
+            (lift.progress - 1.).clamp(0., 1.) as f32
+        };
+        blit(
+            &mut frame,
+            &ui.texture,
+            a.height,
+            crate::panel::rect(0, a.top, a.pw, a.ph),
+            panel.app,
+            opacity,
+        )?;
+    }
     draw_render_elements(&mut frame, 1., &elements, &[panel.app])?;
     frame.draw_solid(
         panel.status,
         &[Rectangle::from_size(panel.status.size)],
         Color32F::new(0.06, 0.10, 0.13, 1.),
     )?;
+    let shown = (shade * panel.app.size.h as f64).round() as i32;
+    if shown > 0 {
+        let sample = crate::panel::rect(a.shade_x, a.shade_y, a.pw, shown);
+        let mut dst = panel.app;
+        dst.size.h = shown;
+        blit(&mut frame, &ui.texture, a.height, sample, dst, 1.)?;
+    }
     let mut strip = |x: i32, y: i32, w: i32, h: i32, dst: Rect| -> Result<()> {
-        if dst.is_empty() {
-            return Ok(());
-        }
-        let scale = crate::panel::DEVICE_SCALE;
-        let src = Rectangle::new(
-            (
-                x as f64 * scale,
-                crate::shell_ui::HEIGHT as f64 - (y + h) as f64 * scale,
-            )
-                .into(),
-            (w as f64 * scale, h as f64 * scale).into(),
-        );
-        Frame::render_texture_from_to(
+        let px = |v: i32| (v as f64 * a.scale).round() as i32;
+        blit(
             &mut frame,
-            bar,
-            src,
+            &ui.texture,
+            a.height,
+            crate::panel::rect(px(x), px(y), px(x + w) - px(x), px(y + h) - px(y)),
             dst,
-            &[Rectangle::from_size(dst.size)],
-            &[],
-            Transform::Flipped180,
             1.,
-        )?;
-        Ok(())
+        )
     };
     strip(0, 0, 78, 32, panel.clock)?;
     strip(90, 0, 102, 32, panel.indicators)?;
@@ -110,4 +121,32 @@ pub fn draw(
     strip(0, 64, 32, 32, panel.camera)?;
     let _sync = frame.finish()?;
     Ok(visible)
+}
+
+fn blit(
+    frame: &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
+    texture: &GlesTexture,
+    height: i32,
+    src: Rect,
+    dst: Rect,
+    alpha: f32,
+) -> Result<()> {
+    if dst.is_empty() || src.is_empty() {
+        return Ok(());
+    }
+    let src = Rectangle::new(
+        (src.loc.x as f64, (height - src.loc.y - src.size.h) as f64).into(),
+        (src.size.w as f64, src.size.h as f64).into(),
+    );
+    Frame::render_texture_from_to(
+        frame,
+        texture,
+        src,
+        dst,
+        &[Rectangle::from_size(dst.size)],
+        &[],
+        Transform::Flipped180,
+        alpha,
+    )?;
+    Ok(())
 }
