@@ -69,8 +69,10 @@ await_frame fullscreen blue 14,96
 printf '%s\n' 790 press 675 >&3
 # The neighbouring live tree enters at the right side before release.
 await_frame overview purple 330,495
+# Move sideways with the same contact that lifted the first window.
+echo '10 675' >&3
+await_frame held-scroll purple 200,500
 echo release >&3
-printf '%s\n' '330 469' press '70 469' release >&3
 await_frame scrolled purple 200,500
 printf '%s\n' '200 469' press release >&3
 await_frame opened purple 14,96

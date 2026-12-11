@@ -138,6 +138,10 @@ impl Lift {
         let Some(g) = &mut self.grab else { return };
         let dx = x - g.origin[0];
         let dy = y - g.origin[1];
+        if g.held && g.axis == Axis::Vertical && dx.abs() > 0.012 && dx.abs() > dy.abs() {
+            g.axis = Axis::Horizontal;
+            g.row = self.row;
+        }
         if g.axis == Axis::Pending && dx.abs().max(dy.abs()) > 0.012 {
             g.axis = if dx.abs() > dy.abs() * 1.2 {
                 Axis::Horizontal
@@ -287,6 +291,8 @@ impl Lift {
             && now.duration_since(g.still) >= HOLD
         {
             g.held = true;
+            g.origin = g.last;
+            self.mode = Destination::Overview;
             self.settle_hold(now);
             return true;
         }
@@ -295,7 +301,11 @@ impl Lift {
         };
         let dt = now.duration_since(previous).as_secs_f64();
         let open = self.open_spring.step(&mut self.progress, dt);
-        let row = self.row_spring.step(&mut self.row, dt);
+        let row_held = self
+            .grab
+            .as_ref()
+            .is_some_and(|g| g.axis == Axis::Horizontal);
+        let row = !row_held && self.row_spring.step(&mut self.row, dt);
         self.progress = self.progress.clamp(0., 2.);
         self.tick = (open || row).then_some(now);
         true
@@ -368,6 +378,22 @@ mod tests {
         d.down(0.5, 0.98, end + Duration::from_millis(40));
         d.animate(end + Duration::from_secs(1));
         assert_eq!(d.row, caught);
+    }
+    #[test]
+    fn continuous_lift_hold_and_scrub_keeps_the_row_under_the_finger() {
+        let mut d = deck();
+        let t = Instant::now();
+        d.down(0.8, 0.98, t);
+        d.motion(0.8, 0.83, t + Duration::from_millis(40));
+        d.animate(t + Duration::from_millis(270));
+        d.motion(0.35, 0.83, t + Duration::from_millis(290));
+        let caught = d.row;
+        assert!(caught > 0.5);
+        d.animate(t + Duration::from_millis(310));
+        assert_eq!(d.row, caught);
+        d.up(t + Duration::from_millis(450));
+        d.animate(t + Duration::from_secs(2));
+        assert_eq!((d.progress, d.row), (1., 1.));
     }
     #[test]
     fn cancelled_drag_returns_and_an_outside_touch_is_ignored() {
