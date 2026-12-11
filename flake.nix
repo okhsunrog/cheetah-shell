@@ -18,7 +18,10 @@
             url = "https://static.crates.io/crates/smithay/smithay-0.7.0.crate";
             sha256 = "740cea6927892bc182d5bf70c8f79806c8bc9f68f2fb96e55a30be171b63af98";
           };
-          patches = [ ./patches/smithay-winit-keyboard.patch ];
+          patches = [
+            ./patches/smithay-winit-keyboard.patch
+            ./patches/smithay-build-warnings.patch
+          ];
         };
         graphics = with pkgs; [ fontconfig wayland libxkbcommon libglvnd ];
       in {

@@ -1,0 +1,42 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -13,3 +13,3 @@
+ edition = "2021"
+-rust-version = "1.80.1"
++rust-version = "1.95"
+ name = "smithay"
+--- a/src/backend/winit/mod.rs
++++ b/src/backend/winit/mod.rs
+@@ -26,3 +26,3 @@
+ use calloop::{EventSource, Interest, PostAction, Readiness, Token};
+-use tracing::{debug, error, info, info_span, instrument, trace, warn};
++use tracing::{debug, info, info_span, instrument, trace, warn};
+ use wayland_egl as wegl;
+--- a/src/input/keyboard/mod.rs
++++ b/src/input/keyboard/mod.rs
+@@ -14,3 +14,3 @@
+ use thiserror::Error;
+-use tracing::{debug, error, info, info_span, instrument, trace};
++use tracing::{debug, info, info_span, instrument, trace};
+
+--- a/src/wayland/seat/keyboard.rs
++++ b/src/wayland/seat/keyboard.rs
+@@ -2,3 +2,3 @@
+
+-use tracing::{error, instrument, trace, warn};
++use tracing::{instrument, trace, warn};
+ use wayland_server::{
+--- a/src/backend/allocator/swapchain.rs
++++ b/src/backend/allocator/swapchain.rs
+@@ -208,3 +208,3 @@
+                     .age
+-                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |age| {
++                    .try_update(Ordering::SeqCst, Ordering::SeqCst, |age| {
+                         if age > 0 {
+--- a/src/wayland/shm/pool.rs
++++ b/src/wayland/shm/pool.rs
+@@ -302,3 +302,3 @@
+             let mut action: libc::sigaction = mem::zeroed();
+-            action.sa_sigaction = sigbus_handler as _;
++            action.sa_sigaction = sigbus_handler as *const () as _;
+             action.sa_flags = libc::SA_SIGINFO | libc::SA_NODEFER;
