@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# Drive the normal desktop path through a private Wayland compositor and
+# sample its actual output. This also covers winit coordinate conversion.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+artifacts=${1:?usage: scripts/check-pointer ARTIFACT_DIRECTORY}
+mkdir -p "$artifacts"
+artifacts=$(realpath "$artifacts")
+cargo build --locked --bin cheetah-shell --example frame-client --example test-pointer
+target=$(cargo metadata --no-deps --format-version 1 | jq -r .target_directory)
+runtime=$(mktemp -d "${XDG_RUNTIME_DIR:?}/cheetah-pointer.XXXXXXXX")
+export XDG_RUNTIME_DIR=$runtime SWAYSOCK=$runtime/ipc
+unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET
+cat > "$runtime/config" <<'CONFIG'
+output * mode --custom 400x800
+default_border none
+xwayland disable
+seat seat0 fallback true
+CONFIG
+WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 sway --config "$runtime/config" >"$artifacts/host.log" 2>&1 &
+host_pid=$!
+pointer_pid=
+shell_pid=
+cleanup() {
+    if [[ -n $shell_pid ]]; then kill "$shell_pid" 2>/dev/null || true; fi
+    if [[ -n $pointer_pid ]]; then kill "$pointer_pid" 2>/dev/null || true; fi
+    kill "$host_pid" 2>/dev/null || true
+    wait "$host_pid" 2>/dev/null || true
+    rm -rf "$runtime"
+}
+trap cleanup EXIT
+for ((i=0; i<100; i++)); do
+    for socket in "$runtime"/wayland-*; do
+        if [[ -S $socket && -S $SWAYSOCK ]]; then export WAYLAND_DISPLAY=${socket##*/}; break 2; fi
+    done
+    kill -0 "$host_pid" || { cat "$artifacts/host.log" >&2; exit 1; }
+    sleep 0.05
+done
+: "${WAYLAND_DISPLAY:?private compositor did not start}"
+mkfifo "$runtime/commands"
+exec 3<>"$runtime/commands"
+"$target/debug/examples/test-pointer" <"$runtime/commands" 3>&- >"$artifacts/pointer.log" 2>&1 &
+pointer_pid=$!
+for ((i=0; i<100; i++)); do
+    grep -qx ready "$artifacts/pointer.log" && break
+    kill -0 "$pointer_pid" || { cat "$artifacts/pointer.log" >&2; exit 1; }
+    sleep 0.05
+done
+grep -qx ready "$artifacts/pointer.log"
+"$target/debug/cheetah-shell" -- "$target/debug/examples/frame-client" >"$artifacts/shell.log" 2>&1 &
+shell_pid=$!
+# Wait for the mapped client, then for each expected transition. Sampling
+# the captured host pixels avoids guessing startup or animation durations.
+await_frame() {
+    local name=$1 state=$2 pixel probe=14,22
+    if [[ $name == released ]]; then probe=1,1; fi
+    for ((i=0; i<60; i++)); do
+        kill -0 "$shell_pid" || { cat "$artifacts/shell.log" >&2; return 1; }
+        timeout 4s grim -o HEADLESS-1 "$artifacts/$name.png"
+        pixel=$(magick "$artifacts/$name.png" -format "%[hex:p{$probe}]" info:)
+        case "$state:${pixel:0:6}" in
+            full:254956|full:2B5261|held:0D171F) return 0 ;;
+        esac
+        sleep 0.04
+    done
+    echo "$name: unexpected output pixel $pixel" >&2
+    return 1
+}
+await_frame fullscreen full
+printf '%s\n' 790 press 740 >&3
+await_frame held held
+echo release >&3
+await_frame released full
+echo 'Pointer drag, hold and return verified on the host output.'

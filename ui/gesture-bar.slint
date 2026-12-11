@@ -1,0 +1,17 @@
+export component GestureBar inherits Window {
+    preferred-width: 180px;
+    preferred-height: 32px;
+    background: transparent;
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 116px; height: 16px; border-radius: 8px;
+        background: #10202ba8;
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 88px; height: 4px; border-radius: 2px;
+            background: #ffffff;
+        }
+    }
+}

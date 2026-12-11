@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+artifacts=${1:?usage: scripts/check-desktop ARTIFACT_DIRECTORY}
+mkdir -p "$artifacts"
+artifacts=$(realpath "$artifacts")
+cargo build --locked --bin cheetah-shell --example frame-client
+# Keep the host desktop and its input devices out of this check.
+runtime=$(mktemp -d "${XDG_RUNTIME_DIR:?}/cheetah-check.XXXXXXXX")
+export XDG_RUNTIME_DIR=$runtime
+weston --backend=headless --renderer=gl --shell=kiosk-shell.so --width=400 --height=800 \
+    --socket=display --idle-time=0 --no-config >"$artifacts/weston.log" 2>&1 &
+host_pid=$!
+cleanup() {
+    kill "$host_pid" 2>/dev/null || true
+    wait "$host_pid" 2>/dev/null || true
+    rm -rf "$runtime"
+}
+trap cleanup EXIT
+for ((i=0; i<100; i++)); do
+    [[ -S "$runtime/display" ]] && break
+    kill -0 "$host_pid" || { cat "$artifacts/weston.log" >&2; exit 1; }
+    sleep 0.05
+done
+[[ -S "$runtime/display" ]]
+export WAYLAND_DISPLAY=display
+unset DISPLAY WAYLAND_SOCKET
+target=$(cargo metadata --no-deps --format-version 1 | jq -r .target_directory)
+timeout 25s "$target/debug/cheetah-shell" --check "$artifacts" \
+    -- "$target/debug/examples/frame-client" 2>&1 | tee "$artifacts/shell.log"
