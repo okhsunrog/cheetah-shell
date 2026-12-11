@@ -2,7 +2,8 @@
   description = "Desktop development for the Cheetah phone shell";
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
   inputs.slint = { url = "github:slint-ui/slint/master"; flake = false; };
-  outputs = { nixpkgs, slint, ... }: {
+  inputs.vulkan-renderer = { url = "github:123llyrr/smithay-renderer-vulkan/23d16928c0c5b80724c97717eb8d6a070c98ea4f"; flake = false; };
+  outputs = { nixpkgs, slint, vulkan-renderer, ... }: {
     devShells = nixpkgs.lib.genAttrs [ "x86_64-linux" "aarch64-linux" ] (system:
       let
         pkgs = nixpkgs.legacyPackages.${system};
@@ -23,7 +24,12 @@
             ./patches/smithay-build-warnings.patch
           ];
         };
-        graphics = with pkgs; [ fontconfig wayland libxkbcommon libglvnd ];
+        vulkanSource = pkgs.applyPatches {
+          name = "smithay-vulkan-bench";
+          src = vulkan-renderer;
+          patches = [ ./patches/vulkan-renderer-c-char.patch ./patches/vulkan-renderer-poll.patch ];
+        };
+        graphics = with pkgs; [ fontconfig wayland libxkbcommon libglvnd libdrm libgbm vulkan-loader ];
       in {
         default = pkgs.mkShell {
           packages = with pkgs; [ cargo rustc rustfmt clippy pkg-config jq just weston sway grim imagemagick wtype ] ++ graphics;
@@ -33,6 +39,7 @@
               mkdir -p .deps
               ln -sfnT "${slintSource}" .deps/slint
               ln -sfnT "${smithaySource}" .deps/smithay
+              ln -sfnT "${vulkanSource}" .deps/vulkan-renderer
             fi
           '';
         };

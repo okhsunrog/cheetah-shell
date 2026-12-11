@@ -69,6 +69,14 @@ fn main() -> Result<()> {
     } else {
         None
     };
+    let fullscreen = args.peek().is_some_and(|s| s == "--fullscreen");
+    if fullscreen {
+        args.next();
+    }
+    let bench = args.peek().is_some_and(|s| s == "--bench");
+    if bench {
+        args.next();
+    }
     let mut capture = if args.peek().is_some_and(|s| s == "--check") {
         args.next();
         let dir = PathBuf::from(
@@ -85,6 +93,9 @@ fn main() -> Result<()> {
     let command: Vec<OsString> = args.collect();
     let attributes = Window::default_attributes()
         .with_title("Cheetah Shell")
+        .with_fullscreen((bench || fullscreen).then_some(
+            smithay::reexports::winit::window::Fullscreen::Borderless(None),
+        ))
         .with_inner_size(
             if matches!(
                 forced_rotation,
@@ -182,9 +193,17 @@ fn main() -> Result<()> {
     }
     let mut input = Input::new();
     let mut surfaces = Vec::new();
+    let mut bench_frames = Vec::new();
+    let mut previous_submit = None;
     let start = Instant::now();
     let mut next_status = Instant::now() + Duration::from_secs(5);
     loop {
+        if bench {
+            ensure!(
+                start.elapsed() < Duration::from_secs(90),
+                "benchmark timed out waiting for live client frames"
+            );
+        }
         if capture.is_some() {
             ensure!(
                 start.elapsed() < Duration::from_secs(15),
@@ -305,6 +324,11 @@ fn main() -> Result<()> {
             input.lift.active_index().and_then(|i| surfaces.get(i)),
             start.elapsed().as_millis() as u32,
         );
+        if bench && !surfaces.is_empty() {
+            // Same fullscreen-to-overview trajectory on every run.
+            input.lift.progress =
+                0.5 - 0.5 * (bench_frames.len() as f64 * std::f64::consts::TAU / 120.).cos();
+        }
         let (renderer, mut target) = backend.bind()?;
         let visible = scene::draw(renderer, &mut target, size, &surfaces, &bar, &input, &panel)?;
         let mapping = if capture.is_some() && committed && !visible.is_empty() {
@@ -318,6 +342,21 @@ fn main() -> Result<()> {
         };
         drop(target);
         backend.submit(Some(&[damage]))?;
+        if bench && committed && !visible.is_empty() {
+            let now = Instant::now();
+            if let Some(last) = previous_submit.replace(now) {
+                bench_frames.push(now.duration_since(last).as_micros());
+            }
+            if bench_frames.len() == 360 {
+                println!(
+                    "nested_size={}x{} submit_intervals_us={:?}",
+                    size.w,
+                    size.h,
+                    &bench_frames[120..]
+                );
+                break;
+            }
+        }
         // Mapping a readback makes the EGL context surfaceless. Do it only
         // after submitting the window surface.
         if let (Some(c), Some(mapping)) = (&mut capture, mapping) {

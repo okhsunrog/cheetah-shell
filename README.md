@@ -24,6 +24,10 @@ Drag down from the status bar to open quick settings over an app, recents or hom
 
 The clock, battery and Wi-Fi indicators use the machine running the shell. The camera in the preview uses the Pixel 7 Pro panel profile. Resize the window to landscape to preview clockwise rotation. The binary also accepts `--rotation 0|90|180|270` before the client command. Closing the host window ends the session and its example client. The compositor prints its private socket name for experiments with other SHM clients.
 
+## Pixel renderer benchmarks
+
+[Pixel 7 Pro measurements and reproduction commands](docs/pixel-render-bench.md) cover Smithay GLES and Vulkan composition, the five Slint drawer renderer configurations and the live shell. Use `cheetah-shell --fullscreen` for an interactive nested session on a physical display.
+
 ## Desktop checks
 
 Pass a directory for each run. Each check starts its own display, stores screenshots and logs in the requested directory, and tears down its session on exit.

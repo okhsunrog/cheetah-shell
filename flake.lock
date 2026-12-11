@@ -19,7 +19,8 @@
     "root": {
       "inputs": {
         "nixpkgs": "nixpkgs",
-        "slint": "slint"
+        "slint": "slint",
+        "vulkan-renderer": "vulkan-renderer"
       }
     },
     "slint": {
@@ -36,6 +37,23 @@
         "owner": "slint-ui",
         "ref": "master",
         "repo": "slint",
+        "type": "github"
+      }
+    },
+    "vulkan-renderer": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1792644813,
+        "narHash": "sha256-dOStXQAcsX/Q9BLZs1yxkuYluV3CP60z78fyPQX82Ks=",
+        "owner": "123llyrr",
+        "repo": "smithay-renderer-vulkan",
+        "rev": "23d16928c0c5b80724c97717eb8d6a070c98ea4f",
+        "type": "github"
+      },
+      "original": {
+        "owner": "123llyrr",
+        "repo": "smithay-renderer-vulkan",
+        "rev": "23d16928c0c5b80724c97717eb8d6a070c98ea4f",
         "type": "github"
       }
     }

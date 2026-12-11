@@ -1,0 +1,12 @@
+diff --git a/src/native.rs b/src/native.rs
+index 6d92d8e..a0e1e97 100644
+--- a/src/native.rs
++++ b/src/native.rs
+@@ -1530,2 +1530,7 @@ impl NativeRenderer {
+     pub(crate) fn poll_preparation_for_test(&mut self) -> anyhow::Result<()> {
++        self.poll_preparation()
++    }
++
++    /// Apply completed pipeline jobs when driving the renderer outside Clarion.
++    pub fn poll_preparation(&mut self) -> anyhow::Result<()> {
+         while let Some(completions) = self.shader_compiles.completions.as_ref() {

@@ -1,0 +1,13 @@
+diff --git a/src/device.rs b/src/device.rs
+index 7463c1d..d5f7982 100644
+--- a/src/device.rs
++++ b/src/device.rs
+@@ -337,7 +337,7 @@ impl VulkanContext {
+                 })
+             })
+             .collect();
+-        let filtered_instance_exts: Vec<*const i8> = filtered_instance_names
++        let filtered_instance_exts: Vec<*const std::ffi::c_char> = filtered_instance_names
+             .iter()
+             .map(|ext| ext.as_ptr())
+             .collect();

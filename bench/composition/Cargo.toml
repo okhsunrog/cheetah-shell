@@ -1,0 +1,9 @@
+[package]
+name = "cheetah-render-bench"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+smithay = { version = "0.7.0", default-features = false, features = ["backend_egl", "backend_gbm", "renderer_gl"] }
+smithay-renderer-vulkan = { version = "0.1.2", path = "../../.deps/vulkan-renderer" }

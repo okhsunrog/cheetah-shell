@@ -1,0 +1,64 @@
+# Pixel 7 Pro renderer measurements
+
+Measured on cheetah on 2026-12-12 with a 1440 × 3120 DSI output running at 120 Hz, Mali-G710 MC7, Mesa 26.3.1, PanVK 1.4.363 and release binaries. Phosh was stopped. A temporary Phoc session owned the screen, using the GLES renderer, display controller card2 and GPU renderD128. The shell and UI tests used its Wayland socket. The offscreen test opened renderD128 directly. GPU clocks and thermals followed the device's ordinary policy.
+
+## Smithay composition
+
+The test clears a 1440 × 3120 RGBA8 target and draws two scaled resident RGBA8 textures on a repeating trajectory. Each backend receives the same Smithay frame operations. Timing starts before frame recording and ends after the completion fence, with one frame in flight. Initial uploads, 60 warm-up frames, the final pixel check and display presentation are outside the measured interval. Both renderers returned RGBA (64, 120, 21, 255) at the sampled position.
+
+| Renderer | Median per run, ms | P95 per run, ms | Frames above 8.33 ms |
+| --- | --- | --- | --- |
+| Smithay GLES | 1.89 / 1.84 / 1.91 | 2.17 / 2.42 / 2.19 | 0 / 720 |
+| smithay-renderer-vulkan | 3.43 / 3.42 / 3.48 | 4.29 / 4.29 / 4.25 | 0 / 720 |
+
+Run order was GLES/Vulkan, Vulkan/GLES, GLES/Vulkan. GPU temperature readings at run boundaries ranged from 55 to 59 °C. These measurements exercise the adapter's synchronous path for textures supplied without Wayland buffer owners. KMS presentation, concurrent frames, zero-copy Slint interop and energy per frame need separate measurements.
+
+A second experiment changed the Vulkan implementation on its own. The stock fragment shader supports rounded corners, glass, tint, fading and color processing. The diagnostic shader used only `out_color = texture(tex_sampler, in_uv)`, which suffices for the opaque untinted cards in this test. Each variant completed the same trajectory and returned the same center pixel.
+
+| Vulkan variant | Median per run, ms | P95 per run, ms |
+| --- | --- | --- |
+| Stock | 3.74 / 3.51 / 3.74 | 5.61 / 4.49 / 5.86 |
+| Fold first full-screen clear into the attachment load operation | 3.64 / 3.61 / 3.32 | 5.16 / 5.34 / 4.97 |
+| Sample-only fragment shader, original clear path | 1.77 / 1.81 / 1.95 | 3.66 / 3.72 / 3.76 |
+
+The shader substitution accounts for most of the median difference in this scene. The experiments did not isolate individual shader instructions. A compositor could select a compact pipeline for plain surfaces and keep the full pipeline for the cards that need effects. The measured substitute is only valid for the benchmark's draw parameters.
+
+The standalone renderer is pinned to commit `23d1692`. One local patch uses the platform C character type for Vulkan extension names on aarch64. The other exposes the existing function that delivers asynchronous pipeline preparation results. The benchmark warms the RGBA target before taking samples.
+
+## Slint app drawer
+
+The example uses the shell's AppDrawer component, five suggested items and 24 tiles with initials. It moves the drawer up and down once every two seconds at full display resolution and logical scale 3.5. The same release binary selected all five modes. Each ran twice for 12 seconds, in forward and reverse order. The table gives the mean of nine one-second Slint frame counts per run after discarding the first two counts. These are rendered UI frames, capped by the 120 Hz window system.
+
+| Slint renderer | First run, FPS | Reverse run, FPS |
+| --- | ---: | ---: |
+| FemtoVG, OpenGL ES | 119.9 | 120.0 |
+| FemtoVG, WGPU / Vulkan | 97.8 | 98.3 |
+| Vello, WGPU / Vulkan | 31.9 | 31.4 |
+| Skia, OpenGL ES | 120.0 | 119.9 |
+| Skia, Vulkan requested (Slint reports WGPU) | 120.0 | 120.0 |
+
+The test rerenders the Slint widget as it moves. The interactive compositor normally moves an already rendered atlas in its scene, so this table describes the cost of a different operation. A result at 120 FPS only establishes that the renderer reached the presentation limit under this load.
+
+## Interactive shell
+
+The actual nested GLES shell also ran fullscreen with two animated SHM clients. It repeatedly scaled the live windows between fullscreen and overview. Measured over 240 submit intervals after 120 warm-up intervals, the median was 8.31 ms, P95 was 9.03 ms and P99 was 9.58 ms. These are host buffer submission intervals. Measuring physical touch-to-photon latency requires input and presentation timestamps.
+
+## Reproduce
+
+From the repository root, enter `nix develop`. On the phone, point WAYLAND_DISPLAY at the host compositor for the windowed tests. For the Vulkan tests select the hardware ICD using VK_DRIVER_FILES. Run the composition benchmark on a device with /dev/dri/renderD128.
+
+```sh
+cargo build --manifest-path bench/composition/Cargo.toml --release --locked
+cargo run --manifest-path bench/composition/Cargo.toml --release --locked -- gles
+cargo run --manifest-path bench/composition/Cargo.toml --release --locked -- vulkan
+
+cargo build --release --locked --example drawer-bench --features bench-ui,bench-skia
+for renderer in femtovg femtovg-wgpu vello skia-gl skia-vk; do
+    SLINT_DEBUG_PERFORMANCE=refresh_lazy,console SLINT_SCALE_FACTOR=3.5 \
+        cargo run --release --locked --example drawer-bench --features bench-ui,bench-skia -- "$renderer"
+done
+
+cargo build --release --locked --bin cheetah-shell --example frame-client
+target_dir=$(cargo metadata --no-deps --format-version 1 | jq -r .target_directory)
+"$target_dir/release/cheetah-shell" --bench -- "$target_dir/release/examples/frame-client" --pair
+```
