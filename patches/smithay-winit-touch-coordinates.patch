@@ -1,0 +1,29 @@
+--- a/src/backend/winit/mod.rs
++++ b/src/backend/winit/mod.rs
+@@ -521,7 +521,7 @@
+             }) => {
+                 let size = self.inner.window.inner_size();
+                 let x = location.x / size.width as f64;
+-                let y = location.y / size.width as f64;
++                let y = location.y / size.height as f64;
+                 let event = InputEvent::TouchDown {
+                     event: WinitTouchStartedEvent {
+                         time: self.timestamp(),
+@@ -541,7 +541,7 @@
+             }) => {
+                 let size = self.inner.window.inner_size();
+                 let x = location.x / size.width as f64;
+-                let y = location.y / size.width as f64;
++                let y = location.y / size.height as f64;
+                 let event = InputEvent::TouchMotion {
+                     event: WinitTouchMovedEvent {
+                         time: self.timestamp(),
+@@ -562,7 +562,7 @@
+             }) => {
+                 let size = self.inner.window.inner_size();
+                 let x = location.x / size.width as f64;
+-                let y = location.y / size.width as f64;
++                let y = location.y / size.height as f64;
+                 let event = InputEvent::TouchMotion {
+                     event: WinitTouchMovedEvent {
+                         time: self.timestamp(),

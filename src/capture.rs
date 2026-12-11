@@ -112,11 +112,10 @@ impl Capture {
             panel.app.loc.y + panel.app.size.h / 3,
         );
         ensure!(active[2] > 140, "missing client content: {active:?}");
-        if self.index == 2 {
-            ensure!(
-                active != self.held_color,
-                "client stopped updating while held"
-            );
+        // A configure acknowledgement can commit the same buffer again. Wait for
+        // the next animated frame; the overall capture deadline catches a frozen client.
+        if self.index == 2 && active == self.held_color {
+            return Ok(());
         }
         self.held_color = active;
         self.index += 1;

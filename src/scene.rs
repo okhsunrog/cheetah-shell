@@ -9,7 +9,7 @@ use smithay::{
         element::{
             Kind,
             surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
-            utils::{Relocate, RelocateRenderElement, RescaleRenderElement},
+            utils::{CropRenderElement, Relocate, RelocateRenderElement, RescaleRenderElement},
         },
         gles::{
             GlesRenderer, GlesTarget, GlesTexProgram, GlesTexture, Uniform, UniformName,
@@ -17,9 +17,8 @@ use smithay::{
         },
         utils::draw_render_elements,
     },
-    desktop::utils::bbox_from_surface_tree,
     reexports::wayland_server::protocol::wl_surface::WlSurface,
-    utils::{Rectangle, Scale, Transform},
+    utils::{Rectangle, Transform},
 };
 
 pub struct Scene {
@@ -75,18 +74,22 @@ impl Scene {
             {
                 continue;
             }
-            let bounds = bbox_from_surface_tree(surface, (0, 0));
+            let bounds = crate::server::window_geometry(surface);
             if !bounds.is_empty() {
                 visible.push(index);
-                let scale = Scale {
-                    x: zoom * panel.app.size.w as f64 / bounds.size.w as f64,
-                    y: zoom * f64::from(panel.client_height(crate::server::edge_to_edge(surface)))
-                        / bounds.size.h as f64,
-                };
+                let fit = crate::server::WindowFit::new(
+                    panel,
+                    crate::server::edge_to_edge(surface),
+                    bounds.size,
+                );
+                let scale = zoom * fit.scale;
                 let loc = (
-                    panel.app.loc.x as f64 + (center - zoom / 2.) * panel.app.size.w as f64,
+                    panel.app.loc.x as f64
+                        + (center - zoom / 2.) * panel.app.size.w as f64
+                        + zoom * fit.offset.0,
                     panel.app.loc.y as f64
-                        + ((1. - zoom) / 2. + lift.card_offset(index)) * panel.app.size.h as f64,
+                        + ((1. - zoom) / 2. + lift.card_offset(index)) * panel.app.size.h as f64
+                        + zoom * fit.offset.1,
                 );
                 let tree: Vec<WaylandSurfaceRenderElement<_>> = render_elements_from_surface_tree(
                     renderer,
@@ -96,13 +99,18 @@ impl Scene {
                     1.,
                     Kind::Unspecified,
                 );
-                elements.extend(tree.into_iter().map(|elem| {
+                elements.extend(tree.into_iter().filter_map(|elem| {
+                    let elem = CropRenderElement::from_element(
+                        elem,
+                        1.,
+                        Rectangle::from_size(bounds.size.to_physical(1)),
+                    )?;
                     let scaled = RescaleRenderElement::from_element(elem, (0, 0).into(), scale);
-                    RelocateRenderElement::from_element(
+                    Some(RelocateRenderElement::from_element(
                         scaled,
                         (loc.0.round() as i32, loc.1.round() as i32),
                         Relocate::Relative,
-                    )
+                    ))
                 }));
             }
         }

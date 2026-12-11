@@ -11,7 +11,9 @@ use wayland_client::{
 };
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 
+use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
 struct Window {
+    viewport: wp_viewport::WpViewport,
     role: xdg_surface::XdgSurface,
     surface: wl_surface::WlSurface,
     buffers: Vec<wl_buffer::WlBuffer>,
@@ -30,7 +32,7 @@ impl Client {
             0,
             0,
         );
-        window.surface.damage(0, 0, 200, 400);
+        window.surface.damage(0, 0, i32::MAX, i32::MAX);
         window.surface.frame(q, index);
         window.surface.commit();
         window.frame += 1;
@@ -50,6 +52,8 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Client {
 delegate_noop!(Client: ignore wl_compositor::WlCompositor);
 delegate_noop!(Client: ignore wl_data_device_manager::WlDataDeviceManager);
 delegate_noop!(Client: ignore wl_surface::WlSurface);
+delegate_noop!(Client: ignore wp_viewport::WpViewport);
+delegate_noop!(Client: ignore wp_viewporter::WpViewporter);
 delegate_noop!(Client: ignore wl_shm::WlShm);
 delegate_noop!(Client: ignore wl_shm_pool::WlShmPool);
 delegate_noop!(Client: ignore wl_buffer::WlBuffer);
@@ -109,6 +113,13 @@ impl Dispatch<xdg_toplevel::XdgToplevel, usize> for Client {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        if let xdg_toplevel::Event::Configure { width, height, .. } = event
+            && width > 0
+            && height > 0
+            && let Some(w) = &s.windows[*index]
+        {
+            w.viewport.set_destination(width, height);
+        }
         if let xdg_toplevel::Event::Close = event
             && let Some(window) = s.windows[*index].take()
         {
@@ -129,6 +140,7 @@ fn main() -> anyhow::Result<()> {
     let shm: wl_shm::WlShm = globals.bind(&q, 1..=1, ())?;
     // GTK requires this global before it will create any Wayland windows.
     let _: wl_data_device_manager::WlDataDeviceManager = globals.bind(&q, 1..=3, ())?;
+    let viewporter: wp_viewporter::WpViewporter = globals.bind(&q, 1..=1, ())?;
     let wm: xdg_wm_base::XdgWmBase = globals.bind(&q, 1..=1, ())?;
     let mut s = Client {
         windows: Vec::new(),
@@ -187,6 +199,7 @@ fn main() -> anyhow::Result<()> {
         pool.destroy();
         surface.commit();
         s.windows.push(Some(Window {
+            viewport: viewporter.get_viewport(&surface, &q, ()),
             role: xdg,
             surface,
             buffers,

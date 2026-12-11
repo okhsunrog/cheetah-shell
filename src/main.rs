@@ -153,7 +153,14 @@ fn main() -> Result<()> {
     let configure_output = |size, refresh| {
         let mode = OutputMode { size, refresh };
         let old_mode = output.current_mode();
-        output.change_current_state(Some(mode), None, None, None);
+        output.change_current_state(
+            Some(mode),
+            None,
+            Some(smithay::output::Scale::Fractional(
+                layout(size).pixels_per_logical,
+            )),
+            None,
+        );
         output.set_preferred(mode);
         if let Some(old) = old_mode.filter(|old| *old != mode) {
             output.delete_mode(old);
@@ -165,6 +172,7 @@ fn main() -> Result<()> {
             .and_then(|m| m.refresh_rate_millihertz())
             .unwrap_or(60_000) as i32
     };
+    server.configure_work_area(&layout(output_size));
     configure_output(output_size, host_refresh(backend.window()));
     output.create_global::<Server>(&dh);
     let _child = Spawned(if let Some((program, args)) = command.split_first() {

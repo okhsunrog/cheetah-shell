@@ -15,6 +15,7 @@ pub enum Rotation {
     Left,
 }
 
+#[derive(Clone, Copy, PartialEq)]
 pub struct Panel {
     pub output_size: Size<i32, Physical>,
     pub app: Rect,

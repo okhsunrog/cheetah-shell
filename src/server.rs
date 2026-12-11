@@ -5,7 +5,7 @@ use smithay::{
         egl::EGLDevice,
         renderer::{ImportDma, gles::GlesRenderer, utils::on_commit_buffer_handler},
     },
-    delegate_compositor, delegate_data_device, delegate_dmabuf, delegate_seat, delegate_shm,
+    delegate_compositor, delegate_fractional_scale, delegate_xdg_decoration, delegate_data_device, delegate_dmabuf, delegate_seat, delegate_shm,
     delegate_viewporter, delegate_xdg_shell,
     desktop::{
         WindowSurfaceType,
@@ -42,6 +42,14 @@ use smithay::{
         viewporter::ViewporterState,
     },
 };
+use smithay::wayland::{
+    compositor::{with_states, send_surface_state, SurfaceData},
+    fractional_scale::{with_fractional_scale, FractionalScaleManagerState, FractionalScaleHandler},
+    shell::xdg::{SurfaceCachedState, decoration::{XdgDecorationHandler, XdgDecorationState}},
+};
+use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode;
+use smithay::utils::{Logical, Rectangle, Size, Transform};
+use crate::panel::Panel;
 use std::{os::unix::fs::MetadataExt, sync::Arc};
 #[derive(Default)]
 struct EdgeToEdge(std::cell::Cell<bool>);
@@ -52,6 +60,47 @@ pub fn edge_to_edge(surface: &WlSurface) -> bool {
             .get::<EdgeToEdge>()
             .is_some_and(|flag| flag.0.get())
     })
+}
+pub fn window_geometry(surface: &WlSurface) -> Rectangle<i32, Logical> {
+    let bbox = bbox_from_surface_tree(surface, (0, 0));
+    with_states(surface, |state| {
+        state
+            .cached_state
+            .get::<SurfaceCachedState>()
+            .current()
+            .geometry
+    })
+    .and_then(|geo| geo.intersection(bbox))
+    .unwrap_or(bbox)
+}
+
+pub struct WindowFit {
+    pub scale: f64,
+    pub offset: (f64, f64),
+}
+impl WindowFit {
+    pub fn new(panel: &Panel, edge: bool, logical: Size<i32, Logical>) -> Self {
+        let w = f64::from(panel.app.size.w);
+        let h = f64::from(panel.client_height(edge));
+        let scale = (w / f64::from(logical.w.max(1))).min(h / f64::from(logical.h.max(1)));
+        Self {
+            scale,
+            offset: (
+                (w - scale * f64::from(logical.w)) / 2.,
+                (h - scale * f64::from(logical.h)) / 2.,
+            ),
+        }
+    }
+}
+
+fn send_scale(surface: &WlSurface, data: &SurfaceData, scale: f64) {
+    send_surface_state(
+        surface,
+        data,
+        scale.ceil().max(1.) as i32,
+        Transform::Normal,
+    );
+    with_fractional_scale(data, |fractional| fractional.set_preferred_scale(scale));
 }
 pub struct Server {
     edge_apps: std::collections::HashSet<String>,
@@ -65,7 +114,7 @@ pub struct Server {
     pointer: PointerHandle<Self>,
     xdg: XdgShellState,
     active: Option<WlSurface>,
-    work_area: Option<(i32, i32, i32)>,
+    panel: Option<Panel>,
     pub dirty: bool,
 }
 impl Server {
@@ -73,6 +122,8 @@ impl Server {
         let mut seat = SeatState::new();
         let mut seat_handle = seat.new_wl_seat(dh, "seat0");
         let pointer = seat_handle.add_pointer();
+        FractionalScaleManagerState::new::<Self>(dh);
+        XdgDecorationState::new::<Self>(dh);
         ViewporterState::new::<Self>(dh);
         let mut dmabuf = DmabufState::new();
         let formats = renderer.dmabuf_formats();
@@ -89,7 +140,7 @@ impl Server {
             }
         }
         Ok(Self {
-            compositor: CompositorState::new::<Self>(dh),
+            compositor: CompositorState::new_v6::<Self>(dh),
             shm: ShmState::new::<Self>(dh, vec![]),
             xdg: XdgShellState::new::<Self>(dh),
             seat,
@@ -99,7 +150,7 @@ impl Server {
             imports: Vec::new(),
             pointer,
             active: None,
-            work_area: None,
+            panel: None,
             edge_apps: Default::default(),
             dirty: true,
         })
@@ -143,13 +194,26 @@ impl Server {
                 };
                 // Invert the transform used by scene::draw, including an
                 // off-origin root and any input region on its subsurfaces.
-                let bounds = bbox_from_surface_tree(root, (0, 0));
+                let Some(panel) = self.panel.as_ref() else {
+                    return;
+                };
+                let bounds = window_geometry(root);
+                let edge = edge_to_edge(root);
+                let fit = WindowFit::new(panel, edge, bounds.size);
                 let location = (
-                    f64::from(bounds.loc.x) + p[0] * f64::from(bounds.size.w),
-                    f64::from(bounds.loc.y) + p[1] * f64::from(bounds.size.h),
+                    f64::from(bounds.loc.x)
+                        + (p[0] * f64::from(panel.app.size.w) - fit.offset.0) / fit.scale,
+                    f64::from(bounds.loc.y)
+                        + (p[1] * f64::from(panel.client_height(edge)) - fit.offset.1) / fit.scale,
                 )
                     .into();
-                let focus = under_from_surface_tree(root, location, (0, 0), WindowSurfaceType::ALL)
+                let focus = bounds
+                    .to_f64()
+                    .contains(location)
+                    .then(|| {
+                        under_from_surface_tree(root, location, (0, 0), WindowSurfaceType::ALL)
+                    })
+                    .flatten()
                     .map(|(surface, origin)| (surface, origin.to_f64()));
                 pointer.motion(
                     self,
@@ -230,14 +294,8 @@ impl Server {
         true
     }
     pub fn configure_work_area(&mut self, panel: &crate::panel::Panel) {
-        let logical = |n: i32| (f64::from(n) / panel.pixels_per_logical).floor().max(1.) as i32;
-        let area = Some((
-            logical(panel.app.size.w),
-            logical(panel.client_height(false)),
-            logical(panel.client_height(true)),
-        ));
-        if self.work_area != area {
-            self.work_area = area;
+        if self.panel.as_ref() != Some(panel) {
+            self.panel = Some(*panel);
             self.configure_windows();
         }
     }
@@ -257,10 +315,32 @@ impl Server {
                 .0
                 .set(edge);
         });
-        top.with_pending_state(|s| {
-            s.size = self
-                .work_area
-                .map(|(w, h, full)| (w, if edge { full } else { h }).into())
+        let Some(panel) = self.panel else { return };
+        let (width, height) = (panel.app.size.w, panel.client_height(edge));
+        let (min, max) = with_states(top.wl_surface(), |state| {
+            let mut cached = state.cached_state.get::<SurfaceCachedState>();
+            let hints = cached.current();
+            (hints.min_size, hints.max_size)
+        });
+        let scale = panel
+            .pixels_per_logical
+            .min(f64::from(width) / f64::from(min.w.max(1)))
+            .min(f64::from(height) / f64::from(min.h.max(1)));
+        let axis = |px: i32, min: i32, max: i32| {
+            let size = (f64::from(px) / scale).round().max(1.) as i32;
+            size.clamp(
+                min.max(1),
+                if max > 0 {
+                    max.max(min).max(1)
+                } else {
+                    i32::MAX
+                },
+            )
+        };
+        let size = (axis(width, min.w, max.w), axis(height, min.h, max.h));
+        top.with_pending_state(|s| s.size = Some(size.into()));
+        smithay::desktop::utils::with_surfaces_surface_tree(top.wl_surface(), |surface, data| {
+            send_scale(surface, data, scale)
         });
     }
     pub fn surfaces(&self) -> Vec<WlSurface> {
@@ -285,8 +365,24 @@ impl CompositorHandler for Server {
             .expect("registered Wayland client")
             .0
     }
+    fn new_surface(&mut self, surface: &WlSurface) {
+        if let Some(panel) = self.panel {
+            with_states(surface, |data| {
+                send_scale(surface, data, panel.pixels_per_logical)
+            });
+        }
+    }
     fn commit(&mut self, surface: &WlSurface) {
         on_commit_buffer_handler::<Self>(surface);
+        if let Some(top) = self
+            .xdg
+            .toplevel_surfaces()
+            .iter()
+            .find(|t| t.wl_surface() == surface)
+        {
+            self.configure_window(top);
+            top.send_pending_configure();
+        }
         self.dirty = true;
     }
 }
@@ -331,6 +427,21 @@ impl SeatHandler for Server {
     fn focus_changed(&mut self, _: &Seat<Self>, _: Option<&WlSurface>) {}
     fn cursor_image(&mut self, _: &Seat<Self>, _: CursorImageStatus) {}
 }
+impl FractionalScaleHandler for Server {}
+delegate_fractional_scale!(Server);
+impl XdgDecorationHandler for Server {
+    fn new_decoration(&mut self, top: ToplevelSurface) {
+        top.with_pending_state(|s| s.decoration_mode = Some(Mode::ServerSide));
+        top.send_pending_configure();
+    }
+    fn request_mode(&mut self, top: ToplevelSurface, _: Mode) {
+        self.new_decoration(top);
+    }
+    fn unset_mode(&mut self, top: ToplevelSurface) {
+        self.new_decoration(top);
+    }
+}
+delegate_xdg_decoration!(Server);
 impl XdgShellHandler for Server {
     fn xdg_shell_state(&mut self) -> &mut XdgShellState {
         &mut self.xdg
@@ -338,7 +449,15 @@ impl XdgShellHandler for Server {
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
         self.configure_window(&surface);
         surface.with_pending_state(|s| {
-            s.states.set(xdg_toplevel::State::Maximized);
+            for state in [
+                xdg_toplevel::State::Maximized,
+                xdg_toplevel::State::TiledTop,
+                xdg_toplevel::State::TiledBottom,
+                xdg_toplevel::State::TiledLeft,
+                xdg_toplevel::State::TiledRight,
+            ] {
+                s.states.set(state);
+            }
         });
         surface.send_configure();
     }

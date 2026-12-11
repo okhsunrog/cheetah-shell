@@ -21,6 +21,7 @@
           };
           patches = [
             ./patches/smithay-winit-keyboard.patch
+            ./patches/smithay-winit-touch-coordinates.patch
             ./patches/smithay-build-warnings.patch
           ];
         };
