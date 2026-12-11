@@ -62,3 +62,20 @@ cargo build --release --locked --bin cheetah-shell --example frame-client
 target_dir=$(cargo metadata --no-deps --format-version 1 | jq -r .target_directory)
 "$target_dir/release/cheetah-shell" --bench -- "$target_dir/release/examples/frame-client" --pair
 ```
+
+## Native KMS gesture latency
+
+Pixel 7 Pro, DSI-1 at 1440×3120 and 120 Hz, Mesa 26.3.1 Panfrost,
+GLES compositor, Slint FemtoVG, Phosh and Phoc stopped. Set
+`CHEETAH_TRACE_FRAMES=1` for timestamped KMS flips. Five round trips
+opened and closed the app drawer. A kernel uinput direct-touch device
+sent twelve 12 ms movement steps for each swipe. The metric is elapsed
+CLOCK_MONOTONIC time from the most recent libinput touch sample represented
+in a submitted frame to its DRM page-flip timestamp. It excludes touch
+controller sampling and OLED scanline/light response.
+
+| Touch-bearing frames | Median | p95 | Maximum | Within two refresh periods |
+| ---: | ---: | ---: | ---: | ---: |
+| 115 | 16.892 ms | 26.152 ms | 28.219 ms | 56/115 |
+
+This initial full-frame composition path misses the 16.67 ms target at p95.

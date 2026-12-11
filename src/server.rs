@@ -484,3 +484,5 @@ delegate_seat!(Server);
 
 impl smithay::wayland::output::OutputHandler for Server {}
 smithay::delegate_output!(Server);
+
+smithay::delegate_presentation!(Server);

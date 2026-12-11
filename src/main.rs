@@ -20,7 +20,10 @@ use input::Input;
 use server::Server;
 use smithay::{
     backend::{allocator::Fourcc, renderer::ExportMem},
-    desktop::utils::send_frames_surface_tree,
+    desktop::utils::{
+        OutputPresentationFeedback, send_frames_surface_tree,
+        take_presentation_feedback_surface_tree,
+    },
     output::{Mode as OutputMode, Output, PhysicalProperties, Subpixel},
     reexports::{
         calloop::{EventLoop, Interest, Mode, PostAction, generic::Generic},
@@ -138,6 +141,12 @@ fn main() -> Result<()> {
     let mut dh = display.handle();
     let mut server = Server::new(&dh, backend.renderer())?;
     server.reload_edge_apps();
+    if native {
+        smithay::wayland::presentation::PresentationState::new::<Server>(
+            &dh,
+            smithay::utils::Clock::<smithay::utils::Monotonic>::new().id() as u32,
+        );
+    }
     let listener = ListeningSocket::bind_auto("cheetah-shell", 0..32)?;
     let socket = listener
         .socket_name()
@@ -352,7 +361,18 @@ fn main() -> Result<()> {
             None
         };
         drop(target);
-        backend.submit(damage, sync)?;
+        let mut feedback = OutputPresentationFeedback::new(&output);
+        for &idx in &visible {
+            take_presentation_feedback_surface_tree(
+                &surfaces[idx],
+                &mut feedback,
+                |_, _| Some(output.clone()),
+                |_, _| {
+                    smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind::empty()
+                },
+            );
+        }
+        backend.submit(damage, sync, feedback, input.touch_time_us.take())?;
         if bench && committed && !visible.is_empty() {
             let now = Instant::now();
             if let Some(last) = previous_submit.replace(now) {

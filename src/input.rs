@@ -60,6 +60,7 @@ pub struct Input {
     pub handle_top: f64,
     pub client_height: f64,
     pub redraw: bool,
+    pub touch_time_us: Option<u64>,
     pub close: bool,
 }
 impl Input {
@@ -82,6 +83,7 @@ impl Input {
             handle_top: 1.,
             client_height: 1.,
             redraw: true,
+            touch_time_us: None,
             close: false,
         }
     }
@@ -263,18 +265,22 @@ impl Input {
         &mut self,
         event: InputEvent<smithay::backend::libinput::LibinputInputBackend>,
     ) {
+        use smithay::backend::input::Event;
         let now = Instant::now();
         match event {
             InputEvent::TouchDown { event } if self.touch_slot.is_none() => {
+                self.touch_time_us = Some(event.time());
                 self.touch_slot = Some(event.slot());
                 self.pointer = self.content(event.x_transformed(1), event.y_transformed(1));
                 self.down(self.pointer, now);
             }
             InputEvent::TouchMotion { event } if self.touch_slot == Some(event.slot()) => {
+                self.touch_time_us = Some(event.time());
                 self.pointer = self.content(event.x_transformed(1), event.y_transformed(1));
                 self.motion(self.pointer, now);
             }
             InputEvent::TouchUp { event } if self.touch_slot == Some(event.slot()) => {
+                self.touch_time_us = Some(event.time());
                 self.touch_slot = None;
                 self.up(now);
                 self.client_events.push(ClientPointer::Leave);

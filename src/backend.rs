@@ -81,14 +81,20 @@ impl Backend {
             Self::Phone(b) => b.bind(),
         }
     }
-    pub fn submit(&mut self, damage: Rect, sync: SyncPoint) -> Result<()> {
+    pub fn submit(
+        &mut self,
+        damage: Rect,
+        sync: SyncPoint,
+        feedback: smithay::desktop::utils::OutputPresentationFeedback,
+        touch_us: Option<u64>,
+    ) -> Result<()> {
         match self {
             Self::Nested(b) => {
-                drop(sync);
+                drop((sync, feedback, touch_us));
                 Ok(b.submit(Some(&[damage]))?)
             }
             #[cfg(feature = "phone")]
-            Self::Phone(b) => b.submit(damage, sync),
+            Self::Phone(b) => b.submit(damage, sync, feedback, touch_us),
         }
     }
 }

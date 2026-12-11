@@ -7,7 +7,7 @@ use smithay::{
             dmabuf::Dmabuf,
             gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
         },
-        drm::{DrmDevice, DrmDeviceFd, DrmEvent, GbmBufferedSurface},
+        drm::{DrmDevice, DrmDeviceFd, DrmEvent, DrmEventTime, GbmBufferedSurface},
         egl::{EGLContext, EGLDisplay},
         libinput::{LibinputInputBackend, LibinputSessionInterface},
         renderer::{
@@ -32,7 +32,16 @@ use std::{
     rc::Rc,
 };
 
-type Scanout = GbmBufferedSurface<GbmAllocator<DrmDeviceFd>, ()>;
+use smithay::{
+    desktop::utils::OutputPresentationFeedback,
+    reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind,
+    utils::{Clock, Monotonic, Time},
+    wayland::presentation::Refresh,
+};
+use std::time::Duration;
+
+type Scanout =
+    GbmBufferedSurface<GbmAllocator<DrmDeviceFd>, (OutputPresentationFeedback, Option<u64>)>;
 
 pub struct Phone {
     pub renderer: GlesRenderer,
@@ -86,20 +95,48 @@ impl Phone {
         let formats = Bind::<Dmabuf>::supported_formats(&renderer)
             .context("no renderable DMA-BUF formats")?;
         let allocator = GbmAllocator::new(gbm, GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT);
-        let scanout = Rc::new(RefCell::new(GbmBufferedSurface::new(
+        let scanout = Rc::new(RefCell::new(Scanout::new(
             surface,
             allocator,
             &[Fourcc::Argb8888, Fourcc::Abgr8888, Fourcc::Xrgb8888],
             formats,
         )?));
         let pending = Rc::new(Cell::new(false));
+        let refresh = Refresh::fixed(Duration::from_secs_f64(
+            1000. / f64::from(Mode::from(mode).refresh),
+        ));
+        let trace_frames = std::env::var_os("CHEETAH_TRACE_FRAMES").is_some();
+        let clock = Clock::<Monotonic>::new();
         let frames = scanout.clone();
         let busy = pending.clone();
         handle
-            .insert_source(flips, move |event, _, _| match event {
+            .insert_source(flips, move |event, metadata, _| match event {
                 DrmEvent::VBlank(id) if id == crtc => {
-                    if let Err(e) = frames.borrow_mut().frame_submitted() {
-                        tracing::warn!(%e, "retire KMS frame");
+                    match frames.borrow_mut().frame_submitted() {
+                        Ok(Some((mut feedback, touch_us))) => {
+                            let mut flags = Kind::Vsync | Kind::HwCompletion;
+                            let timestamp = match metadata.map(|m| m.time) {
+                                Some(DrmEventTime::Monotonic(t)) => {
+                                    flags |= Kind::HwClock;
+                                    Time::<Monotonic>::from(t)
+                                }
+                                _ => clock.now(),
+                            };
+                            let sequence = metadata.map_or(0, |m| m.sequence);
+                            if trace_frames {
+                                let present_us = timestamp.as_micros();
+                                tracing::info!(
+                                    sequence,
+                                    present_us,
+                                    touch_us,
+                                    latency_us = touch_us.and_then(|t| present_us.checked_sub(t)),
+                                    "page flip"
+                                );
+                            }
+                            feedback.presented(timestamp, refresh, u64::from(sequence), flags);
+                        }
+                        Ok(None) => {}
+                        Err(e) => tracing::warn!(%e, "retire KMS frame"),
                     }
                     busy.set(false);
                 }
@@ -159,10 +196,18 @@ impl Phone {
         let target = self.renderer.bind(self.next.insert(buffer))?;
         Ok((&mut self.renderer, target))
     }
-    pub fn submit(&mut self, damage: Rect, sync: SyncPoint) -> Result<()> {
-        self.scanout
-            .borrow_mut()
-            .queue_buffer(Some(sync), Some(vec![damage]), ())?;
+    pub fn submit(
+        &mut self,
+        damage: Rect,
+        sync: SyncPoint,
+        feedback: OutputPresentationFeedback,
+        touch_us: Option<u64>,
+    ) -> Result<()> {
+        self.scanout.borrow_mut().queue_buffer(
+            Some(sync),
+            Some(vec![damage]),
+            (feedback, touch_us),
+        )?;
         self.next = None;
         self.pending.set(true);
         Ok(())
