@@ -11,17 +11,19 @@ use wayland_client::{
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 
 struct Window {
+    role: xdg_surface::XdgSurface,
     surface: wl_surface::WlSurface,
     buffers: Vec<wl_buffer::WlBuffer>,
     frame: usize,
 }
 struct Client {
-    windows: Vec<Window>,
-    running: bool,
+    windows: Vec<Option<Window>>,
 }
 impl Client {
     fn draw(&mut self, index: usize, q: &QueueHandle<Self>) {
-        let window = &mut self.windows[index];
+        let Some(window) = &mut self.windows[index] else {
+            return;
+        };
         window.surface.attach(
             Some(&window.buffers[window.frame % window.buffers.len()]),
             0,
@@ -72,12 +74,14 @@ impl Dispatch<xdg_surface::XdgSurface, usize> for Client {
         _: &Connection,
         q: &QueueHandle<Self>,
     ) {
-        if let xdg_surface::Event::Configure { serial } = event {
+        if let xdg_surface::Event::Configure { serial } = event
+            && let Some(window) = &s.windows[*index]
+        {
             surface.ack_configure(serial);
-            if s.windows[*index].frame == 0 {
+            if window.frame == 0 {
                 s.draw(*index, q);
             } else {
-                s.windows[*index].surface.commit();
+                window.surface.commit();
             }
         }
     }
@@ -94,17 +98,24 @@ impl Dispatch<wl_callback::WlCallback, usize> for Client {
         s.draw(*index, q);
     }
 }
-impl Dispatch<xdg_toplevel::XdgToplevel, ()> for Client {
+impl Dispatch<xdg_toplevel::XdgToplevel, usize> for Client {
     fn event(
         s: &mut Self,
-        _: &xdg_toplevel::XdgToplevel,
+        top: &xdg_toplevel::XdgToplevel,
         event: xdg_toplevel::Event,
-        _: &(),
+        index: &usize,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let xdg_toplevel::Event::Close = event {
-            s.running = false;
+        if let xdg_toplevel::Event::Close = event
+            && let Some(window) = s.windows[*index].take()
+        {
+            top.destroy();
+            window.role.destroy();
+            window.surface.destroy();
+            for buffer in window.buffers {
+                buffer.destroy();
+            }
         }
     }
 }
@@ -117,7 +128,6 @@ fn main() -> anyhow::Result<()> {
     let wm: xdg_wm_base::XdgWmBase = globals.bind(&q, 1..=1, ())?;
     let mut s = Client {
         windows: Vec::new(),
-        running: true,
     };
     let count = if std::env::args().any(|arg| arg == "--pair") {
         2
@@ -127,7 +137,7 @@ fn main() -> anyhow::Result<()> {
     for index in 0..count {
         let surface = compositor.create_surface(&q, ());
         let xdg = wm.get_xdg_surface(&surface, &q, index);
-        let top = xdg.get_toplevel(&q, ());
+        let top = xdg.get_toplevel(&q, index);
         top.set_title("Frame callback probe".into());
         let mut file: File = tempfile::tempfile()?;
         let length = 200 * 400 * 4;
@@ -167,14 +177,16 @@ fn main() -> anyhow::Result<()> {
                 pool.create_buffer(offset, 200, 400, 800, wl_shm::Format::Xrgb8888, &q, ())
             })
             .collect();
+        pool.destroy();
         surface.commit();
-        s.windows.push(Window {
+        s.windows.push(Some(Window {
+            role: xdg,
             surface,
             buffers,
             frame: 0,
-        });
+        }));
     }
-    while s.running {
+    while s.windows.iter().any(Option::is_some) {
         queue.blocking_dispatch(&mut s)?;
     }
     Ok(())

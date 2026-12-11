@@ -216,6 +216,11 @@ fn main() -> Result<()> {
         input.redraw |=
             session.update(&mut bar, &mut input, &surfaces, &socket, backend.renderer())?;
         input.redraw |= input.lift.animate(Instant::now());
+        if let Some(index) = input.lift.close_request.take()
+            && let Some(surface) = surfaces.get(index)
+        {
+            server.request_close(surface);
+        }
         if input.close {
             ensure!(
                 capture.is_none(),

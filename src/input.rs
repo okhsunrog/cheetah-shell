@@ -77,6 +77,7 @@ impl Input {
             Some(Contact::Home(start)) => start,
             Some(Contact::Navigation) => {
                 self.lift.motion(p[0], p[1], now);
+                self.redraw = true;
                 return;
             }
             None => return,

@@ -50,7 +50,8 @@ pub fn draw(
             };
             let loc = (
                 panel.app.loc.x as f64 + (center - zoom / 2.) * panel.app.size.w as f64,
-                panel.app.loc.y as f64 + (1. - zoom) * panel.app.size.h as f64 / 2.,
+                panel.app.loc.y as f64
+                    + ((1. - zoom) / 2. + lift.card_offset(index)) * panel.app.size.h as f64,
             );
             let tree: Vec<WaylandSurfaceRenderElement<_>> = render_elements_from_surface_tree(
                 renderer,

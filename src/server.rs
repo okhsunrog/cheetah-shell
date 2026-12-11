@@ -48,6 +48,16 @@ impl Server {
         }
         Ok(())
     }
+    pub fn request_close(&self, surface: &WlSurface) {
+        if let Some(top) = self
+            .xdg
+            .toplevel_surfaces()
+            .iter()
+            .find(|t| t.wl_surface() == surface)
+        {
+            top.send_close();
+        }
+    }
     pub fn activate(&mut self, active: Option<&WlSurface>) {
         if self.active.as_ref() == active {
             return;

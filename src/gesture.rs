@@ -12,6 +12,7 @@ enum Axis {
     Pending,
     Vertical,
     Horizontal,
+    Dismiss,
 }
 
 struct Grab {
@@ -23,6 +24,7 @@ struct Grab {
     samples: VecDeque<(Instant, [f64; 2])>,
     open: f64,
     row: f64,
+    card: Option<usize>,
     axis: Axis,
     held: bool,
 }
@@ -68,13 +70,21 @@ impl Destination {
     }
 }
 
+struct Dismissal {
+    index: usize,
+    offset: f64,
+    spring: Spring,
+}
+
 /// Positions are measured in app work-area widths and heights. Open goes from
-/// fullscreen (0) through overview (1) to the empty home surface (2).
+/// fullscreen (0) through overview (1) to the home screen (2).
 #[derive(Default)]
 pub struct Lift {
     pub progress: f64,
     pub row: f64,
     count: usize,
+    dismissal: Option<Dismissal>,
+    pub close_request: Option<usize>,
     grab: Option<Grab>,
     open_spring: Spring,
     row_spring: Spring,
@@ -85,6 +95,13 @@ pub struct Lift {
 
 impl Lift {
     pub fn reconcile(&mut self, count: usize, shift: f64) {
+        // Card indices are only valid for the mapped list used for hit testing.
+        if self.dismissal.take().is_some() {
+            self.grab = None;
+        }
+        if let Some(g) = &mut self.grab {
+            g.card = None;
+        }
         self.count = count;
         let adjust = |x: f64| (x + shift).clamp(0., count.saturating_sub(1) as f64);
         self.row = adjust(self.row);
@@ -118,9 +135,24 @@ impl Lift {
         self.grab = None;
         self.settle(Destination::App, self.row, [0.; 2], now);
     }
+    fn card_at(&self, x: f64, y: f64) -> Option<usize> {
+        let index = (self.row + (x - 0.5) / self.stride()).round();
+        (index >= 0.
+            && index < self.count as f64
+            && (x - self.center_x(index as usize)).abs() <= self.scale() / 2.
+            && (y - 0.5).abs() <= self.scale() / 2.)
+            .then_some(index as usize)
+    }
+    pub fn card_offset(&self, index: usize) -> f64 {
+        self.dismissal
+            .as_ref()
+            .filter(|d| d.index == index)
+            .map_or(0., |d| d.offset)
+    }
     pub fn down(&mut self, x: f64, y: f64, now: Instant) {
         let bottom = (1. + self.scale()) / 2.;
         if self.grab.is_some()
+            || self.dismissal.is_some()
             || !(0. ..=1.).contains(&x)
             || !(0. ..=1.).contains(&y)
             || !(y >= 0.90 || (y - bottom).abs() < 0.06 || self.mode == Destination::Overview)
@@ -137,6 +169,11 @@ impl Lift {
             samples: VecDeque::from([(now, [x, y])]),
             open: self.progress,
             row: self.row,
+            card: if self.mode == Destination::Overview {
+                self.card_at(x, y)
+            } else {
+                None
+            },
             axis: Axis::Pending,
             held: false,
         });
@@ -153,6 +190,15 @@ impl Lift {
         if g.axis == Axis::Pending && dx.abs().max(dy.abs()) > 0.012 {
             g.axis = if dx.abs() > dy.abs() * 1.2 {
                 Axis::Horizontal
+            } else if dy < 0.
+                && let Some(index) = g.card
+            {
+                self.dismissal = Some(Dismissal {
+                    index,
+                    offset: 0.,
+                    spring: Spring::default(),
+                });
+                Axis::Dismiss
             } else {
                 Axis::Vertical
             };
@@ -172,6 +218,11 @@ impl Lift {
             g.anchor = [x, y];
         }
         match g.axis {
+            Axis::Dismiss => {
+                if let Some(d) = &mut self.dismissal {
+                    d.offset = dy.clamp(-1., 0.);
+                }
+            }
             Axis::Vertical if !g.held => {
                 self.progress = if self.mode == Destination::Home && g.open >= 1. {
                     (g.open + dy / LIFT).clamp(1., 2.)
@@ -213,14 +264,8 @@ impl Lift {
         let mut row = self.row.round();
         let mode = match g.axis {
             Axis::Pending if self.mode == Destination::Overview => {
-                let card = self.row + (g.last[0] - 0.5) / self.stride();
-                let index = card.round();
-                let on_card = (card - index).abs() * self.stride() <= self.scale() / 2.
-                    && (g.last[1] - 0.5).abs() <= self.scale() / 2.
-                    && index >= 0.
-                    && index < self.count as f64;
-                if on_card {
-                    row = index;
+                if let Some(index) = self.card_at(g.last[0], g.last[1]) {
+                    row = index as f64;
                     Destination::App
                 } else {
                     Destination::Home
@@ -243,6 +288,14 @@ impl Lift {
                         };
                 }
                 self.mode
+            }
+            Axis::Dismiss => {
+                if let Some(d) = &mut self.dismissal {
+                    let close = d.offset < -0.18 || (d.offset < -0.045 && speed[1] < -0.85);
+                    d.spring.target = if close { -1. } else { 0. };
+                    d.spring.velocity = speed[1].clamp(-5., 5.);
+                }
+                Destination::Overview
             }
             Axis::Vertical if g.held => Destination::Overview,
             Axis::Vertical if self.mode == Destination::Home => {
@@ -315,7 +368,23 @@ impl Lift {
             .is_some_and(|g| g.axis == Axis::Horizontal);
         let row = !row_held && self.row_spring.step(&mut self.row, dt);
         self.progress = self.progress.clamp(0., 2.);
-        self.tick = (open || row).then_some(now);
+        let dismiss = if let Some(d) = &mut self.dismissal {
+            let moving = d.spring.step(&mut d.offset, dt);
+            if d.spring.target < 0. && d.offset <= -0.8 {
+                self.close_request = Some(d.index);
+                // The application can defer or refuse close, e.g. for unsaved work.
+                d.spring = Spring::default();
+                true
+            } else if !moving {
+                self.dismissal = None;
+                false
+            } else {
+                true
+            }
+        } else {
+            false
+        };
+        self.tick = (open || row || dismiss).then_some(now);
         true
     }
     fn settle_hold(&mut self, now: Instant) {
@@ -354,6 +423,38 @@ mod tests {
         let mut d = Lift::default();
         d.reconcile(3, 0.);
         d
+    }
+    #[test]
+    fn only_a_committed_upward_drag_closes_the_touched_card() {
+        let t = Instant::now();
+        for (dy, cancel, changed, expected) in [
+            (-0.25, false, false, Some(1)),
+            (-0.03, false, false, None),
+            (-0.25, true, false, None),
+            (-0.25, false, true, None),
+        ] {
+            let mut d = deck();
+            d.mode = Destination::Overview;
+            d.progress = 1.;
+            d.down(0.94, 0.6, t); // The visible part of the neighbouring card.
+            let release = t + Duration::from_millis(300);
+            d.motion(0.94, 0.6 + dy, release);
+            assert!((d.card_offset(1) - dy).abs() < 1e-8);
+            assert_eq!(d.card_offset(0), 0.);
+            if cancel {
+                d.cancel();
+            } else {
+                d.up(release);
+            }
+            if changed {
+                d.reconcile(2, 0.);
+            }
+            d.animate(t + Duration::from_secs(2));
+            assert_eq!(d.close_request.take(), expected);
+            d.animate(t + Duration::from_secs(4));
+            assert!(d.dismissal.is_none());
+            assert!(d.close_request.is_none());
+        }
     }
     #[test]
     fn held_lift_opens_without_another_input_event() {
