@@ -1,4 +1,7 @@
 {
   "edition": "1.19",
-  "main": "ui/gesture-bar.slint"
+  "main": "ui/gesture-bar.slint",
+  "library-paths": {
+    "material": ".deps/material/material.slint"
+  }
 }

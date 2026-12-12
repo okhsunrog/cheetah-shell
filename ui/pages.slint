@@ -90,6 +90,7 @@ component Setting inherits Rectangle {
     TouchArea { clicked => {root.toggle();} }
 }
 export component ShadePage inherits Rectangle {
+    callback settings();
     in property <string> clock; in property <string> date; in property <string> battery;
     in property <string> network; in property <string> sound;
     in property <bool> radio; in property <bool> audible;
@@ -102,7 +103,13 @@ export component ShadePage inherits Rectangle {
     property <bool> compact: root.height < 500px;
     Text { x: root.pad; y: 14px; text: root.clock; color: Theme.on-surface; font-size: root.compact ? 32px : 48px; }
     Text { x: root.pad; y: root.compact ? 55px : 77px; text: root.date; color: Theme.on-surface-variant; font-size: 14px; }
-    Text { x: parent.width - self.width - root.pad; y: 27px; text: root.battery; color: Theme.on-surface-variant; font-size: 14px; }
+    Text { x: parent.width - self.width - root.pad - 45px; y: 27px; text: root.battery; color: Theme.on-surface-variant; font-size: 14px; }
+    Rectangle {
+        x: parent.width - root.pad - 38px; y: 12px; width: 48px; height: 48px;
+        accessible-role: button; accessible-label: "Настройки"; accessible-action-default => {root.settings();}
+        Image { width: 25px; height: 25px; source: @image-url("icons/material/action_settings.svg"); colorize: Theme.on-surface; }
+        TouchArea { clicked => {root.settings();} }
+    }
     tiles := HorizontalLayout {
         x: root.pad; y: root.compact ? 83px : 119px; width: parent.width - 2*root.pad; height: 84px; spacing: 10px;
         Setting { title: "Wi-Fi"; detail: root.network; active: root.radio; glyph: @image-url("icons/wifi.svg"); toggle => {root.toggle-wifi();} }

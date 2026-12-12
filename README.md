@@ -28,6 +28,14 @@ In recents, swipe up from the bottom 34 logical pixels to go home, or start high
 
 The clock, battery and Wi-Fi indicators use the machine running the shell. The camera in the preview uses the Pixel 7 Pro panel profile. Resize the window to landscape to preview clockwise rotation. The binary also accepts `--rotation 0|90|180|270` before the client command. Closing the host window ends the session and its example client. The compositor prints its private socket name for other Wayland clients. Clients can submit shared-memory buffers or DMA-BUFs importable by the compositor GPU. GTK applications can bind the seat data device, and the launcher opens Chromium on the nested display with a session-specific profile.
 
+## Settings
+
+Open Настройки from All Apps or the gear in the shade. It has a single card in recents. The icon can be pinned like any other launcher entry. Swipe in from a side or use the back arrow to return to the previous section. On the desktop, Escape also goes back.
+
+Wi-Fi lists nearby networks and saved connections through NetworkManager. Select a network and confirm to connect. New networks support open, WPA/WPA2 Personal and SAE connections. Sound controls mute, the volume of the default output and the default output selection. Display controls automatic rotation and landscape status bar placement. Battery and device details are read-only. Rows marked «В разработке» are placeholders.
+
+The [Settings design](docs/0004-system-settings.md) covers task lifetime, service access and the Material library. Run `nix develop` to initialize the local Material library path for the Slint compiler.
+
 ## Gesture navigation area
 
 Desktop apps get a 24 logical-pixel bottom inset by default. To let a window extend behind the gesture handle, put its exact Wayland app ID on a separate line in `$XDG_CONFIG_HOME/cheetah-shell/edge-to-edge` (default `~/.config/cheetah-shell/edge-to-edge`). For example, a file containing `firefox` enables edge-to-edge for Firefox. Blank lines and lines starting with `#` are ignored. Changes apply to open windows within five seconds. The compositor chooses the handle colour from the background beneath it. The status bar and camera keep their own safe area.

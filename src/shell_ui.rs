@@ -22,8 +22,8 @@ use std::{
 };
 
 use crate::{input::Layer, launcher::App, panel::Panel, settings::Toggle};
-/// Two cached pages share an atlas with the system bars. Pack along the short
-/// axis so both portrait and landscape fit the GPU's texture limits.
+/// The drawer and shade share an atlas with the system bars. A third page
+/// exists only while Settings has a task. Pack along the short axis.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Atlas {
     pub scale: f64,
@@ -35,6 +35,9 @@ pub struct Atlas {
     pub top: i32,
     pub shade_x: i32,
     pub shade_y: i32,
+    pub settings_x: i32,
+    pub settings_y: i32,
+    pub settings_open: bool,
 }
 impl Atlas {
     pub fn new(p: &Panel) -> Self {
@@ -53,7 +56,24 @@ impl Atlas {
             top,
             shade_x,
             shade_y,
+            settings_x: 0,
+            settings_y: 0,
+            settings_open: false,
         }
+    }
+    pub fn with_settings(mut self, open: bool) -> Self {
+        if open {
+            self.settings_open = true;
+            if self.pw < self.ph {
+                self.settings_x = 2 * self.pw;
+                self.settings_y = self.top;
+                self.width = self.width.max(3 * self.pw);
+            } else {
+                self.settings_y = self.height;
+                self.height += self.ph;
+            }
+        }
+        self
     }
     pub fn shelf(&self) -> i32 {
         (128. * self.scale).min(f64::from(self.ph) * 0.21).round() as i32
@@ -74,6 +94,10 @@ impl Atlas {
     }
 }
 pub enum Action {
+    Settings,
+    LeaveSettings,
+    Scan,
+    Connect(String, String),
     Search,
     Page(i32),
     Launch(AppTile, [f32; 3]),
@@ -150,10 +174,19 @@ impl i_slint_core::window::WindowAdapterInternal for Adapter {
         match request {
             Enable(p) | Update(p) => {
                 self.editing.set(true);
-                self.editor.update(crate::editor::Surrounding {
-                    text: p.text.to_string(),
-                    cursor: p.cursor_position as i32,
-                    anchor: p.anchor_position.unwrap_or(p.cursor_position) as i32,
+                let password = p.input_type == i_slint_core::items::InputType::Password;
+                self.editor.update(if password {
+                    crate::editor::Surrounding {
+                        password: true,
+                        ..Default::default()
+                    }
+                } else {
+                    crate::editor::Surrounding {
+                        password: false,
+                        text: p.text.to_string(),
+                        cursor: p.cursor_position as i32,
+                        anchor: p.anchor_position.unwrap_or(p.cursor_position) as i32,
+                    }
                 });
             }
             Disable => self.editing.set(false),
@@ -224,6 +257,19 @@ pub fn render_bar(
         on!(on_toggle_wifi() => Action::Toggle(Toggle::Wifi));
         on!(on_toggle_sound() => Action::Toggle(Toggle::Sound));
         on!(on_close_shade() => Action::Close);
+        let prefs = bar.global::<Preferences>();
+        macro_rules! setting {
+            ($name:ident($($arg:ident),*) => $action:expr) => {{
+                let queue = actions.clone();
+                prefs.$name(move |$($arg),*| queue.borrow_mut().push($action));
+            }};
+        }
+        setting!(on_show() => Action::Settings);
+        setting!(on_leave() => Action::LeaveSettings);
+        setting!(on_scan() => Action::Scan);
+        setting!(on_connect(key,password) => Action::Connect(key.to_string(), password.to_string()));
+        setting!(on_set_volume(v) => Action::Toggle(Toggle::SetVolume(v.round() as u32)));
+        setting!(on_output(key) => Action::Toggle(Toggle::Output(key.to_string())));
         let window: Rc<dyn WindowAdapter> = adapter.clone();
         let access = crate::accessibility::Accessibility::new(Rc::downgrade(&window), handle)?;
         let mut ui = ShellUi {
@@ -351,6 +397,15 @@ fn apply_status(bar: &GestureBar, status: &crate::status::Status) {
     bar.set_wifi(status.wifi);
 }
 impl ShellUi {
+    pub fn animating(&self) -> bool {
+        self.bar.window().has_active_animations()
+    }
+    pub fn reset_settings(&self) {
+        let prefs = self.bar.global::<Preferences>();
+        prefs.set_section(Section::Main);
+        prefs.set_secret("".into());
+        prefs.set_selected(Default::default());
+    }
     pub fn access_event(&mut self, e: crate::accessibility::Event, locked: bool) {
         self.access.event(e, &self.adapter.window, locked);
     }
@@ -384,6 +439,12 @@ impl ShellUi {
         self.bar.set_page_y(logical(a.top));
         self.bar.set_shade_x(logical(a.shade_x));
         self.bar.set_shade_y(logical(a.shade_y));
+        self.bar.set_settings_x(logical(a.settings_x));
+        self.bar.set_settings_y(logical(a.settings_y));
+        self.bar.set_settings_open(a.settings_open);
+        self.bar
+            .global::<Preferences>()
+            .set_resolution(format!("{} × {} px · {:.2}×", a.pw, a.ph, a.scale).into());
         self.bar.set_shelf_height(logical(a.shelf()));
         self.update_rows();
         self.update_page(self.bar.get_page());
@@ -421,27 +482,30 @@ impl ShellUi {
             .iter()
             .map(|&i| {
                 let app = &self.apps[i];
-                let icon = app
-                    .icon
-                    .as_ref()
-                    .map(|name| {
-                        self.icons
-                            .entry(name.clone())
-                            .or_insert_with(|| {
-                                let path = if Path::new(name).is_absolute() {
-                                    Some(name.into())
-                                } else {
-                                    freedesktop_icons::lookup(name)
-                                        .with_size(64)
-                                        .with_cache()
-                                        .find()
-                                };
-                                path.and_then(|p| slint::Image::load_from_path(&p).ok())
-                                    .unwrap_or_default()
-                            })
-                            .clone()
-                    })
-                    .unwrap_or_default();
+                let icon = if app.id == crate::launcher::SETTINGS_ID {
+                    self.bar.get_settings_icon()
+                } else {
+                    app.icon
+                        .as_ref()
+                        .map(|name| {
+                            self.icons
+                                .entry(name.clone())
+                                .or_insert_with(|| {
+                                    let path = if Path::new(name).is_absolute() {
+                                        Some(name.into())
+                                    } else {
+                                        freedesktop_icons::lookup(name)
+                                            .with_size(64)
+                                            .with_cache()
+                                            .find()
+                                    };
+                                    path.and_then(|p| slint::Image::load_from_path(&p).ok())
+                                        .unwrap_or_default()
+                                })
+                                .clone()
+                        })
+                        .unwrap_or_default()
+                };
                 AppTile {
                     app_index: i as i32,
                     title: app.name.as_str().into(),
@@ -468,7 +532,7 @@ impl ShellUi {
             "google-chrome",
             "org.gnome.Nautilus",
             "org.kde.dolphin",
-            "org.gnome.Settings",
+            crate::launcher::SETTINGS_ID,
             "org.kde.kate",
         ];
         for i in defaults
@@ -579,6 +643,27 @@ impl ShellUi {
                 }
             }
         }
+    }
+    pub fn settings_pointer(
+        &self,
+        point: [f64; 2],
+        state: Option<smithay::backend::input::ButtonState>,
+    ) {
+        let a = self.atlas;
+        if !a.settings_open {
+            return;
+        }
+        let position = slint::LogicalPosition::new(
+            ((f64::from(a.settings_x) + point[0] * f64::from(a.pw)) / a.scale) as f32,
+            ((f64::from(a.settings_y) + point[1] * f64::from(a.ph)) / a.scale) as f32,
+        );
+        let button = slint::platform::PointerEventButton::Left;
+        use smithay::backend::input::ButtonState;
+        self.adapter.window.dispatch_event(match state {
+            Some(ButtonState::Pressed) => WindowEvent::PointerPressed { position, button },
+            Some(ButtonState::Released) => WindowEvent::PointerReleased { position, button },
+            None => WindowEvent::PointerMoved { position },
+        });
     }
     #[cfg(feature = "phone")]
     pub fn editor(&self) -> &crate::editor::Editor {

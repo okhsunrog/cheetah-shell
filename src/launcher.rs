@@ -52,6 +52,7 @@ impl Opening {
     }
 }
 
+pub const SETTINGS_ID: &str = "org.cheetah.Settings";
 pub struct App {
     pub name: String,
     pub id: String,
@@ -74,7 +75,14 @@ impl App {
     pub fn installed() -> Vec<Self> {
         let locales = desktop::get_languages_from_env();
         let mut seen = HashSet::new();
-        let mut apps = Vec::new();
+        let mut apps = vec![Self {
+            id: SETTINGS_ID.to_string(),
+            name: "Настройки".into(),
+            icon: None,
+            argv: vec![],
+            directory: None,
+        }];
+        seen.insert(SETTINGS_ID.to_string());
         for entry in desktop::desktop_entries(&locales) {
             if !seen.insert(entry.id().to_owned())
                 || entry.hidden()
@@ -118,7 +126,7 @@ impl App {
         apps
     }
     pub fn launch(&self, socket: &OsStr, token: &str) -> Result<Child> {
-        let mut cmd = Command::new(&self.argv[0]);
+        let mut cmd = Command::new(self.argv.first().context("missing application command")?);
         // A running desktop instance accepts launches over its profile socket,
         // even when WAYLAND_DISPLAY points to our nested compositor.
         let executable = Path::new(&self.argv[0]).file_name().and_then(OsStr::to_str);

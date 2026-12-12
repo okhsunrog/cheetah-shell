@@ -56,6 +56,7 @@ struct View {
     shade: i32,
     home: bool,
     empty_overview: bool,
+    settings: bool,
     locked: bool,
 }
 impl View {
@@ -69,6 +70,7 @@ impl View {
             shade: (input.shade.position * f64::from(atlas.ph)).round() as i32,
             home: input.lift.home_visible(),
             empty_overview: input.lift.in_overview() && input.lift.is_empty(),
+            settings: input.settings_active(),
             locked: input.locked,
         }
     }
@@ -99,6 +101,12 @@ impl View {
             xy(p.app.loc.x - a.shade_x, p.app.loc.y - a.shade_y)
         } else if self.shade > 0 {
             return None;
+        } else if self.settings
+            && a.settings_open
+            && x >= f64::from(a.settings_x)
+            && y >= f64::from(a.settings_y)
+        {
+            xy(p.app.loc.x - a.settings_x, p.app.loc.y - a.settings_y)
         } else if x < f64::from(a.pw) && y >= f64::from(a.top) && y < f64::from(a.top + self.shelf)
         {
             xy(p.app.loc.x, p.app.loc.y + a.ph - self.shelf - a.top)
@@ -205,6 +213,9 @@ impl Accessibility {
                 update.nodes[0].1.set_children(Vec::<NodeId>::new());
             }
             for (id, node) in &mut update.nodes {
+                if node.role() == accesskit::Role::PasswordInput {
+                    node.clear_value();
+                }
                 if *id == root {
                     node.set_bounds(bounds);
                     node.set_label("Cheetah Shell");

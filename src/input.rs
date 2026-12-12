@@ -29,6 +29,8 @@ pub enum Layer {
 }
 
 pub enum ShellEvent {
+    SettingsPointer([f64; 2], Option<ButtonState>),
+    SettingsBack,
     Tap([f64; 2], Layer, bool),
     Page(i32),
     Volume(i32),
@@ -49,6 +51,8 @@ pub enum ClientEvent {
     Button(ButtonState),
 }
 enum Contact {
+    Settings,
+    SettingsEdge([f64; 2]),
     SideBar([f64; 2]),
     Navigation {
         tap_at: Option<[f64; 2]>,
@@ -66,6 +70,8 @@ enum Contact {
     },
 }
 pub struct Input {
+    // The built-in task follows the Wayland roots in the deck.
+    pub settings_index: Option<usize>,
     pub opening: Option<crate::launcher::Opening>,
     pub lift: Lift,
     pub shade: Sheet,
@@ -102,6 +108,7 @@ pub struct Input {
 impl Input {
     pub fn new() -> Self {
         Self {
+            settings_index: None,
             opening: None,
             lift: Lift::default(),
             shade: Sheet::default(),
@@ -148,12 +155,28 @@ impl Input {
     fn top_shade_edge(&self, p: [f64; 2]) -> bool {
         self.side_status && p[1] * self.height_dp < 8.
     }
+    pub fn settings_active(&self) -> bool {
+        self.settings_index.is_some() && self.settings_index == self.lift.active_index()
+    }
+    pub fn show_settings(&mut self, windows: usize, now: Instant) {
+        self.drawer = Sheet::default();
+        self.shade.close(now);
+        if self.settings_index.is_none() {
+            let progress = self.lift.progress;
+            self.settings_index = Some(windows);
+            self.lift.reconcile(windows + 1, 0.);
+            self.lift.progress = progress;
+        }
+        self.lift.open_app(windows, now);
+        self.redraw = true;
+    }
     fn over_app(&self, p: [f64; 2]) -> bool {
         (self
             .layers
             .iter()
             .any(|r| (r[0]..r[2]).contains(&p[0]) && (r[1]..r[3]).contains(&p[1]))
             || (self.lift.active_index().is_some()
+                && !self.settings_active()
                 && p[1] < self.client_height
                 && self.drawer.position == 0.))
             && self.shade.position == 0.
@@ -195,6 +218,14 @@ impl Input {
                 top,
                 vertical: None,
             }
+        } else if self.settings_active() && p[1] < self.handle_top && !self.over_app(p) {
+            if !(0.045..=0.955).contains(&p[0]) {
+                Contact::SettingsEdge(p)
+            } else {
+                self.events
+                    .push(ShellEvent::SettingsPointer(p, Some(ButtonState::Pressed)));
+                Contact::Settings
+            }
         } else if self.over_app(p) && p[1] < self.handle_top {
             self.client_events.extend([
                 ClientEvent::Motion(p),
@@ -212,6 +243,12 @@ impl Input {
     }
     fn motion(&mut self, p: [f64; 2], now: Instant) {
         let start = match self.contact {
+            Some(Contact::Settings) => {
+                self.events.push(ShellEvent::SettingsPointer(p, None));
+                self.redraw = true;
+                return;
+            }
+            Some(Contact::SettingsEdge(start)) => start,
             Some(Contact::SideBar(start)) => start,
             Some(Contact::Shade { start, .. }) => {
                 self.shade.motion(p[1]);
@@ -259,6 +296,22 @@ impl Input {
     fn up(&mut self, now: Instant) {
         let p = self.pointer;
         match self.contact.take() {
+            Some(Contact::Settings) => self
+                .events
+                .push(ShellEvent::SettingsPointer(p, Some(ButtonState::Released))),
+            Some(Contact::SettingsEdge(start)) => {
+                let inward = (p[0] - start[0]) * if start[0] < 0.5 { 1. } else { -1. };
+                if inward > 0.15 && (p[1] - start[1]).abs() < 0.1 {
+                    self.events.push(ShellEvent::SettingsBack);
+                } else if !self.moved {
+                    self.events.push(ShellEvent::SettingsPointer(
+                        start,
+                        Some(ButtonState::Pressed),
+                    ));
+                    self.events
+                        .push(ShellEvent::SettingsPointer(p, Some(ButtonState::Released)));
+                }
+            }
             Some(Contact::SideBar(start)) => {
                 let inward = (p[0] - start[0]) * if start[0] < 0. { 1. } else { -1. };
                 if !self.moved {
@@ -267,6 +320,8 @@ impl Input {
                     } else {
                         self.shade.open(now);
                     }
+                } else if inward > 0.15 && self.settings_active() && self.shade.position == 0. {
+                    self.events.push(ShellEvent::SettingsBack);
                 } else if inward > 0.15
                     && (p[1] - start[1]).abs() < 0.10
                     && self.lift.active_index().is_some()
@@ -340,6 +395,10 @@ impl Input {
     pub fn cancel(&mut self, now: Instant) {
         self.client_events.push(ClientEvent::Leave);
         match self.contact.take() {
+            Some(Contact::Settings) => self.events.push(ShellEvent::SettingsPointer(
+                [-1., -1.],
+                Some(ButtonState::Released),
+            )),
             Some(Contact::Client) => self
                 .client_events
                 .push(ClientEvent::Button(ButtonState::Released)),
@@ -529,7 +588,14 @@ impl Input {
                 {
                     self.drawer.close(now);
                     self.redraw = true;
-                } else if self.shade.position == 0. && self.drawer.position >= 0.99 {
+                } else if self.settings_active()
+                    && event.logical_key == Key::Named(NamedKey::Escape)
+                {
+                    self.events.push(ShellEvent::SettingsBack);
+                    self.redraw = true;
+                } else if self.shade.position == 0.
+                    && (self.drawer.position >= 0.99 || self.settings_active())
+                {
                     let special = match event.logical_key {
                         Key::Named(NamedKey::Backspace) => Some(slint::platform::Key::Backspace),
                         Key::Named(NamedKey::Delete) => Some(slint::platform::Key::Delete),

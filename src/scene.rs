@@ -197,7 +197,8 @@ impl Scene {
         // A moving shell sheet, visible layer surface or changed atlas invalidates
         // the composed chrome. For an unobscured stationary app, reuse the KMS
         // buffer's preserved contents and Smithay's per-surface damage history.
-        let stationary = input.opening.is_none()
+        let stationary = !input.settings_active()
+            && input.opening.is_none()
             && lift.active_index().is_some()
             && lift.progress == 0.
             && shade == 0.
@@ -232,7 +233,7 @@ impl Scene {
             vec![damage]
         };
         let drawer_only = input.opening.is_none()
-            && surfaces.is_empty()
+            && lift.is_empty()
             && home == 1.
             && below.is_empty()
             && above.is_empty()
@@ -314,7 +315,7 @@ impl Scene {
                 &[Rectangle::from_size(panel.app.size)],
             )?;
         }
-        if surfaces.is_empty() && home < 1. {
+        if lift.is_empty() && home < 1. {
             let (src, dst) = a.empty_overview_label(*panel);
             blit(
                 &mut frame,
@@ -344,6 +345,24 @@ impl Scene {
         }
         draw_render_elements(&mut frame, panel.pixels_per_logical, &below, &[damage])?;
         draw_render_elements(&mut frame, 1., &elements, &card_damage)?;
+        if let Some(index) = input.settings_index
+            && a.settings_open
+            && shade < 1.
+            && input.drawer.position < 1.
+        {
+            let zoom = lift.scale();
+            let source = crate::panel::rect(a.settings_x, a.settings_y, a.pw, a.ph);
+            let card = crate::panel::rect(
+                panel.app.loc.x
+                    + ((lift.center_x(index) - zoom / 2.) * f64::from(a.pw)).round() as i32,
+                panel.app.loc.y
+                    + (((1. - zoom) / 2. + lift.card_offset(index)) * f64::from(a.ph)).round()
+                        as i32,
+                (zoom * f64::from(a.pw)).round() as i32,
+                (zoom * f64::from(a.ph)).round() as i32,
+            );
+            blit(&mut frame, ui, source, card, 1., &card_damage, &[])?;
+        }
         // The suggestion row is the top of the same sheet as the catalog.
         // Moving this cached texture keeps the live cards underneath it.
         if shown > 0 {

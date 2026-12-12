@@ -14,6 +14,11 @@
           src = slint;
           patches = [ ./patches/slint-femtovg-framebuffer.patch ];
         };
+        materialSource = buildPkgs.applyPatches {
+          name = "cheetah-material";
+          src = slint + "/ui-libraries/material/src";
+          patches = [ ./patches/material-slider.patch ];
+        };
         smithaySource = buildPkgs.applyPatches {
           name = "smithay-cheetah";
           src = buildPkgs.fetchurl {
@@ -48,6 +53,7 @@
           postPatch = ''
             mkdir -p .deps
             ln -s ${slintSource} .deps/slint
+            ln -s ${materialSource} .deps/material
             ln -s ${smithaySource} .deps/smithay
           '';
           buildFeatures = [ "phone" ];
@@ -65,6 +71,7 @@
             if [ -f Cargo.toml ] && [ -f patches/slint-femtovg-framebuffer.patch ]; then
               mkdir -p .deps
               ln -sfnT "${slintSource}" .deps/slint
+              ln -sfnT "${materialSource}" .deps/material
               ln -sfnT "${smithaySource}" .deps/smithay
               ln -sfnT "${vulkanSource}" .deps/vulkan-renderer
             fi

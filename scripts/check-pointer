@@ -91,6 +91,7 @@ await_frame() {
             [[ $pixel == "$wallpaper" ]] && return 0
         fi
         case "$state:${pixel:0:6}" in
+            row:213137|network:9CE5D2|primary:ADC6FF|password:243940|output:214A43) return 0 ;;
             drawer:193438|shelf:204345|shade:15252C|home:102B30|tile:B7EBD8|inactive:293C43|blue:254956|blue:2B5261|gap:0D171F|purple:45794E|purple:4B6279) return 0 ;;
         esac
         sleep 0.04
@@ -204,3 +205,44 @@ for ((i=0; i<80; i++)); do
 done
 [[ ! -s "$XDG_CONFIG_HOME/cheetah-shell/home-apps" ]]
 echo 'Home shortcuts survive restart, launch their app and can be removed.'
+
+# The previous run disabled the test radio. Re-enable it on the private bus.
+busctl --address="$DBUS_SYSTEM_BUS_ADDRESS" set-property org.freedesktop.NetworkManager /org/freedesktop/NetworkManager org.freedesktop.NetworkManager WirelessEnabled b true
+tap() { printf '%s\n' "$1 $2" press release >&3; }
+printf '%s\n' '160 12' press '160 755' release >&3
+await_frame settings-shade shade 350,798
+tap 355 68
+await_frame settings row 338,107
+tap 140 126
+await_frame networks network 57,242
+tap 156 238
+await_frame saved primary 60,166
+tap 148 169
+await_frame saved-return network 57,242
+grep -qx 'saved activated' "$artifacts/radio.log"
+tap 156 304
+await_frame guest password 60,165
+tap 129 163
+wtype -s 150 -d 65 testwifi
+await_frame passphrase primary 50,230
+tap 140 235
+await_frame new-return network 57,242
+grep -qx 'new saved' "$artifacts/radio.log"
+tap 32 64
+await_frame settings-return row 338,107
+tap 135 285
+await_frame sound output 350,350
+tap 130 245
+for ((i=0;i<80;i++)); do
+    LC_ALL=C pactl get-sink-volume @DEFAULT_SINK@ | grep -q '29%' && break
+    sleep .04
+done
+LC_ALL=C pactl get-sink-volume @DEFAULT_SINK@ | grep -q '29%'
+printf '%s\n' '200 787' press '200 545' >&3
+sleep .4
+echo release >&3
+sleep .45
+grim -o HEADLESS-1 "$artifacts/settings-card.png"
+printf '%s\n' '160 792' press '160 540' release >&3
+await_frame recents-home background 200,550
+echo 'Settings, saved and new Wi-Fi profiles, volume and recents navigation verified.'

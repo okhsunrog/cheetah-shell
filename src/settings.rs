@@ -14,15 +14,21 @@ trait NetworkManager {
     fn set_wireless_enabled(&self, value: bool) -> zbus::Result<()>;
 }
 
-#[derive(Clone, Copy)]
 pub enum Toggle {
     Wifi,
     Sound,
     Volume(i32),
+    SetVolume(u32),
+    Output(String),
+}
+pub struct Sound {
+    pub audible: bool,
+    pub volume: f32,
+    pub outputs: Vec<(String, String, bool)>,
 }
 pub struct Settings {
-    pub radio: Option<bool>,
-    pub audible: Option<bool>,
+    pub radio: Option<Result<bool, anyhow::Error>>,
+    pub sound: Option<Sound>,
     pub error: String,
 }
 
@@ -38,7 +44,7 @@ fn wifi(toggle: bool) -> anyhow::Result<bool> {
     }
     Ok(on)
 }
-fn audio(change: Option<Toggle>) -> anyhow::Result<bool> {
+fn audio(change: Option<&Toggle>) -> anyhow::Result<Sound> {
     // PipeWire's Pulse server resolves the default sink selected by WirePlumber.
     let mut ctl = SinkController::create()?;
     let mut sink = ctl.get_default_device()?;
@@ -46,20 +52,48 @@ fn audio(change: Option<Toggle>) -> anyhow::Result<bool> {
         Some(Toggle::Sound) => ctl.set_device_mute_by_index(sink.index, !sink.mute),
         Some(Toggle::Volume(steps)) => {
             for vol in sink.volume.get_mut() {
-                vol.0 = (i64::from(vol.0) + i64::from(steps) * 3277).clamp(0, 65536) as u32;
+                vol.0 = (i64::from(vol.0) + i64::from(*steps) * 3277).clamp(0, 65536) as u32;
             }
             ctl.set_device_volume_by_index(sink.index, &sink.volume);
         }
-        _ => return Ok(!sink.mute),
+        Some(Toggle::SetVolume(percent)) => {
+            for vol in sink.volume.get_mut() {
+                vol.0 = (*percent).min(100) * 65536 / 100;
+            }
+            ctl.set_device_volume_by_index(sink.index, &sink.volume);
+        }
+        Some(Toggle::Output(name)) => {
+            anyhow::ensure!(ctl.set_default_device(name)?, "output unavailable")
+        }
+        _ => {}
     }
-    Ok(!ctl.get_device_by_index(sink.index)?.mute)
+    if change.is_some() {
+        sink = ctl.get_default_device()?;
+    }
+    let outputs = ctl
+        .list_devices()?
+        .into_iter()
+        .filter_map(|s| {
+            let name = s.name?;
+            Some((
+                name.clone(),
+                s.description.unwrap_or(name),
+                s.index == sink.index,
+            ))
+        })
+        .collect();
+    Ok(Sound {
+        audible: !sink.mute,
+        volume: (sink.volume.avg().0 as f32 * 100. / 65536.).min(100.),
+        outputs,
+    })
 }
 pub fn request(change: Option<Toggle>) -> Receiver<Settings> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let volume_only = matches!(change, Some(Toggle::Volume(_)));
         let radio = (!volume_only).then(|| wifi(matches!(change, Some(Toggle::Wifi))));
-        let audible = audio(change);
+        let audible = audio(change.as_ref());
         let failure = match change {
             Some(Toggle::Wifi) => radio.as_ref().and_then(|r| r.as_ref().err()),
             Some(_) => audible.as_ref().err(),
@@ -72,8 +106,8 @@ pub fn request(change: Option<Toggle>) -> Receiver<Settings> {
             })
             .unwrap_or_default();
         let _ = tx.send(Settings {
-            radio: radio.and_then(Result::ok),
-            audible: audible.ok(),
+            radio,
+            sound: audible.ok(),
             error,
         });
     });

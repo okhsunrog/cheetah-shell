@@ -49,12 +49,21 @@ impl Edit {
 
 #[derive(Clone, Default, PartialEq)]
 pub struct Surrounding {
+    pub password: bool,
     pub text: String,
     pub cursor: i32,
     pub anchor: i32,
 }
 impl Surrounding {
     fn send(&self, input: &ti::ZwpTextInputV3) {
+        if self.password {
+            input.set_content_type(
+                ti::ContentHint::HiddenText | ti::ContentHint::SensitiveData,
+                ti::ContentPurpose::Password,
+            );
+        } else {
+            input.set_content_type(ti::ContentHint::None, ti::ContentPurpose::Normal);
+        }
         // text-input-v3 bounds each surrounding-text message to 4000 bytes.
         if self.text.len() <= 4000 {
             input.set_surrounding_text(self.text.clone(), self.cursor, self.anchor);
@@ -90,7 +99,7 @@ impl Editor {
             .insert_source(receive, |ev, _, state| {
                 if let channel::Event::Msg(ev) = ev
                     && !state.locked
-                    && state.drawer.position >= 0.99
+                    && (state.drawer.position >= 0.99 || state.settings_active())
                     && state.shade.position == 0.
                 {
                     state.events.push(ev);
@@ -154,7 +163,6 @@ impl Dispatch<ti::ZwpTextInputV3, ()> for Client {
             ti::Event::Enter { .. } => {
                 let mut state = s.editor.0.lock().unwrap();
                 input.enable();
-                input.set_content_type(ti::ContentHint::None, ti::ContentPurpose::Normal);
                 state.surrounding.send(input);
                 input.commit();
                 state.input = Some((input.clone(), conn.clone()));

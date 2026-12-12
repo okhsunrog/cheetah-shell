@@ -1,29 +1,47 @@
-# Where system settings live
+# System settings as an in-process task
 
-Quick settings stay in the compositor. Rotation lock changes how the next touch coordinate and frame transform are interpreted. Wi-Fi and sound already have asynchronous typed service adapters. The tiles can expose their state immediately on the same display surface, even while the foreground application is slow. Showing them allocates no new process, Wayland window or renderer.
+The Settings icon and the gear in the shade open one Slint task. It uses
+the compositor's EGL context for shell UI and shares its theme, input
+method and accessibility bridge. Closing the shade reveals the current
+task. Opening Settings from the shade activates the Settings card. The
+shade can also be pulled down over that card.
 
-A future full Settings screen can start as a lazily created Slint page in this process. It should have its own navigation and model, receive a Back action, and preserve the foreground application when dismissed. Its pages can share the palette, typography, spacing and motion from cheetah-look. The Material components used in km003c-rs provide a reference for touch targets, theme roles and pressed states. Status icons and the navigation handle still have to remain legible on the underlying application.
+The [Pixel experiment](pixel-render-bench.md#settings-page-inside-the-shell-and-in-a-wayland-client)
+measured a cached quick-settings page and the same page in a new Slint
+client. The median time to visible controls was 136 ms and 541 ms respectively.
+A mapped client came back in 192 ms. Those figures include the transitions
+used in that experiment. The full Settings task allocates its page lazily
+and incurs an atlas resize on first open.
 
-Adding a Settings page increases the shell's failure surface. Hardware queries, authentication and service calls must complete asynchronously so a slow service cannot hold a page flip. Services retain authority over privileged operations. A separate Wayland client earns its launch and graphics setup cost when a tool needs crash isolation, a genuinely independent lifetime, or substantial work outside the compositor. A file manager or media player can ship with the phone, share cheetah-look and continue running or close independently. These criteria allow individual settings tools to move into clients later.
+## Task lifetime
 
-Phase 1 ships quick settings. The per-app navigation policy is edited in the user's cheetah-shell/edge-to-edge configuration and is reloaded while applications are running. A future Settings page can edit that same policy through the existing model.
+The deck puts Settings immediately after the Wayland roots. When the
+root list changes, its old and new indices participate in the anchor
+calculation so the active card stays in place. The compositor crops the
+Settings page from the same texture atlas as the drawer and shade. It
+can scale and dismiss this card without repainting the page for each
+gesture sample. Home preserves the section. Back from the password form
+returns to Wi-Fi, Back from a section returns to the list and Back from
+the list goes home. Swiping the card away releases its atlas allocation.
+The lock transition resets the page and clears the password.
 
-## Built-in applications in the overview
+A separate Wayland client provides independent restart and crash isolation.
+In-process UI shares the compositor's failure domain. Blocking service
+requests run in worker threads and the compositor consumes their results
+without waiting. The Wi-Fi list and connection worker runs independently
+of volume changes. NetworkManager handles credentials and activation.
+New profiles start volatile and are saved after activation. Saved networks
+use the profile object path. The password field suppresses surrounding
+text and sets the password purpose on the shell's text-input-v3 connection.
+[NetworkManager activation](https://networkmanager.dev/docs/api/latest/gdbus-org.freedesktop.NetworkManager.html)
 
-A system application can have task identity without a separate process.
-The deck would keep a stable task ID and route operations to either an
-xdg-toplevel or a built-in Slint page. Both would participate in
-activation, live previews, task switching, Back and closing. The built-in
-page would own its navigation history and focus, handle IME and accessibility,
-and release its view when its task closes. Quick settings would stay
-available over either kind of task. Launching from the shade or opening
-a specific settings section works with either hosting model.
+## Material components
 
-The [Pixel comparison](pixel-render-bench.md#settings-page-inside-the-shell-and-in-a-wayland-client)
-measures a cached page and an independently rendered window. The visible
-cold-start difference makes lazy built-in system tasks worth exploring.
-A separate client provides independent restart and fault isolation if
-a panel or its libraries crash. Long-running device operations belong
-in asynchronous service adapters in either case. The prototype benchmarks
-the two presentation paths. The current task deck still tracks Wayland
-windows, and a full Settings task has not shipped.
+The Nix build takes Material from the pinned Slint checkout. The settings
+list uses custom rows, with Material switches, a slider and action buttons.
+The slider patch adapts the minimum, fractional step, thumb sizing and
+keyboard and accessibility release fixes from km003c-slint and also tracks
+drags begun on the track. The shell's system navigation and card transforms
+stay in the compositor. The icons under ui/icons/material come from
+[Google Material Icons](https://github.com/google/material-design-icons)
+under the included Apache 2.0 license.

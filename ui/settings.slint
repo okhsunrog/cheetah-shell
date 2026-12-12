@@ -1,0 +1,252 @@
+import { FilledButton, TonalButton, Slider, Switch, MaterialWindowAdapter } from "@material";
+import { Palette } from "std-widgets.slint";
+
+export struct NetworkRow {
+    key: string, name: string, detail: string, connected: bool, password: bool, supported: bool,
+}
+export struct OutputRow { key: string, name: string, active: bool }
+export enum Section { main, wifi, password, sound, display, battery, about }
+export global Preferences {
+    in-out property <Section> section;
+    in-out property <[NetworkRow]> networks;
+    in-out property <[OutputRow]> outputs;
+    in-out property <NetworkRow> selected;
+    in-out property <bool> working;
+    in-out property <string> message;
+    in-out property <float> volume;
+    in-out property <string> resolution;
+    in-out property <string> secret;
+    out property <bool> valid: !self.selected.password || self.secret != "";
+    changed section => { if self.section != Section.password { self.secret = ""; } }
+    public function join() {
+        if self.valid {
+            self.connect(self.selected.key, self.secret);
+            self.secret = "";
+            self.section = Section.wifi;
+        }
+    }
+    callback show();
+    callback leave();
+    callback scan();
+    callback connect(string, string);
+    callback set-volume(float);
+    callback output(string);
+
+    public function back() {
+        if self.section == Section.main {
+            self.leave();
+        } else if self.section == Section.password {
+            self.section = Section.wifi;
+        } else {
+            self.section = Section.main;
+        }
+    }
+}
+
+component Row inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle;
+    in property <image> glyph;
+    in property <color> accent: #9ce5d2;
+    in property <bool> interactive: true;
+    in property <bool> toggle;
+    in property <bool> checked;
+    in property <bool> selected;
+    callback clicked();
+    height: 72px;
+    border-radius: 17px;
+    background: touch.pressed ? #384c50 : root.selected ? #214a43 : #213137;
+    accessible-role: button;
+    accessible-enabled: root.interactive;
+    accessible-label: root.title + " " + root.subtitle;
+    accessible-action-default => { if root.interactive { root.clicked(); } }
+    if root.glyph.width > 0 : Rectangle {
+        x: 14px; width: 40px; height: 40px; border-radius: 20px;
+        background: root.accent;
+        Image { width: 23px; height: 23px; source: root.glyph; colorize: #132d32; }
+    }
+    private property <length> inset: root.glyph.width > 0 ? 68px : 18px;
+    VerticalLayout {
+        x: root.inset; width: parent.width - self.x - (root.toggle ? 78px : 40px);
+        alignment: center; spacing: 3px;
+        Text { text: root.title; color: #f0f7f5; font-size: 17px; font-weight: 500; overflow: elide; }
+        if root.subtitle != "" : Text { text: root.subtitle; color: #b7c9c9; font-size: 13px; overflow: elide; }
+    }
+    if root.interactive && !root.toggle : Image {
+        x: parent.width - 34px; width: 20px; height: 20px;
+        source: @image-url("icons/material/navigation_chevron_right.svg"); colorize: #a9c2c2;
+    }
+    if root.toggle : Switch {
+        x: parent.width - 68px; width: 52px; height: 32px;
+        checked: root.checked; enabled: root.interactive; accessible-role: none;
+    }
+    touch := TouchArea { enabled: root.interactive; clicked => {root.clicked();} }
+}
+
+component Label inherits Text {
+    color: #a9dcd3; font-size: 14px; font-weight: 550;
+    height: 42px; vertical-alignment: center;
+}
+component Pending inherits Row {
+    interactive: false; subtitle: "В разработке"; accent: #a8b8c5;
+}
+
+export component SettingsPage inherits Rectangle {
+    in property <int> radio;
+    in property <int> audible;
+    in property <int> capacity;
+    in property <bool> charging;
+    in property <bool> auto-rotate;
+    in property <bool> beside-camera;
+    in property <string> service-error;
+    callback toggle-wifi();
+    callback toggle-sound();
+    callback rotate();
+    callback placement();
+
+    init => {
+        Palette.color-scheme = ColorScheme.dark;
+        MaterialWindowAdapter.disable-hover = true;
+    }
+    background: #101e23;
+    clip: true;
+    private property <Section> page: Preferences.section;
+    private property <string> battery: root.capacity < 0 ? "Недоступно" : "\{root.capacity}%" + (root.charging ? " · Заряжается" : "");
+    private property <string> wifi: root.radio < 0 ? "Недоступно" : root.radio == 0 ? "Выключен" :
+        Preferences.networks.length > 0 && Preferences.networks[0].connected ? Preferences.networks[0].name : "Включён";
+    private property <string> audio: root.audible < 0 ? "Недоступно" : root.audible == 0 ? "Без звука" : "Громкость · \{round(Preferences.volume)}%";
+    private property <string> heading: root.page == Section.main ? "Настройки" :
+        root.page == Section.wifi ? "Wi-Fi" : root.page == Section.password ? Preferences.selected.name :
+        root.page == Section.display ? "Экран" : root.page == Section.sound ? "Звук" :
+        root.page == Section.battery ? "Батарея" : "Об устройстве";
+    changed page => { scroll.content-y = 0px; }
+    header := Rectangle {
+        x: 0; y: 0; width: parent.width; height: 66px;
+        Rectangle {
+            x: 8px; width: 48px; height: 48px; border-radius: 24px;
+            background: back.pressed ? #33484d : transparent;
+            accessible-role: button; accessible-label: "Назад";
+            accessible-action-default => {Preferences.back();}
+            Image { source: @image-url("icons/material/navigation_arrow_back.svg"); colorize: #ddf3ee; width: 25px; height: 25px; }
+            back := TouchArea { clicked => {Preferences.back();} }
+        }
+        Text {
+            x: 64px; width: parent.width - 80px; text: root.heading; color: #edf8f5;
+            font-size: 25px; font-weight: 550; overflow: elide;
+        }
+    }
+    scroll := Flickable {
+        x: 0; y: header.height; width: parent.width; height: max(1px, parent.height - self.y - 28px);
+        content-width: self.width; content-height: body.height;
+        body := VerticalLayout {
+            x: 14px; y: 0; width: scroll.width - 28px; height: self.preferred-height;
+            spacing: 4px; padding-bottom: 20px;
+            if root.service-error != "" : Text { text: root.service-error; color: #ffbeb6; wrap: word-wrap; }
+            if root.page == Section.main : VerticalLayout {
+                spacing: 4px;
+                Row { title: "Wi-Fi"; subtitle: root.wifi; glyph: @image-url("icons/material/notification_wifi.svg"); accent: #8cdaff; clicked => {Preferences.section = Section.wifi;} }
+                Pending { title: "Bluetooth"; glyph: @image-url("icons/material/device_bluetooth.svg"); accent: #92c8ff; }
+                Row { title: "Звук"; subtitle: root.audio; glyph: @image-url("icons/material/av_volume_up.svg"); accent: #ffbddd; clicked => {Preferences.section = Section.sound;} }
+                Label { text: "Устройство"; }
+                Row { title: "Экран"; subtitle: "Автоповорот, строка состояния"; glyph: @image-url("icons/material/device_brightness_medium.svg"); accent: #ffc294; clicked => {Preferences.section = Section.display;} }
+                Row { title: "Батарея"; subtitle: root.battery; glyph: @image-url("icons/material/device_battery_full.svg"); clicked => {Preferences.section = Section.battery;} }
+                Pending { title: "Обои и стиль"; glyph: @image-url("icons/material/image_palette.svg"); accent: #ffc294; }
+                Pending { title: "Хранилище"; glyph: @image-url("icons/material/device_storage.svg"); }
+                Label { text: "Система"; }
+                Pending { title: "Приложения"; glyph: @image-url("icons/material/navigation_apps.svg"); }
+                Pending { title: "Уведомления"; glyph: @image-url("icons/material/social_notifications.svg"); }
+                Pending { title: "Безопасность"; glyph: @image-url("icons/material/action_lock.svg"); }
+                Pending { title: "Язык и регион"; glyph: @image-url("icons/material/action_language.svg"); }
+                Pending { title: "Клавиатура"; glyph: @image-url("icons/material/hardware_keyboard.svg"); }
+                Pending { title: "Специальные возможности"; glyph: @image-url("icons/material/action_accessibility.svg"); }
+                Row { title: "Об устройстве"; subtitle: "Cheetah Shell"; glyph: @image-url("icons/material/action_info.svg"); clicked => {Preferences.section = Section.about;} }
+            }
+            if root.page == Section.wifi : VerticalLayout {
+                spacing: 5px;
+                Row {
+                    title: "Использовать Wi-Fi"; subtitle: root.wifi; interactive: root.radio >= 0 && !Preferences.working;
+                    toggle: true; checked: root.radio == 1; clicked => {root.toggle-wifi();}
+                }
+                if root.radio == 1 : HorizontalLayout {
+                    Label { text: "Доступные сети"; }
+                    TonalButton { text: "Обновить"; enabled: !Preferences.working; clicked => {Preferences.scan();} }
+                }
+                if Preferences.message != "" : Text { text: Preferences.message; color: #c3ded9; wrap: word-wrap; font-size: 15px; }
+                if root.radio == 1 && Preferences.networks.length == 0 && Preferences.message == "" : Label { text: "Сети не найдены"; }
+                for net in Preferences.networks : Row {
+                    visible: root.radio == 1;
+                    title: net.name; subtitle: net.detail; selected: net.connected;
+                    glyph: @image-url("icons/material/notification_wifi.svg");
+                    interactive: !net.connected && net.supported && !Preferences.working;
+                    clicked => {
+                        Preferences.selected = net;
+                        Preferences.section = Section.password;
+                    }
+                }
+            }
+            if root.page == Section.password : VerticalLayout {
+                spacing: 12px;
+                Label { text: Preferences.selected.detail; }
+                if Preferences.selected.password : Rectangle {
+                    height: 58px; border-radius: 12px; background: #243940; clip: true;
+                    border-color: pass.has-focus ? #ade9d9 : #50676d; border-width: 1px;
+                    if pass.text == "" : Text { x: 16px; text: "Пароль сети"; color: #b3c7c7; }
+                    pass := TextInput {
+                        x: 16px; width: parent.width - 32px; height: parent.height;
+                        input-type: password; vertical-alignment: center;
+                        text <=> Preferences.secret; color: white; font-size: 18px;
+                        accessible-label: "Пароль сети"; accessible-value: "";
+                        accepted => { Preferences.join(); }
+                    }
+                }
+                FilledButton {
+                    text: "Подключиться"; enabled: Preferences.valid;
+                    clicked => { Preferences.join(); }
+                }
+                if !Preferences.valid : Text { text: "Введите пароль сети"; color: #c3ded9; }
+            }
+            if root.page == Section.sound : VerticalLayout {
+                spacing: 8px;
+                Row {
+                    title: "Звук"; subtitle: root.audio; toggle: true; checked: root.audible == 1;
+                    interactive: root.audible >= 0; clicked => {root.toggle-sound();}
+                }
+                Rectangle {
+                    height: 102px; border-radius: 18px; background: #213137;
+                    Label { x: 18px; y: 5px; text: "Громкость · \{round(Preferences.volume)}%"; }
+                    Slider {
+                        x: 24px; y: 45px; width: parent.width - 48px; height: 46px; enabled: root.audible >= 0;
+                        value <=> Preferences.volume; accessible-label: "Громкость";
+                        released(v) => { Preferences.set-volume(v); }
+                    }
+                }
+                Label { text: "Устройство вывода"; }
+                for output in Preferences.outputs : Row {
+                    title: output.name; selected: output.active; interactive: !output.active;
+                    subtitle: output.active ? "По умолчанию" : "Выбрать";
+                    glyph: @image-url("icons/material/av_volume_up.svg");
+                    clicked => { Preferences.output(output.key); }
+                }
+            }
+            if root.page == Section.display : VerticalLayout {
+                spacing: 5px;
+                Row { title: "Автоповорот"; subtitle: root.auto-rotate ? "По датчику" : "Ориентация зафиксирована"; toggle: true; checked: root.auto-rotate; clicked => {root.rotate();} }
+                Row { title: "Панель у камеры"; subtitle: root.beside-camera ? "Сбоку в альбомном режиме" : "Всегда сверху"; toggle: true; checked: root.beside-camera; clicked => {root.placement();} }
+                Pending { title: "Яркость"; }
+                Pending { title: "Масштаб интерфейса"; }
+            }
+            if root.page == Section.battery : VerticalLayout {
+                spacing: 5px;
+                Row { title: "Уровень заряда"; subtitle: root.battery; interactive: false; glyph: @image-url("icons/material/device_battery_full.svg"); }
+                Pending { title: "Ограничение заряда"; }
+                Pending { title: "Энергосбережение"; }
+            }
+            if root.page == Section.about : VerticalLayout {
+                spacing: 5px;
+                Row { title: "Оболочка"; subtitle: "Cheetah Shell"; interactive: false; }
+                Row { title: "Рабочая область"; subtitle: Preferences.resolution; interactive: false; }
+                Row { title: "Графика"; subtitle: "Smithay · Slint · OpenGL ES"; interactive: false; }
+            }
+        }
+    }
+}

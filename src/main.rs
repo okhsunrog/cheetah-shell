@@ -23,6 +23,7 @@ mod lock;
 mod session;
 mod settings;
 mod sheet;
+mod wifi;
 use input::Input;
 use server::Server;
 use smithay::{
@@ -292,11 +293,17 @@ fn main() -> Result<()> {
             timeout,
             input.shade.timeout(),
             input.drawer.timeout(),
+            (!input.locked && input.settings_active() && bar.animating())
+                .then_some(Duration::from_millis(12)),
             input
                 .opening
                 .as_ref()
                 .map(|o| Duration::from_millis(if o.expanding() || !o.waiting() { 8 } else { 32 })),
-            session.timeout(Instant::now()),
+            if input.locked {
+                None
+            } else {
+                session.timeout(Instant::now())
+            },
         ]
         .into_iter()
         .flatten()
@@ -337,10 +344,14 @@ fn main() -> Result<()> {
                 &mut server.activation,
             )?;
         input.redraw |= input.lift.animate(Instant::now());
-        if let Some(index) = input.lift.close_request.take()
-            && let Some(surface) = surfaces.get(index)
-        {
-            server.request_close(surface);
+        if let Some(index) = input.lift.close_request.take() {
+            if Some(index) == input.settings_index {
+                input.settings_index = None;
+                input.lift.reconcile(surfaces.len(), 0.);
+                bar.reset_settings();
+            } else if let Some(surface) = surfaces.get(index) {
+                server.request_close(surface);
+            }
         }
         if input.close {
             ensure!(
@@ -352,6 +363,7 @@ fn main() -> Result<()> {
         server.accept(&listener, &mut dh)?;
         display.dispatch_clients(&mut server)?;
         if input.locked != server.lock.held() {
+            bar.reset_settings();
             input.opening = None;
             scene.invalidate();
             input.cancel(Instant::now());
@@ -398,7 +410,10 @@ fn main() -> Result<()> {
         layers::layout(&output, &mut panel, &mut input.layers);
         input.touch_transform = display_transform(rotation);
         let size = panel.output_size;
-        bar.resize(shell_ui::Atlas::new(&panel), backend.renderer())?;
+        bar.resize(
+            shell_ui::Atlas::new(&panel).with_settings(input.settings_index.is_some()),
+            backend.renderer(),
+        )?;
         input.shelf_fraction = bar.atlas.shelf() as f64 / panel.app.size.h as f64;
         input.pins_top = bar.atlas.pins_top() as f64 / panel.app.size.h as f64;
         input.pins_height = (84. * bar.atlas.scale).round() / panel.app.size.h as f64;
@@ -477,12 +492,17 @@ fn main() -> Result<()> {
                     let new = mapped.iter().position(|candidate| candidate == s)?;
                     Some((old, new))
                 })
+                .chain(input.settings_index.map(|old| (old, mapped.len())))
                 .min_by(|(a, _), (b, _)| {
                     ((*a as f64 - input.lift.row).abs())
                         .total_cmp(&(*b as f64 - input.lift.row).abs())
                 });
             let shift = anchor.map_or(0., |(old, new)| new as f64 - old as f64);
-            input.lift.reconcile(mapped.len(), shift);
+            input.settings_index = input.settings_index.map(|_| mapped.len());
+            input.lift.reconcile(
+                mapped.len() + usize::from(input.settings_index.is_some()),
+                shift,
+            );
             surfaces = mapped;
         }
         if !expanding && let Some(surface) = server.activation_target.as_ref() {
@@ -503,8 +523,10 @@ fn main() -> Result<()> {
             f64::from(panel.client_height(active.is_some_and(server::edge_to_edge)))
                 / f64::from(panel.app.size.h);
         #[cfg(feature = "phone")]
-        let editing =
-            native && bar.editing() && input.drawer.position >= 0.99 && input.shade.position == 0.;
+        let editing = native
+            && bar.editing()
+            && (input.drawer.position >= 0.99 || input.settings_active())
+            && input.shade.position == 0.;
         #[cfg(not(feature = "phone"))]
         let editing = false;
         server.activate(&dh, active, editing, start.elapsed().as_millis() as u32);

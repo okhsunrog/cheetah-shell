@@ -1,8 +1,9 @@
 use crate::{
     input::{Input, ShellEvent},
     settings::{self, Settings, Toggle},
-    shell_ui::{Action, ShellUi},
+    shell_ui::{Action, OutputRow, Preferences, ShellUi},
 };
+use slint::ComponentHandle;
 use smithay::{
     backend::renderer::gles::GlesRenderer,
     reexports::wayland_server::{DisplayHandle, Resource, protocol::wl_surface::WlSurface},
@@ -32,6 +33,7 @@ pub struct Session {
     pub beside_camera: bool,
     children: Vec<Child>,
     settings: Option<Receiver<Settings>>,
+    wifi: crate::wifi::Controller,
     pending: VecDeque<Toggle>,
     shade_visible: bool,
     last_read: Option<Instant>,
@@ -45,11 +47,12 @@ impl Session {
         }
     }
     pub fn timeout(&self, now: Instant) -> Option<Duration> {
-        if self.settings.is_some() {
+        let timeout = if self.settings.is_some() {
             Some(Duration::from_millis(60))
         } else {
             self.message_until.map(|t| t.saturating_duration_since(now))
-        }
+        };
+        timeout.into_iter().chain(self.wifi.timeout(now)).min()
     }
     pub fn focus_launch(
         &mut self,
@@ -93,9 +96,12 @@ impl Session {
         activation: &mut smithay::wayland::xdg_activation::XdgActivationState,
     ) -> anyhow::Result<bool> {
         let now = Instant::now();
-        let mut dirty = !input.events.is_empty();
+        let mut dirty = !input.events.is_empty() || (input.settings_active() && ui.animating());
+        slint::platform::update_timers_and_animations();
         for event in input.events.drain(..) {
             match event {
+                ShellEvent::SettingsPointer(p, state) => ui.settings_pointer(p, state),
+                ShellEvent::SettingsBack => ui.bar.global::<Preferences>().invoke_back(),
                 ShellEvent::Volume(steps) => self.pending.push_back(Toggle::Volume(steps)),
                 ShellEvent::Key(text) => ui.key(text),
                 #[cfg(feature = "phone")]
@@ -113,6 +119,22 @@ impl Session {
         for action in actions {
             dirty = true;
             match action {
+                Action::Settings => {
+                    input.show_settings(windows.len(), now);
+                    if let Some(i) = ui
+                        .apps
+                        .iter()
+                        .position(|a| a.id == crate::launcher::SETTINGS_ID)
+                    {
+                        ui.launched(i);
+                    }
+                }
+                Action::LeaveSettings => input.lift.go_home(now),
+                Action::Scan => self.wifi.scan(&ui.bar.global::<Preferences>()),
+                Action::Connect(key, password) => {
+                    self.wifi
+                        .join(&ui.bar.global::<Preferences>(), key, password)
+                }
                 Action::Search => ui.update_page(0),
                 Action::Page(n) => ui.update_page(ui.bar.get_page() + n),
                 Action::Close => input.shade.close(now),
@@ -134,7 +156,10 @@ impl Session {
                 Action::Launch(tile, origin) => {
                     let i = tile.app_index as usize;
                     let app = &ui.apps[i];
-                    if let Some(index) = windows
+                    if app.id == crate::launcher::SETTINGS_ID {
+                        input.show_settings(windows.len(), now);
+                        ui.launched(i);
+                    } else if let Some(index) = windows
                         .iter()
                         .position(|s| app_id(s).as_ref() == Some(&app.id))
                     {
@@ -214,14 +239,32 @@ impl Session {
             self.message_until = None;
             dirty = true;
         }
-        let shown = input.shade.position > 0.;
+        let shown = input.shade.position > 0. || input.settings_active();
         if let Some(result) = self.settings.as_ref().map(Receiver::try_recv) {
             match result {
                 Ok(state) => {
                     self.settings = None;
-                    ui.bar.set_radio(state.radio.map(i32::from).unwrap_or(-1));
-                    ui.bar
-                        .set_audible(state.audible.map(i32::from).unwrap_or(-1));
+                    if let Some(radio) = state.radio {
+                        ui.bar.set_radio(radio.map(i32::from).unwrap_or(-1));
+                    }
+                    let prefs = ui.bar.global::<Preferences>();
+                    if let Some(sound) = state.sound {
+                        ui.bar.set_audible(i32::from(sound.audible));
+                        prefs.set_volume(sound.volume);
+                        let outputs: Vec<_> = sound
+                            .outputs
+                            .into_iter()
+                            .map(|(key, name, active)| OutputRow {
+                                key: key.into(),
+                                name: name.into(),
+                                active,
+                            })
+                            .collect();
+                        prefs.set_outputs(outputs.as_slice().into());
+                    } else {
+                        ui.bar.set_audible(-1);
+                        prefs.set_outputs(Default::default());
+                    }
                     ui.bar.set_settings_message(state.error.into());
                     dirty = true;
                 }
@@ -239,6 +282,7 @@ impl Session {
             self.last_read = Some(now);
         }
         self.shade_visible = shown;
+        dirty |= self.wifi.update(ui, input.settings_active());
         if dirty {
             ui.paint(renderer)?;
         }

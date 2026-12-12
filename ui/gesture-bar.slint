@@ -1,4 +1,6 @@
 import {AppDrawer, AppButton, ShadePage, AppTile} from "pages.slint";
+import {SettingsPage, Preferences} from "settings.slint";
+export {Preferences, NetworkRow, OutputRow, Section} from "settings.slint";
 export { AppTile } from "pages.slint";
 // A texture atlas. Smithay places each strip in the output's safe area.
 export component GestureBar inherits Window {
@@ -52,6 +54,18 @@ export component GestureBar inherits Window {
     in property <length> page-y: 292px;
     in property <length> shade-x: 411px;
     in property <length> shade-y: 292px;
+    in property <length> settings-x;
+    in property <length> settings-y;
+    in property <bool> settings-open;
+    out property <image> settings-icon: @image-url("icons/material/action_settings.svg");
+    if root.settings-open : SettingsPage {
+        x: root.settings-x; y: root.settings-y; width: root.page-w; height: root.page-h;
+        radio: root.radio; audible: root.audible; capacity: root.capacity; charging: root.charging;
+        auto-rotate: !root.rotation-locked; beside-camera: root.beside-camera;
+        service-error: root.settings-message;
+        toggle-wifi => {root.toggle-wifi();} toggle-sound => {root.toggle-sound();}
+        rotate => {root.toggle-rotation();} placement => {root.toggle-bar();}
+    }
     in property <[AppTile]> apps;
     in property <string> date;
     in property <int> columns: 4;
@@ -114,6 +128,7 @@ export component GestureBar inherits Window {
         search(s) => {root.search(s);} turn(n) => {root.turn(n);} launch(app,x,y,size) => {root.launch(app,x,y,size);}
     }
     ShadePage {
+        settings => { Preferences.show(); }
         x:root.shade-x; y:root.shade-y; width:root.page-w; height:root.page-h;
         clock:root.clock; date:root.date; battery:root.capacity < 0 ? "" : (root.charging ? "Зарядка · " : "Батарея · ") + root.capacity + "%";
         radio:root.radio == 1; audible:root.audible == 1;
