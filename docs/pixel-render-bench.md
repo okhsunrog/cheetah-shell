@@ -92,8 +92,19 @@ both detents showed the home wallpaper, icons, drawer and navigation handle.
 | Buffer age and opaque regions | 130 | 9.682 ms | 15.989 ms | 22.215 ms | 124/130 |
 | Same optimized binary, repeat | 130 | 9.664 ms | 13.932 ms | 16.966 ms | 129/130 |
 
-These runs measure the home-to-drawer gesture. Live application cards and
-the notification shade have different drawing paths.
+Five further swipes lifted an application into recents with two animated
+Wayland SHM windows (`frame-client --pair`). Each swipe started at the
+bottom handle, moved 1190 physical pixels and held for 420 ms. A tap
+reopened the active card between trials. Only flips carrying a touch
+timestamp during the lift and hold were counted. The phone had no Rust
+builds running.
+
+| Gesture | Touch-bearing frames | Median | p95 | Maximum | Within 16.67 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| App to recents, two animated windows | 60 | 17.759 ms | 26.821 ms | 28.632 ms | 28/60 |
+
+The drawer meets the two-refresh target at p95 in both optimized runs.
+Lifting a live window misses it, including at the median.
 
 ## Screen-on idle power
 
