@@ -49,7 +49,7 @@ impl Atlas {
             side_status: p.side_status,
             scale,
             width: (shade_x + pw)
-                .max(pw.max((240. * scale).ceil() as i32) + (286. * scale).ceil() as i32),
+                .max(pw.max((240. * scale).ceil() as i32) + (482. * scale).ceil() as i32),
             height: shade_y + ph,
             pw,
             ph,
@@ -94,6 +94,7 @@ impl Atlas {
     }
 }
 pub enum Action {
+    Card(usize, CardAction),
     Settings,
     LeaveSettings,
     Scan,
@@ -249,6 +250,7 @@ pub fn render_bar(
             }};
         }
         on!(on_expand() => Action::Expand);
+        on!(on_card_action(task, action) => Action::Card(task as usize, action));
         on!(on_search(_query) => Action::Search);
         on!(on_turn(n) => Action::Page(n));
         on!(on_launch(tile,x,y,size) => Action::Launch(tile, [x,y,size]));
@@ -273,6 +275,7 @@ pub fn render_bar(
         let window: Rc<dyn WindowAdapter> = adapter.clone();
         let access = crate::accessibility::Accessibility::new(Rc::downgrade(&window), handle)?;
         let mut ui = ShellUi {
+            headers: Vec::new(),
             revision: 0,
             access,
             adapter,
@@ -358,6 +361,7 @@ fn allocate(
 }
 
 pub struct ShellUi {
+    pub headers: Vec<crate::recents::Card>,
     pub revision: u64,
     pub access: crate::accessibility::Accessibility,
     pub atlas: Atlas,
@@ -366,7 +370,7 @@ pub struct ShellUi {
     pub actions: Rc<RefCell<Vec<Action>>>,
     pub apps: Vec<App>,
     icons: HashMap<String, slint::Image>,
-    pins: Vec<String>,
+    pub pins: Vec<String>,
     recent: Vec<usize>,
     adapter: Rc<Adapter>,
     pub bar: GestureBar,
@@ -477,44 +481,42 @@ impl ShellUi {
         self.bar.set_pages(pages as i32);
         self.bar.set_columns(columns as i32);
     }
-    fn tiles(&mut self, indices: &[usize]) -> slint::ModelRc<AppTile> {
-        let tiles: Vec<_> = indices
-            .iter()
-            .map(|&i| {
-                let app = &self.apps[i];
-                let icon = if app.id == crate::launcher::SETTINGS_ID {
-                    self.bar.get_settings_icon()
-                } else {
-                    app.icon
-                        .as_ref()
-                        .map(|name| {
-                            self.icons
-                                .entry(name.clone())
-                                .or_insert_with(|| {
-                                    let path = if Path::new(name).is_absolute() {
-                                        Some(name.into())
-                                    } else {
-                                        freedesktop_icons::lookup(name)
-                                            .with_size(64)
-                                            .with_cache()
-                                            .find()
-                                    };
-                                    path.and_then(|p| slint::Image::load_from_path(&p).ok())
-                                        .unwrap_or_default()
-                                })
-                                .clone()
+    pub fn tile(&mut self, i: usize) -> AppTile {
+        let app = &self.apps[i];
+        let icon = if app.id == crate::launcher::SETTINGS_ID {
+            self.bar.get_settings_icon()
+        } else {
+            app.icon
+                .as_ref()
+                .map(|name| {
+                    self.icons
+                        .entry(name.clone())
+                        .or_insert_with(|| {
+                            let path = if Path::new(name).is_absolute() {
+                                Some(name.into())
+                            } else {
+                                freedesktop_icons::lookup(name)
+                                    .with_size(64)
+                                    .with_cache()
+                                    .find()
+                            };
+                            path.and_then(|p| slint::Image::load_from_path(&p).ok())
+                                .unwrap_or_default()
                         })
-                        .unwrap_or_default()
-                };
-                AppTile {
-                    app_index: i as i32,
-                    title: app.name.as_str().into(),
-                    initial: app.name.chars().take(1).collect::<String>().into(),
-                    has_icon: icon.size().width > 0,
-                    icon,
-                }
-            })
-            .collect();
+                        .clone()
+                })
+                .unwrap_or_default()
+        };
+        AppTile {
+            app_index: i as i32,
+            title: app.name.as_str().into(),
+            initial: app.name.chars().take(1).collect::<String>().into(),
+            has_icon: icon.size().width > 0,
+            icon,
+        }
+    }
+    fn tiles(&mut self, indices: &[usize]) -> slint::ModelRc<AppTile> {
+        let tiles: Vec<_> = indices.iter().map(|&i| self.tile(i)).collect();
         Rc::new(slint::VecModel::from(tiles)).into()
     }
     fn update_rows(&mut self) {
@@ -620,6 +622,7 @@ impl ShellUi {
     pub fn tap(&self, p: [f64; 2], layer: Layer, held: bool) {
         let a = self.atlas;
         let (x, y) = match layer {
+            Layer::Recents => (0, 0),
             Layer::Shade => (a.shade_x, a.shade_y),
             Layer::Drawer => (0, a.top),
             Layer::Shortcuts => (0, (208. * a.scale).round() as i32),

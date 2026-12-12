@@ -50,6 +50,7 @@ impl AccessKitHost for Host {
 
 #[derive(Clone, Copy, PartialEq)]
 struct View {
+    cards: crate::recents::Overlay,
     panel: Panel,
     atlas: Atlas,
     shelf: i32,
@@ -64,6 +65,7 @@ impl View {
         let workspace = input.lift.workspace_opacity();
         let shelf = f64::from(atlas.shelf()) * workspace;
         Self {
+            cards: input.cards,
             panel,
             atlas,
             shelf: (shelf + (f64::from(atlas.ph) - shelf) * input.drawer.position).round() as i32,
@@ -100,6 +102,16 @@ impl View {
         {
             xy(p.app.loc.x - a.shade_x, p.app.loc.y - a.shade_y)
         } else if self.shade > 0 {
+            return None;
+        } else if let Some((src, dst)) = self
+            .cards
+            .sprites
+            .iter()
+            .flatten()
+            .find(|(src, _)| src.contains((x as i32, y as i32)))
+        {
+            xy(dst.loc.x - src.loc.x, dst.loc.y - src.loc.y)
+        } else if self.cards.selected.is_some() {
             return None;
         } else if self.settings
             && a.settings_open

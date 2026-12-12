@@ -363,6 +363,17 @@ impl Scene {
             );
             blit(&mut frame, ui, source, card, 1., &card_damage, &[])?;
         }
+        if input.cards.selected.is_some() {
+            frame.draw_solid(
+                panel.app,
+                &[Rectangle::from_size(panel.app.size)],
+                Color32F::new(0., 0., 0., 0.38),
+            )?;
+        }
+        for &(src, dst) in input.cards.sprites.iter().flatten() {
+            let alpha = (1. - (lift.progress - 1.).abs() * 3.).clamp(0., 1.) as f32;
+            blit(&mut frame, ui, src, dst, alpha, &card_damage, &[])?;
+        }
         // The suggestion row is the top of the same sheet as the catalog.
         // Moving this cached texture keeps the live cards underneath it.
         if shown > 0 {

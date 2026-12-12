@@ -1,5 +1,7 @@
 import {AppDrawer, AppButton, ShadePage, AppTile} from "pages.slint";
 import {SettingsPage, Preferences} from "settings.slint";
+import {CardControls, Header, CardAction} from "recents.slint";
+export {Header, CardAction} from "recents.slint";
 export {Preferences, NetworkRow, OutputRow, Section} from "settings.slint";
 export { AppTile } from "pages.slint";
 // A texture atlas. Smithay places each strip in the output's safe area.
@@ -50,6 +52,22 @@ export component GestureBar inherits Window {
     }
 
     in property <length> page-w: 411px;
+    in property <[Header]> headers;
+    in property <int> menu-task: -1;
+    in property <bool> menu-pinnable;
+    in property <bool> menu-pinned;
+    in property <bool> menu-full;
+    in property <bool> menu-inset;
+    in property <bool> menu-edge;
+    in property <length> pill-width;
+    callback card-action(int, CardAction);
+    CardControls {
+        x: max(root.page-w, 240px) + 286px; y: 0px; width: 196px; height: 292px;
+        headers: root.headers; selected: root.menu-task; pill-width: root.pill-width;
+        pinnable: root.menu-pinnable; pinned: root.menu-pinned; full: root.menu-full;
+        has-inset: root.menu-inset; edge: root.menu-edge;
+        action(task, action) => {root.card-action(task,action);}
+    }
     in property <length> page-h: 850px;
     in property <length> page-y: 292px;
     in property <length> shade-x: 411px;

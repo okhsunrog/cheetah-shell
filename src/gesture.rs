@@ -4,7 +4,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const CARD: f64 = 0.56;
+pub const CARD: f64 = 0.56;
 pub const NAVIGATION_HEIGHT_DP: f64 = 34.;
 const LIFT: f64 = (1. - CARD) / 2.;
 const OVERVIEW_TRAVEL_DP: f64 = 36.;
@@ -163,6 +163,9 @@ impl Lift {
     }
     pub fn in_overview(&self) -> bool {
         self.mode == Destination::Overview
+    }
+    pub fn center_card(&mut self, index: usize, now: Instant) {
+        self.settle(Destination::Overview, index as f64, [0.; 2], now);
     }
     pub fn below_cards(&self, y: f64) -> bool {
         y >= (1. + self.scale()) / 2.

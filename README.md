@@ -26,6 +26,8 @@ Drag down from the status bar to open quick settings over an app, recents or hom
 
 In recents, swipe up from the bottom 34 logical pixels to go home, or start higher, between the cards and the navigation strip, to open All Apps. Tap a card to return to its window. Swipe a card upward to ask that window to close. A short drag springs back. The application handles the close request and can prompt to save changes. When recents is empty, tap the background to return home.
 
+Tap the name on a card to open its menu. Pin or remove a launcher shortcut, choose whether the app extends under the gesture handle, or request that the window close. Pinning needs a matching desktop entry. The navigation inset applies to all windows with the same Wayland app ID. Tap outside the menu to dismiss it.
+
 The clock, battery and Wi-Fi indicators use the machine running the shell. The camera in the preview uses the Pixel 7 Pro panel profile. Resize the window to landscape to preview clockwise rotation. The binary also accepts `--rotation 0|90|180|270` before the client command. Closing the host window ends the session and its example client. The compositor prints its private socket name for other Wayland clients. Clients can submit shared-memory buffers or DMA-BUFs importable by the compositor GPU. GTK applications can bind the seat data device, and the launcher opens Chromium on the nested display with a session-specific profile.
 
 ## Settings

@@ -8,6 +8,7 @@ mod panel;
 #[cfg(feature = "phone")]
 mod phone;
 mod protocols;
+mod recents;
 mod scene;
 mod sensor;
 mod server;
@@ -344,6 +345,9 @@ fn main() -> Result<()> {
                 &mut server.activation,
             )?;
         input.redraw |= input.lift.animate(Instant::now());
+        if std::mem::take(&mut input.reload_edges) {
+            input.redraw |= server.reload_edge_apps();
+        }
         if let Some(index) = input.lift.close_request.take() {
             if Some(index) == input.settings_index {
                 input.settings_index = None;
@@ -431,8 +435,9 @@ fn main() -> Result<()> {
             panel.app.size.h as f64 / size.h as f64,
         ];
         server.configure_work_area(&panel);
-        bar.access.update(&input, panel, bar.atlas);
         if server.lock.held() {
+            input.cards = Default::default();
+            bar.access.update(&input, panel, bar.atlas);
             input.events.clear();
             let transform = display_transform(rotation).invert();
             let mode = backend.size();
@@ -478,6 +483,7 @@ fn main() -> Result<()> {
         // Keep the source workspace under the growing tile. Continue tracking
         // removals, but delay the first automatic fullscreen activation.
         if mapped != surfaces && !(expanding && surfaces.is_empty()) {
+            input.cards = Default::default();
             for surface in surfaces.iter().filter(|s| !mapped.contains(s)) {
                 output.leave(surface);
             }
@@ -518,6 +524,10 @@ fn main() -> Result<()> {
             bar.bar.set_launch_message("".into());
             bar.paint(backend.renderer())?;
         }
+        if recents::update(&mut input, &mut bar, &surfaces, &panel) {
+            bar.paint(backend.renderer())?;
+        }
+        bar.access.update(&input, panel, bar.atlas);
         let active = input.lift.active_index().and_then(|i| surfaces.get(i));
         input.client_height =
             f64::from(panel.client_height(active.is_some_and(server::edge_to_edge)))

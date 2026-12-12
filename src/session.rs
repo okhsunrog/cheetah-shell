@@ -1,7 +1,7 @@
 use crate::{
     input::{Input, ShellEvent},
     settings::{self, Settings, Toggle},
-    shell_ui::{Action, OutputRow, Preferences, ShellUi},
+    shell_ui::{Action, CardAction, OutputRow, Preferences, ShellUi},
 };
 use slint::ComponentHandle;
 use smithay::{
@@ -119,6 +119,41 @@ impl Session {
         for action in actions {
             dirty = true;
             match action {
+                Action::Card(index, action) => {
+                    let Some(card) = ui.headers.iter().find(|c| c.task == index) else {
+                        continue;
+                    };
+                    if !input.lift.in_overview() {
+                        continue;
+                    }
+                    let selected = input.cards.selected.take();
+                    if action == CardAction::Menu {
+                        if selected != Some(index) {
+                            input.cards.selected = Some(index);
+                            input.lift.center_card(index, now);
+                        }
+                    } else if selected == Some(index) {
+                        match action {
+                            CardAction::Pin => {
+                                if let Some(app) = card.app
+                                    && let Err(e) = ui.toggle_pin(app)
+                                {
+                                    tracing::warn!(%e, "save shortcut from recents");
+                                }
+                            }
+                            CardAction::Inset => {
+                                if let Some(id) = card.id.as_deref() {
+                                    match crate::recents::toggle_inset(id) {
+                                        Ok(()) => input.reload_edges = true,
+                                        Err(e) => tracing::warn!(%e, "save navigation inset"),
+                                    }
+                                }
+                            }
+                            CardAction::Close => input.lift.close_request = Some(index),
+                            CardAction::Menu => {}
+                        }
+                    }
+                }
                 Action::Settings => {
                     input.show_settings(windows.len(), now);
                     if let Some(i) = ui

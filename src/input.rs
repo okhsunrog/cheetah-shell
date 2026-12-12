@@ -23,6 +23,7 @@ fn event_instant(time_us: u64) -> Instant {
 
 #[derive(Clone, Copy)]
 pub enum Layer {
+    Recents,
     Drawer,
     Shortcuts,
     Shade,
@@ -51,6 +52,10 @@ pub enum ClientEvent {
     Button(ButtonState),
 }
 enum Contact {
+    Card {
+        start: [f64; 2],
+        modal: bool,
+    },
     Settings,
     SettingsEdge([f64; 2]),
     SideBar([f64; 2]),
@@ -70,6 +75,8 @@ enum Contact {
     },
 }
 pub struct Input {
+    pub cards: crate::recents::Overlay,
+    pub reload_edges: bool,
     // The built-in task follows the Wayland roots in the deck.
     pub settings_index: Option<usize>,
     pub opening: Option<crate::launcher::Opening>,
@@ -108,6 +115,8 @@ pub struct Input {
 impl Input {
     pub fn new() -> Self {
         Self {
+            cards: Default::default(),
+            reload_edges: false,
             settings_index: None,
             opening: None,
             lift: Lift::default(),
@@ -201,6 +210,15 @@ impl Input {
             self.client_events.push(ClientEvent::Leave);
             self.shade.begin(p[1], now);
             Contact::Shade { start: p, open }
+        } else if self.lift.in_overview()
+            && p[1] < self.handle_top
+            && (self.cards.selected.is_some() || self.cards.hit(p).is_some())
+        {
+            let modal = self.cards.selected.is_some();
+            if !modal {
+                self.lift.down(p[0], p[1], self.height_dp, now);
+            }
+            Contact::Card { start: p, modal }
         } else if self
             .drawer
             .captures((1. - p[1]) / (1. - self.shelf_fraction))
@@ -243,6 +261,14 @@ impl Input {
     }
     fn motion(&mut self, p: [f64; 2], now: Instant) {
         let start = match self.contact {
+            Some(Contact::Card { start, modal }) => {
+                self.moved |= (p[0] - start[0]).abs().max((p[1] - start[1]).abs()) > 0.012;
+                if !modal {
+                    self.lift.motion(p[0], p[1], now);
+                }
+                self.redraw = true;
+                return;
+            }
             Some(Contact::Settings) => {
                 self.events.push(ShellEvent::SettingsPointer(p, None));
                 self.redraw = true;
@@ -296,6 +322,21 @@ impl Input {
     fn up(&mut self, now: Instant) {
         let p = self.pointer;
         match self.contact.take() {
+            Some(Contact::Card { start, modal }) => {
+                if self.moved && !modal {
+                    self.lift.up(now);
+                } else {
+                    self.lift.cancel();
+                    if !self.moved
+                        && let Some(point) = self.cards.hit(start)
+                    {
+                        self.events
+                            .push(ShellEvent::Tap(point, Layer::Recents, false));
+                    } else {
+                        self.cards.selected = None;
+                    }
+                }
+            }
             Some(Contact::Settings) => self
                 .events
                 .push(ShellEvent::SettingsPointer(p, Some(ButtonState::Released))),
@@ -404,7 +445,7 @@ impl Input {
                 .push(ClientEvent::Button(ButtonState::Released)),
             Some(Contact::Shade { .. }) => self.shade.cancel(now),
             Some(Contact::Launcher { .. }) => self.drawer.cancel(now),
-            Some(Contact::Navigation { .. }) => self.lift.cancel(),
+            Some(Contact::Navigation { .. } | Contact::Card { .. }) => self.lift.cancel(),
             _ => {}
         }
         self.touch_slot = None;
@@ -580,7 +621,14 @@ impl Input {
             WinitEvent::Input(InputEvent::Keyboard { event })
                 if event.state() == KeyState::Pressed =>
             {
-                if event.logical_key == Key::Named(NamedKey::Escape) && self.shade.position > 0. {
+                if event.logical_key == Key::Named(NamedKey::Escape)
+                    && self.cards.selected.is_some()
+                {
+                    self.cards.selected = None;
+                    self.redraw = true;
+                } else if event.logical_key == Key::Named(NamedKey::Escape)
+                    && self.shade.position > 0.
+                {
                     self.shade.close(now);
                     self.redraw = true;
                 } else if event.logical_key == Key::Named(NamedKey::Escape)

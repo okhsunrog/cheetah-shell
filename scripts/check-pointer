@@ -91,7 +91,7 @@ await_frame() {
             [[ $pixel == "$wallpaper" ]] && return 0
         fi
         case "$state:${pixel:0:6}" in
-            row:213137|network:9CE5D2|primary:ADC6FF|password:243940|output:214A43) return 0 ;;
+            row:213137|network:9CE5D2|primary:ADC6FF|password:243940|output:214A43|pill:233739) return 0 ;;
             drawer:193438|shelf:204345|shade:15252C|home:102B30|tile:B7EBD8|inactive:293C43|blue:254956|blue:2B5261|gap:0D171F|purple:45794E|purple:4B6279) return 0 ;;
         esac
         sleep 0.04
@@ -212,7 +212,8 @@ tap() { printf '%s\n' "$1 $2" press release >&3; }
 printf '%s\n' '160 12' press '160 755' release >&3
 await_frame settings-shade shade 350,798
 tap 355 68
-await_frame settings row 338,107
+# The left edge only reaches this column once the opening animation settles.
+await_frame settings row 13,130
 tap 140 126
 await_frame networks network 57,242
 tap 156 238
@@ -242,7 +243,15 @@ printf '%s\n' '200 787' press '200 545' >&3
 sleep .4
 echo release >&3
 sleep .45
-grim -o HEADLESS-1 "$artifacts/settings-card.png"
+await_frame settings-card pill 201,220
+tap 160 228
+await_frame settings-menu pill 159,258
+tap 160 273
+for ((i=0;i<80;i++)); do
+    grep -qx org.cheetah.Settings "$XDG_CONFIG_HOME/cheetah-shell/home-apps" && break
+    sleep .04
+done
+grep -qx org.cheetah.Settings "$XDG_CONFIG_HOME/cheetah-shell/home-apps"
 printf '%s\n' '160 792' press '160 540' release >&3
 await_frame recents-home background 200,550
-echo 'Settings, saved and new Wi-Fi profiles, volume and recents navigation verified.'
+echo 'Settings, saved and new Wi-Fi profiles, volume, card menu and recents navigation verified.'
