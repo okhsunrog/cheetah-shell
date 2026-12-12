@@ -1,0 +1,56 @@
+#!/usr/bin/env -S uv run --no-project --script
+"""Estimate relative shadow response from camera bursts of frame-client --levels."""
+import argparse
+import re
+import subprocess
+from pathlib import Path
+from statistics import median
+
+
+def measure(path, rotation, crop):
+    # Orient the grid as portrait, crop to the active area and sample the
+    # central third of each patch. Stay away from edges and the camera hole.
+    rgb = subprocess.check_output([
+        "magick", str(path.resolve()), "-rotate", str(rotation), "+repage",
+        "-crop", crop, "+repage", "-scale", "108x234!", "-depth", "8", "rgb:-",
+    ])
+    if len(rgb) != 108 * 234 * 3:
+        raise ValueError(f"{path}: expected a single frame")
+
+    def patch(x, y):
+        indices = [((18 * y + j) * 108 + 18 * x + i) * 3
+                   for i in range(6, 12) for j in range(6, 12)]
+        return [sum(rgb[k + c] for k in indices) / len(indices) for c in range(3)]
+
+    def grey(x, y):
+        r, g, b = patch(x, y)
+        return 0.213 * r + 0.715 * g + 0.072 * b
+
+    dark, mid, light = grey(1, 0), grey(1, 9), grey(2, 6)
+    # Reject black frames, the swipe cover and gross misalignment.
+    r, g, b = patch(3, 4)
+    if light - dark < 30 or b < max(r, g) + 20 or grey(3, 12) < light:
+        raise ValueError(f"{path}: check pattern, crop, orientation and exposure")
+    return dark, mid, light
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--rotate", type=int, choices=[-90, 0, 90, 180], default=0,
+                        help="clockwise degrees before cropping")
+    parser.add_argument("--crop", required=True, help="active panel WxH+X+Y after rotation")
+    parser.add_argument("images", nargs="+", type=Path, help="one stable scene")
+    args = parser.parse_args()
+    if not re.fullmatch(r"[1-9]\d*x[1-9]\d*\+\d+\+\d+", args.crop):
+        parser.error("expected a crop of the form WxH+X+Y")
+    try:
+        samples = [measure(path, args.rotate, args.crop) for path in args.images]
+    except (ValueError, OSError, subprocess.CalledProcessError) as err:
+        parser.error(str(err))
+    black, shadow, reference = map(median, zip(*samples))
+    ratio = (shadow - black) / (reference - black)
+    print(f"frames={len(samples)} Y0={black:.1f} Y40={shadow:.1f} Y96={reference:.1f} ratio={ratio:.3f}")
+
+
+if __name__ == "__main__":
+    main()

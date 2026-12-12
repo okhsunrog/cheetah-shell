@@ -1,5 +1,6 @@
 //! A real SHM xdg_toplevel. It alternates immutable buffers only after the
 //! compositor grants a frame callback, so a frozen overview is observable.
+//! Use --levels for a static fullscreen grid with no callback loop.
 use std::{fs::File, io::Write, os::fd::AsFd};
 use wayland_client::{
     Connection, Dispatch, QueueHandle, delegate_noop,
@@ -12,6 +13,48 @@ use wayland_client::{
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 
 use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
+
+// Six columns of square patches fill the 1440 × 3120 panel. Leave black
+// and reference greys in the same scene so a camera can sample them together.
+fn patch(col: usize, row: usize) -> u32 {
+    const LEVELS: [u32; 26] = [
+        0, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 60, 64, 72, 80, 88, 96, 104, 112,
+        128, 144, 160, 192,
+    ];
+    const COLORS: [u32; 13] = [
+        0x235c72, 0x102030, 0x804040, 0x408040, 0x404080, 0x808040, 0x804080, 0x408080, 0x202040,
+        0x402020, 0x204020, 0xcccccc, 0xffffff,
+    ];
+    let grey = |i: usize| LEVELS[i] * 0x010101;
+    [
+        0x080808,
+        grey(row),
+        grey(row + 13),
+        COLORS[row],
+        0x606060,
+        0x181818,
+    ][col]
+}
+
+fn levels_buffer(
+    shm: &wl_shm::WlShm,
+    q: &QueueHandle<Client>,
+) -> anyhow::Result<wl_buffer::WlBuffer> {
+    let mut file = tempfile::tempfile()?;
+    // The viewporter maps this 6:13 buffer to the fullscreen configure.
+    let mut pixels = Vec::with_capacity(432 * 936 * 4);
+    for y in 0..936 {
+        for x in 0..432 {
+            pixels.extend_from_slice(&patch(x / 72, y / 72).to_ne_bytes());
+        }
+    }
+    file.write_all(&pixels)?;
+    let pool = shm.create_pool(file.as_fd(), pixels.len() as i32, q, ());
+    let buffer = pool.create_buffer(0, 432, 936, 432 * 4, wl_shm::Format::Xrgb8888, q, ());
+    pool.destroy();
+    Ok(buffer)
+}
+
 struct Window {
     viewport: wp_viewport::WpViewport,
     role: xdg_surface::XdgSurface,
@@ -20,6 +63,7 @@ struct Window {
     frame: usize,
 }
 struct Client {
+    levels: bool,
     callback_only: bool,
     done: bool,
     windows: Vec<Option<Window>>,
@@ -42,7 +86,9 @@ impl Client {
             self.done = true;
             return;
         }
-        window.surface.frame(q, index);
+        if !self.levels {
+            window.surface.frame(q, index);
+        }
         window.surface.commit();
         window.frame += 1;
     }
@@ -213,7 +259,10 @@ fn main() -> anyhow::Result<()> {
     let _: wl_data_device_manager::WlDataDeviceManager = globals.bind(&q, 1..=3, ())?;
     let viewporter: wp_viewporter::WpViewporter = globals.bind(&q, 1..=1, ())?;
     let wm: xdg_wm_base::XdgWmBase = globals.bind(&q, 1..=1, ())?;
+    let levels = std::env::args().any(|a| a == "--levels");
+    let direct = std::env::args().any(|a| a == "--scanout");
     let mut s = Client {
+        levels,
         windows: Vec::new(),
         callback_only: std::env::args().any(|a| a == "--callback-only"),
         done: false,
@@ -223,17 +272,22 @@ fn main() -> anyhow::Result<()> {
     } else {
         1
     };
+    anyhow::ensure!(
+        !levels || (!s.callback_only && count == 1 && !direct),
+        "--levels requires a single static SHM window"
+    );
     for index in 0..count {
         let surface = compositor.create_surface(&q, ());
         let xdg = wm.get_xdg_surface(&surface, &q, index);
         let top = xdg.get_toplevel(&q, index);
         top.set_app_id("org.cheetah.FrameProbe".into());
         top.set_title("Frame callback probe".into());
-        let direct = std::env::args().any(|a| a == "--scanout");
-        if direct {
+        if levels || direct {
             top.set_fullscreen(None);
         }
-        let buffers = if direct {
+        let buffers = if levels {
+            vec![levels_buffer(&shm, &q)?]
+        } else if direct {
             #[cfg(feature = "phone")]
             {
                 vec![scanout::buffer(&globals, &q)?]
