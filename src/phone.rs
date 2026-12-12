@@ -73,7 +73,7 @@ impl Phone {
         let (mut session, notifier) = LibSeatSession::new().context("open libseat session")?;
         let path = std::env::var_os("CHEETAH_DRM_DEVICE")
             .map(PathBuf::from)
-            .unwrap_or_else(|| "/dev/dri/card2".into());
+            .unwrap_or_else(|| "/dev/dri/by-path/platform-1c240000.display-controller-card".into());
         let fd = DrmDeviceFd::new(DeviceFd::from(
             session
                 .open(&path, OFlags::RDWR | OFlags::CLOEXEC | OFlags::NONBLOCK)

@@ -148,8 +148,8 @@ mod scanout {
         q: &QueueHandle<Client>,
     ) -> anyhow::Result<wl_buffer::WlBuffer> {
         let api: ZwpLinuxDmabufV1 = globals.bind(q, 3..=4, ())?;
-        let path =
-            std::env::var_os("CHEETAH_DRM_DEVICE").unwrap_or_else(|| "/dev/dri/card2".into());
+        let path = std::env::var_os("CHEETAH_DRM_DEVICE")
+            .unwrap_or_else(|| "/dev/dri/by-path/platform-1c240000.display-controller-card".into());
         let gpu = Device::new(File::options().read(true).write(true).open(path)?)?;
         let mut bo = gpu.create_buffer_object_with_modifiers2::<()>(
             1440,
