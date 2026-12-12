@@ -80,6 +80,21 @@ controller sampling and OLED scanline/light response.
 
 This initial full-frame composition path misses the 16.67 ms target at p95.
 
+A second run compared the original renderer and a drawer renderer that reuses
+the scanout buffer by age, clips the wallpaper behind the sheet and marks
+the opaque atlas regions for GLES. The phone build was paused in all three
+measurements. Five open/close pairs were sent per run. KMS captures after
+both detents showed the home wallpaper, icons, drawer and navigation handle.
+
+| Same-device drawer comparison | Touch-bearing frames | Median | p95 | Maximum | Within 16.67 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Full redraw | 119 | 15.066 ms | 24.999 ms | 28.451 ms | 72/119 |
+| Buffer age and opaque regions | 130 | 9.682 ms | 15.989 ms | 22.215 ms | 124/130 |
+| Same optimized binary, repeat | 130 | 9.664 ms | 13.932 ms | 16.966 ms | 129/130 |
+
+These runs measure the home-to-drawer gesture. Live application cards and
+the notification shade have different drawing paths.
+
 ## Screen-on idle power
 
 On the same Pixel, the max77759 buck was switched to force-discharge for

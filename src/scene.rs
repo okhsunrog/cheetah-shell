@@ -21,6 +21,14 @@ use smithay::{
     utils::{Rectangle, Transform},
 };
 
+// The drawer translates a cached Slint texture over a stationary home screen.
+// Keep the visible height for each recent KMS submission so buffer age tells
+// us which portion of the acquired scanout buffer already has the right pixels.
+#[derive(Clone, Copy, PartialEq)]
+struct DrawerFrame {
+    signature: (Panel, u64, Transform),
+    shown: i32,
+}
 pub struct Scene {
     pub transform: Transform,
     pub age: usize,
@@ -29,6 +37,7 @@ pub struct Scene {
     tracker: Option<smithay::backend::renderer::damage::OutputDamageTracker>,
     previous: Option<(Panel, u64, Transform)>,
     pub output: Option<smithay::output::Output>,
+    drawer_history: std::collections::VecDeque<DrawerFrame>,
     program: GlesTexProgram,
     samples: GlesTexture,
 }
@@ -50,6 +59,7 @@ impl Scene {
             age: 0,
             dialogs: Default::default(),
             damage: vec![],
+            drawer_history: Default::default(),
             tracker: None,
             previous: None,
             samples,
@@ -58,6 +68,7 @@ impl Scene {
     }
     pub fn invalidate(&mut self) {
         self.previous = None;
+        self.drawer_history.clear();
     }
     /// Draw mapped cards and shell chrome. Return the visible trees for frame callbacks.
     pub fn draw(
@@ -183,6 +194,19 @@ impl Scene {
             && below.is_empty()
             && above.is_empty();
         let signature = (*panel, ui.revision, self.transform);
+        let px = |dp: f64| (dp * a.scale).round() as i32;
+        let workspace = if surfaces.is_empty() {
+            1.
+        } else {
+            ((lift.progress - 0.55) / 0.45).clamp(0., 1.)
+        };
+        let home = if surfaces.is_empty() {
+            1.
+        } else {
+            (lift.progress - 1.).clamp(0., 1.)
+        };
+        let shelf = f64::from(a.shelf()) * workspace;
+        let shown = (shelf + (f64::from(a.ph) - shelf) * input.drawer.position).round() as i32;
         let preserve = stationary && self.previous == Some(signature);
         self.previous = stationary.then_some(signature);
         if !preserve || self.tracker.is_none() {
@@ -204,7 +228,44 @@ impl Scene {
         } else {
             vec![damage]
         };
-        if !panel.handle.is_empty() && self.damage.iter().any(|r| r.overlaps(panel.handle)) {
+        let drawer_only =
+            surfaces.is_empty() && below.is_empty() && above.is_empty() && shade == 0.;
+        let sheet =
+            crate::panel::rect(panel.app.loc.x, panel.app.loc.y + a.ph - shown, a.pw, shown);
+        if drawer_only {
+            if let Some(old) = self
+                .age
+                .checked_sub(1)
+                .and_then(|i| self.drawer_history.get(i))
+                && let Some(last) = self.drawer_history.front()
+                && last.signature == signature
+                && old.signature == signature
+            {
+                self.damage.clear();
+                if old.shown != shown || last.shown != shown {
+                    let h = old.shown.max(last.shown).max(shown);
+                    self.damage.push(crate::panel::rect(
+                        panel.app.loc.x,
+                        panel.app.loc.y + a.ph - h,
+                        a.pw,
+                        h,
+                    ));
+                }
+            }
+            self.drawer_history.truncate(3);
+            self.drawer_history
+                .push_front(DrawerFrame { signature, shown });
+        } else {
+            self.drawer_history.clear();
+        }
+        if !panel.handle.is_empty()
+            && self.damage.iter().any(|r| r.overlaps(panel.handle))
+            && !self.damage.iter().any(|r| r.contains_rect(panel.handle))
+        {
+            self.damage = Rectangle::subtract_rects_many_in_place(
+                std::mem::take(&mut self.damage),
+                [panel.handle],
+            );
             self.damage.push(panel.handle);
         }
         let card_damage: Vec<_> = self
@@ -219,27 +280,31 @@ impl Scene {
         )?;
         frame.clear(
             Color32F::new(13. / 255., 23. / 255., 31. / 255., 1.),
-            &self.damage,
+            &if drawer_only {
+                Rectangle::subtract_rects_many_in_place(self.damage.clone(), [panel.app])
+            } else {
+                self.damage.clone()
+            },
         )?;
-        let px = |dp: f64| (dp * a.scale).round() as i32;
-        let workspace = if surfaces.is_empty() {
-            1.
-        } else {
-            ((lift.progress - 0.55) / 0.45).clamp(0., 1.)
-        };
-        let home = if surfaces.is_empty() {
-            1.
-        } else {
-            (lift.progress - 1.).clamp(0., 1.)
-        };
+        // Slint clips the drawer to rounded corners. Retain the wallpaper in
+        // both corner bands, even when the drawer reaches its upper detent.
+        let mut background_damage = self.damage.clone();
+        let corner = px(16.) + 2;
+        if drawer_only && a.ph > 2 * corner {
+            let opaque =
+                crate::panel::rect(sheet.loc.x, sheet.loc.y + corner, a.pw, a.ph - 2 * corner);
+            background_damage =
+                Rectangle::subtract_rects_many_in_place(background_damage, [opaque]);
+        }
         if workspace > 0. {
             blit(
                 &mut frame,
-                &ui.texture,
-                a.height,
+                ui,
                 crate::panel::rect(a.pw.max(px(240.)) + 1, 1, px(286.) - 2, px(292.) - 2),
                 panel.app,
                 workspace as f32,
+                &background_damage,
+                &[Rectangle::from_size(panel.app.size)],
             )?;
         }
         if home > 0. {
@@ -247,20 +312,25 @@ impl Scene {
                 let src = crate::panel::rect(0, px(src_y), a.pw, px(src_y + height) - px(src_y));
                 let dst =
                     crate::panel::rect(panel.app.loc.x, panel.app.loc.y + dst_y, a.pw, src.size.h);
-                blit(&mut frame, &ui.texture, a.height, src, dst, home as f32)?;
+                blit(
+                    &mut frame,
+                    ui,
+                    src,
+                    dst,
+                    home as f32,
+                    &background_damage,
+                    &[],
+                )?;
             }
         }
         draw_render_elements(&mut frame, panel.pixels_per_logical, &below, &[damage])?;
         draw_render_elements(&mut frame, 1., &elements, &card_damage)?;
         // The suggestion row is the top of the same sheet as the catalog.
         // Moving this cached texture keeps the live cards underneath it.
-        let shelf = f64::from(a.shelf()) * workspace;
-        let shown = (shelf + (f64::from(a.ph) - shelf) * input.drawer.position).round() as i32;
         if shown > 0 {
             let src = crate::panel::rect(0, a.top, a.pw, shown);
-            let dst =
-                crate::panel::rect(panel.app.loc.x, panel.app.loc.y + a.ph - shown, a.pw, shown);
-            blit(&mut frame, &ui.texture, a.height, src, dst, 1.)?;
+            let opaque = crate::panel::rect(0, corner, a.pw, (a.ph - 2 * corner).max(0));
+            blit(&mut frame, ui, src, sheet, 1., &self.damage, &[opaque])?;
         }
         draw_render_elements(&mut frame, panel.pixels_per_logical, &above, &[damage])?;
         if self.damage.iter().any(|r| r.overlaps(panel.status)) {
@@ -275,7 +345,15 @@ impl Scene {
             let sample = crate::panel::rect(a.shade_x, a.shade_y, a.pw, shown);
             let mut dst = panel.app;
             dst.size.h = shown;
-            blit(&mut frame, &ui.texture, a.height, sample, dst, 1.)?;
+            blit(
+                &mut frame,
+                ui,
+                sample,
+                dst,
+                1.,
+                &self.damage,
+                &[Rectangle::from_size(dst.size)],
+            )?;
         }
         if self
             .damage
@@ -286,11 +364,12 @@ impl Scene {
                 let px = |v: i32| (v as f64 * a.scale).round() as i32;
                 blit(
                     &mut frame,
-                    &ui.texture,
-                    a.height,
+                    ui,
                     crate::panel::rect(px(x), px(y), px(x + w) - px(x), px(y + h) - px(y)),
                     dst,
                     1.,
+                    &self.damage,
+                    &[],
                 )
             };
             strip(0, 0, 78, 32, panel.clock)?;
@@ -366,26 +445,42 @@ impl Scene {
 
 fn blit(
     frame: &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
-    texture: &GlesTexture,
-    height: i32,
+    ui: &ShellUi,
     src: Rect,
     dst: Rect,
     alpha: f32,
+    damage: &[Rect],
+    opaque: &[Rect],
 ) -> Result<()> {
     if dst.is_empty() || src.is_empty() {
         return Ok(());
     }
+    let local: Vec<_> = damage
+        .iter()
+        .filter_map(|r| {
+            let mut clip = r.intersection(dst)?;
+            clip.loc -= dst.loc;
+            Some(clip)
+        })
+        .collect();
+    if local.is_empty() {
+        return Ok(());
+    }
     let src = Rectangle::new(
-        (src.loc.x as f64, (height - src.loc.y - src.size.h) as f64).into(),
+        (
+            src.loc.x as f64,
+            (ui.atlas.height - src.loc.y - src.size.h) as f64,
+        )
+            .into(),
         (src.size.w as f64, src.size.h as f64).into(),
     );
     Frame::render_texture_from_to(
         frame,
-        texture,
+        &ui.texture,
         src,
         dst,
-        &[Rectangle::from_size(dst.size)],
-        &[],
+        &local,
+        opaque,
         Transform::Flipped180,
         alpha,
     )?;
