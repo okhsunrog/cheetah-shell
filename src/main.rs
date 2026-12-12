@@ -387,6 +387,7 @@ fn main() -> Result<()> {
         input.handle_x = [size.w / 2 - half_target, size.w / 2 + half_target]
             .map(|x| f64::from(x - panel.app.loc.x) / f64::from(panel.app.size.w));
         input.handle_top = 1. - 34. * panel.pixels_per_logical / f64::from(panel.app.size.h);
+        input.height_dp = f64::from(panel.app.size.h) / panel.pixels_per_logical;
         input.viewport = [
             panel.app.loc.x as f64 / size.w as f64,
             panel.app.loc.y as f64 / size.h as f64,
@@ -581,7 +582,7 @@ fn main() -> Result<()> {
                 server::edge_to_edge(&surfaces[visible[0]]),
             )?;
             if first {
-                input.lift.down(0.5, 0.98, Instant::now());
+                input.lift.down(0.5, 0.98, input.height_dp, Instant::now());
                 input.lift.motion(0.5, 0.87, Instant::now());
             }
         }

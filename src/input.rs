@@ -61,6 +61,7 @@ pub struct Input {
     pub client_events: Vec<ClientEvent>,
     pub handle_x: [f64; 2],
     pub viewport: [f64; 4],
+    pub height_dp: f64,
     pub layers: Vec<[f64; 4]>,
     pointer: [f64; 2],
     touch_slot: Option<TouchSlot>,
@@ -94,6 +95,7 @@ impl Input {
             client_events: vec![],
             handle_x: [0., 1.],
             viewport: [0., 0., 1., 1.],
+            height_dp: 1.,
             layers: Vec::new(),
             pointer: [0.; 2],
             touch_slot: None,
@@ -173,7 +175,7 @@ impl Input {
             // beside the handle. A stationary tap there belongs to the client.
             let tap_at = (self.over_app(p) && !self.on_handle(p)).then_some(p);
             self.client_events.push(ClientEvent::Leave);
-            self.lift.down(p[0], p[1], now);
+            self.lift.down(p[0], p[1], self.height_dp, now);
             Contact::Navigation { tap_at }
         });
     }

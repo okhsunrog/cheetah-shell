@@ -6,6 +6,9 @@ use std::{
 
 const CARD: f64 = 0.56;
 const LIFT: f64 = (1. - CARD) / 2.;
+// Launcher3 quickstep/res/values/dimens.xml uses dp and dp/ms.
+const PAUSE_TRAVEL_DP: f64 = 36.;
+const FLING_DP_PER_SECOND: f64 = 500.;
 const HOLD: Duration = Duration::from_millis(220);
 
 #[derive(Clone, Copy, PartialEq)]
@@ -18,6 +21,7 @@ enum Axis {
 
 struct Grab {
     origin: [f64; 2],
+    height_dp: f64,
     last: [f64; 2],
     anchor: [f64; 2],
     still: Instant,
@@ -132,7 +136,7 @@ impl Lift {
             .filter(|d| d.index == index)
             .map_or(0., |d| d.offset)
     }
-    pub fn down(&mut self, x: f64, y: f64, now: Instant) {
+    pub fn down(&mut self, x: f64, y: f64, height_dp: f64, now: Instant) {
         let bottom = (1. + self.scale()) / 2.;
         if self.grab.is_some()
             || self.dismissal.is_some()
@@ -145,6 +149,7 @@ impl Lift {
         self.tick = None;
         self.grab = Some(Grab {
             origin: [x, y],
+            height_dp,
             last: [x, y],
             anchor: [x, y],
             still: now,
@@ -295,7 +300,10 @@ impl Lift {
                     Destination::Overview
                 }
             }
-            Axis::Vertical if self.progress >= 0.5 || (self.progress > 0.15 && vy < -0.8) => {
+            Axis::Vertical
+                if self.progress >= 0.5
+                    || (self.progress > 0.15 && vy * g.height_dp < -FLING_DP_PER_SECOND) =>
+            {
                 Destination::Home
             }
             _ => self.mode,
@@ -331,7 +339,7 @@ impl Lift {
             && g.axis == Axis::Vertical
             && !g.held
             && self.mode == Destination::App
-            && self.progress >= 0.3
+            && (g.origin[1] - g.last[1]) * g.height_dp >= PAUSE_TRAVEL_DP
             && now.duration_since(g.still) >= HOLD
         {
             g.held = true;
@@ -389,7 +397,7 @@ impl Lift {
         (self.mode == Destination::App
             && g.axis == Axis::Vertical
             && !g.held
-            && self.progress >= 0.3)
+            && (g.origin[1] - g.last[1]) * g.height_dp >= PAUSE_TRAVEL_DP)
             .then(|| (g.still + HOLD).saturating_duration_since(now))
     }
     pub fn cancel(&mut self) {
@@ -419,7 +427,7 @@ mod tests {
             let mut d = deck();
             d.mode = Destination::Overview;
             d.progress = 1.;
-            d.down(0.94, 0.6, t); // The visible part of the neighbouring card.
+            d.down(0.94, 0.6, 850., t); // The visible part of the neighbouring card.
             let release = t + Duration::from_millis(300);
             d.motion(0.94, 0.6 + dy, release);
             assert!((d.card_offset(1) - dy).abs() < 1e-8);
@@ -440,10 +448,27 @@ mod tests {
         }
     }
     #[test]
+    fn overview_pause_has_the_same_travel_in_portrait_and_landscape() {
+        let start = Instant::now();
+        for height in [380., 850.] {
+            for (travel, expected) in [(34., Destination::App), (38., Destination::Overview)] {
+                let mut deck = deck();
+                deck.down(0.5, 0.98, height, start);
+                deck.motion(
+                    0.5,
+                    0.98 - travel / height,
+                    start + Duration::from_millis(50),
+                );
+                deck.animate(start + Duration::from_millis(300));
+                assert_eq!(deck.mode, expected);
+            }
+        }
+    }
+    #[test]
     fn held_lift_opens_without_another_input_event() {
         let mut d = deck();
         let t = Instant::now();
-        d.down(0.5, 0.98, t);
+        d.down(0.5, 0.98, 850., t);
         d.motion(0.5, 0.87, t + Duration::from_millis(50));
         assert!(((1. + d.scale()) / 2. - 0.89).abs() < 1e-8);
         d.animate(t + Duration::from_millis(280));
@@ -457,17 +482,17 @@ mod tests {
         let mut d = deck();
         let t = Instant::now();
         let end = t + Duration::from_millis(80);
-        d.down(0.5, 0.98, t);
+        d.down(0.5, 0.98, 850., t);
         d.motion(0.5, 0.80, end);
         d.up(end);
         assert_eq!(d.mode, Destination::Home);
         let mut d = deck();
-        d.down(0.9, 0.98, t);
+        d.down(0.9, 0.98, 850., t);
         d.motion(0.55, 0.98, end);
         d.up(end);
         d.animate(end + Duration::from_millis(30));
         let caught = d.row;
-        d.down(0.5, 0.98, end + Duration::from_millis(40));
+        d.down(0.5, 0.98, 850., end + Duration::from_millis(40));
         d.animate(end + Duration::from_secs(1));
         assert_eq!(d.row, caught);
     }
@@ -475,7 +500,7 @@ mod tests {
     fn continuous_lift_hold_and_scrub_keeps_the_row_under_the_finger() {
         let mut d = deck();
         let t = Instant::now();
-        d.down(0.8, 0.98, t);
+        d.down(0.8, 0.98, 850., t);
         d.motion(0.8, 0.83, t + Duration::from_millis(40));
         d.animate(t + Duration::from_millis(270));
         d.motion(0.35, 0.83, t + Duration::from_millis(290));
@@ -491,10 +516,10 @@ mod tests {
     fn cancelled_drag_returns_and_an_outside_touch_is_ignored() {
         let mut d = deck();
         let t = Instant::now();
-        d.down(0.5, 0.4, t);
+        d.down(0.5, 0.4, 850., t);
         d.motion(0.5, 0.1, t);
         assert_eq!(d.progress, 0.);
-        d.down(0.5, 0.98, t);
+        d.down(0.5, 0.98, 850., t);
         d.motion(0.5, 0.82, t);
         d.cancel();
         d.animate(t + Duration::from_secs(2));
