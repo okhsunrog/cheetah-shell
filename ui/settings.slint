@@ -1,4 +1,5 @@
 import { FilledButton, TonalButton, Slider, Switch, MaterialWindowAdapter } from "@material";
+import { SystemUi } from "system.slint";
 import { Palette } from "std-widgets.slint";
 
 export enum NetworkState { connected, saved, open, psk, sae, other }
@@ -219,7 +220,9 @@ export component SettingsPage inherits Rectangle {
                 Label { text: @tr("System"); }
                 Row { title: @tr("Shell language"); subtitle: root.language-name; glyph: @image-url("icons/material/action_language.svg"); clicked => {Preferences.section = Section.language;} }
                 Pending { title: @tr("Apps"); glyph: @image-url("icons/material/navigation_apps.svg"); }
-                Pending { title: @tr("Notifications"); glyph: @image-url("icons/material/social_notifications.svg"); }
+                Row { title: @tr("Notifications"); subtitle: SystemUi.quiet ? @tr("Do not disturb") : @tr("Show banners");
+                    glyph: @image-url("icons/material/social_notifications.svg"); accent: #c3b4ff;
+                    toggle: true; checked: !SystemUi.quiet; clicked => {SystemUi.toggle-quiet();} }
                 Pending { title: @tr("Security"); glyph: @image-url("icons/material/action_lock.svg"); }
                 Pending { title: @tr("Keyboard"); glyph: @image-url("icons/material/hardware_keyboard.svg"); }
                 Pending { title: @tr("Accessibility"); glyph: @image-url("icons/material/action_accessibility.svg"); }

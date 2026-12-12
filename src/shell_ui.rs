@@ -123,6 +123,7 @@ impl Atlas {
     }
 }
 pub enum Action {
+    Notification(i32, i32),
     Card(usize, CardAction),
     Settings,
     LeaveSettings,
@@ -294,6 +295,13 @@ pub fn render_bar(
                 bar.$name(move |$($arg),*| queue.borrow_mut().push($action));
             }};
         }
+        let sys = bar.global::<SystemUi>();
+        let queue = actions.clone();
+        sys.on_notify_action(move |id, action| {
+            queue.borrow_mut().push(Action::Notification(id, action))
+        });
+        let queue = actions.clone();
+        sys.on_toggle_quiet(move || queue.borrow_mut().push(Action::Notification(0, 1)));
         on!(on_expand() => Action::Expand);
         on!(on_card_action(task, action) => Action::Card(task as usize, action));
         on!(on_search(_query) => Action::Search);

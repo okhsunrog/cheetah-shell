@@ -48,7 +48,7 @@ impl Session {
     }
     pub fn timeout(&self, now: Instant) -> Option<Duration> {
         let timeout = if self.settings.is_some() {
-            Some(Duration::from_millis(60))
+            Some(Duration::from_millis(16))
         } else {
             self.message_until.map(|t| t.saturating_duration_since(now))
         };
@@ -107,7 +107,7 @@ impl Session {
         let old_scroll = ui.bar.global::<Preferences>().get_scroll_y();
         let mut dirty = !input.events.is_empty() || (input.settings_active() && ui.animating());
         slint::platform::update_timers_and_animations();
-        for event in input.events.drain(..) {
+        for event in std::mem::take(&mut input.events) {
             motion &= matches!(event, ShellEvent::SettingsTouch(..));
             match event {
                 ShellEvent::SettingsTouch(p, phase, time) => {
@@ -134,7 +134,22 @@ impl Session {
                     }
                 }
                 ShellEvent::SettingsBack => ui.bar.global::<Preferences>().invoke_back(),
-                ShellEvent::Volume(steps) => self.pending.push_back(Toggle::Volume(steps)),
+                ShellEvent::Volume(steps) => {
+                    input.show_volume();
+                    self.pending.push_back(Toggle::Volume(steps));
+                }
+                ShellEvent::VolumeTo(v) => {
+                    if let Some(Toggle::SetVolume(old)) = self.pending.back_mut() {
+                        *old = v;
+                    } else {
+                        self.pending.push_back(Toggle::SetVolume(v));
+                    }
+                    ui.bar
+                        .global::<crate::shell_ui::SystemUi>()
+                        .set_level(v as i32);
+                }
+                ShellEvent::Mute => self.pending.push_back(Toggle::Sound),
+                ShellEvent::Banner(id, index) => input.notice_actions.push((id, index)),
                 ShellEvent::Key(text) => ui.key(text),
                 #[cfg(feature = "phone")]
                 ShellEvent::Edit(edit) => {
@@ -291,6 +306,7 @@ impl Session {
                         }
                     }
                 }
+                Action::Notification(id, index) => input.notice_actions.push((id, index)),
                 Action::Rotate => {
                     input.rotation_locked = !input.rotation_locked;
                     ui.bar.set_rotation_locked(input.rotation_locked);
@@ -339,6 +355,17 @@ impl Session {
                             || prefs.get_volume() != sound.volume;
                         ui.bar.set_audible(i32::from(sound.audible));
                         prefs.set_volume(sound.volume);
+                        let sys = ui.bar.global::<crate::shell_ui::SystemUi>();
+                        if !input.audio_held()
+                            && !self
+                                .pending
+                                .iter()
+                                .any(|t| matches!(t, Toggle::SetVolume(_)))
+                        {
+                            dirty |= sys.get_level() != sound.volume.round() as i32;
+                            sys.set_level(sound.volume.round() as i32);
+                        }
+                        sys.set_muted(!sound.audible);
                         let outputs: Vec<_> = sound
                             .outputs
                             .into_iter()

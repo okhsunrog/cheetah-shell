@@ -1,3 +1,4 @@
+import {SystemUi, NoticeCard} from "system.slint";
 import {Theme} from "../look/theme.slint";
 export struct AppTile { app-index: int, title: string, icon: image, has-icon: bool, initial: string }
 export component AppButton inherits Rectangle {
@@ -113,7 +114,7 @@ export component ShadePage inherits Rectangle {
     }
     // The hardware compositor supplies the shared brightness rail above the tiles.
     tiles := HorizontalLayout {
-        x: root.pad; y: root.compact ? 142px : 185px; width: parent.width - 2*root.pad; height: root.compact ? 66px : 84px; spacing: 10px;
+        x: root.pad; y: root.compact ? 142px : 185px; width: (root.split ? parent.width / 2 : parent.width) - 2*root.pad; height: root.compact ? 66px : 84px; spacing: 10px;
         Setting { title: "Wi-Fi"; detail: root.network; active: root.radio; glyph: @image-url("icons/wifi.svg"); toggle => {root.toggle-wifi();} }
         Setting { title: @tr("Sound"); detail: root.sound; active: root.audible; glyph: @image-url("icons/speaker.svg"); toggle => {root.toggle-sound();} }
     }
@@ -134,7 +135,35 @@ export component ShadePage inherits Rectangle {
         }
         TouchArea { clicked => {root.toggle-bar();} }
     }
-    Text { x: root.pad; y: placement.y + placement.height + 12px; text: @tr("Notifications"); color: #e4efe9; font-size: 18px; font-weight: 600; }
-    Text { x: root.pad; y: placement.y + placement.height + 36px; text: root.message == "" ? @tr("No notifications") : root.message; color: #a3bab9; font-size: 14px; }
+    property <int> page-index;
+    property <bool> split: self.width >= 600px && self.height < 600px;
+    notice-area := Rectangle {
+        x: root.split ? parent.width / 2 + 8px : root.pad;
+        y: root.split ? 82px : placement.y + placement.height + 6px;
+        width: parent.width - self.x - root.pad;
+        height: parent.height - self.y - 36px;
+        clip: true;
+        property <int> per-page: max(1, floor((self.height - 44px) / 140px));
+        property <int> last: max(0,ceil(SystemUi.notices.length / self.per-page) - 1);
+        property <int> page: min(self.last, root.page-index);
+        Text { x: 0; y: 0; height: 40px; text: @tr("Notifications"); color: #e4efe9; font-size: 17px; font-weight: 600; }
+        if SystemUi.notices.length > 0 : Rectangle {
+            x: parent.width - 92px; y: 0; width: 92px; height: 40px;
+            Text { text: @tr("Clear all"); color: #acebd6; horizontal-alignment: right; font-size: 14px; }
+            TouchArea { clicked => {SystemUi.notify-action(0,-1);} }
+        }
+        if notice-area.last > 0 : HorizontalLayout {
+            x: (parent.width - self.width)/2 + 18px; y: 0; height: 40px; width: min(112px, parent.width - 200px);
+            Rectangle { Text { text: "‹"; color: white; font-size: 23px; } TouchArea { clicked => {root.page-index = max(0,notice-area.page - 1);} } }
+            Text { text: "\{notice-area.page+1}/\{notice-area.last+1}"; color: #abc2bd; font-size: 12px; vertical-alignment: center; }
+            Rectangle { Text { text: "›"; color: white; font-size: 23px; } TouchArea { clicked => {root.page-index = min(notice-area.last,notice-area.page + 1);} } }
+        }
+        if SystemUi.notices.length == 0 : Text { x: 0; y: 44px; text: root.message == "" ? @tr("No notifications") : root.message; color: #a3bab9; font-size: 14px; }
+        for item[i] in SystemUi.notices : Rectangle {
+            x: 0; y: 42px + (i - notice-area.page * notice-area.per-page) * 140px;
+            width: parent.width; height: 134px;
+            if floor(i / notice-area.per-page) == notice-area.page : NoticeCard { item: item; }
+        }
+    }
     TouchArea { x: (parent.width - 100px)/2; y: parent.height - 50px; width: 100px; height: 50px; clicked => { root.close(); } }
 }

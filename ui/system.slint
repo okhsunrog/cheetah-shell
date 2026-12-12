@@ -1,0 +1,107 @@
+export struct Notice {
+    id: int, app: string, title: string, body: string, urgent: bool,
+    primary: string, secondary: string,
+}
+export global SystemUi {
+    in property <bool> covered;
+    in property <bool> quiet;
+    in property <[Notice]> notices;
+    in property <Notice> banner;
+    in property <int> level: -1;
+    in property <bool> muted;
+    callback notify-action(int, int);
+    callback toggle-quiet();
+}
+export component Cover inherits Rectangle {
+    in property <string> clock;
+    in property <string> date;
+    in property <string> battery;
+    property <bool> wide: self.width > self.height;
+    background: @linear-gradient(155deg, #10232c 0%, #274d51 58%, #153b43 100%);
+    clip: true;
+    Path {
+        x: -12px; width: parent.width + 24px; height: parent.height;
+        viewbox-width: 400; viewbox-height: 800;
+        commands: "M -3 310 C 147 350 166 601 402 465 L 402 810 L -3 810 Z";
+        fill: @linear-gradient(160deg, #70b79d 0%, #27595b 60%, #224655 100%);
+    }
+    Path {
+        x: -12px; width: parent.width + 24px; height: parent.height;
+        viewbox-width: 400; viewbox-height: 800;
+        commands: "M -3 691 C 123 685 176 414 402 497 L 402 810 L -3 810 Z";
+        fill: @linear-gradient(146deg, #416c75 0%, #122a38 90%);
+    }
+    Image { x: (parent.width - self.width)/2; y: root.wide ? 9px : 32px;
+        width: 23px; height: self.width; source: @image-url("icons/material/action_lock.svg"); colorize: #bdeddf; }
+    date-label := Text {
+        y: root.height * 0.145; height: 28px; text: root.date; font-size: 19px;
+        color: #ceebdd; horizontal-alignment: center;
+    }
+    time-label := Text {
+        y: date-label.y + 26px; height: self.font-size * 1.26;
+        text: root.clock; font-size: min(parent.width * 0.31, parent.height * 0.225);
+        font-weight: 350; horizontal-alignment: center; color: #e2fff0;
+    }
+    if SystemUi.notices.length > 0 : Rectangle {
+        y: time-label.y + time-label.height + 8px; height: 42px; width: min(root.width - 30px, 250px);
+        border-radius: 21px; background: #102b30bc;
+        HorizontalLayout {
+            alignment: center; spacing: 9px;
+            Rectangle { width: 19px; Image { width: 19px; height: 19px; source: @image-url("icons/material/social_notifications.svg"); colorize: #b7ebd8; } }
+            Text { text: @tr("Notifications") + "  ·  " + SystemUi.notices.length; color: #edf8f4; font-size: 15px; vertical-alignment: center; }
+        }
+    }
+    Path { y: root.height - 89px; x: (root.width - 18px)/2; width: 18px; height: 9px;
+        commands: "M 1 8 L 9 1 L 17 8"; stroke: #b7ebd8; stroke-width: 2px; }
+    Text { y: parent.height - 76px; height: 24px; text: @tr("Swipe up to unlock"); horizontal-alignment: center; color: #edf8f4; font-size: 16px; }
+    Text { y: parent.height - 48px; height: 22px; text: root.battery; horizontal-alignment: center; color: #bcd6d5; font-size: 13px; }
+    Rectangle { width: min(parent.width * 0.32, 132px); height: 4px; y: parent.height - 12px; background: #e2fff0; border-radius: 2px; }
+}
+
+export component VolumePanel inherits Rectangle {
+    background: #11272e; border-radius: 29px;
+    border-color: #375159; border-width: 1px;
+    Rectangle {
+        x: 9px; y: 9px; width: 40px; height: 113px; border-radius: 20px; background: #324d54; clip: true;
+        Rectangle {
+            width: parent.width; height: parent.height * clamp(SystemUi.level, 0, 100) / 100;
+            y: parent.height - self.height; background: SystemUi.muted ? #809695 : #acebd6;
+        }
+        Text { text: SystemUi.level < 0 ? "–" : SystemUi.level; font-size: 15px; font-weight: 650;
+            color: SystemUi.level > 50 ? #102b30 : white; horizontal-alignment: center; }
+    }
+    Image { y: 132px; width: 23px; height: 23px; source: @image-url("icons/material/av_volume_up.svg"); colorize: #b7ebd8; }
+    if SystemUi.muted : Path { x: 17px; y: 131px; width: 24px; height: 24px; commands: "M 1 1 L 23 23"; stroke: #ffb4a9; stroke-width: 3px; }
+}
+export component NoticeCard inherits Rectangle {
+    in property <Notice> item;
+    in property <bool> floating;
+    background: #233940; border-radius: 21px;
+    border-width: root.floating ? 1px : 0; border-color: #455e62;
+    Image { x: 15px; y: 12px; width: 16px; height: 16px;
+        source: @image-url("icons/material/social_notifications.svg"); colorize: item.urgent ? #ffb5ab : #acebd6; }
+    Text { x: 38px; y: 10px; height: 20px; width: parent.width - 86px; overflow: elide;
+        text: root.item.app; font-size: 13px; color: #acebd6; }
+    Text { x: 16px; y: 31px; height: 21px; width: parent.width - 58px; overflow: elide;
+        text: root.item.title; font-size: 16px; font-weight: 600; color: white; }
+    Text { x: 16px; y: 54px; height: 35px; width: parent.width - 32px; overflow: elide;
+        text: root.item.body; wrap: word-wrap; vertical-alignment: top; font-size: 14px; color: #c3d7d6; }
+    TouchArea { height: 92px; clicked => { SystemUi.notify-action(root.item.id, 0); } }
+    Rectangle { x: parent.width - 44px; y: 0; width: 44px; height: 44px;
+        accessible-role: button; accessible-label: @tr("Dismiss");
+        Image { width: 19px; height: 19px; source: @image-url("icons/material/navigation_close.svg"); colorize: #daeae6; }
+        TouchArea { clicked => { SystemUi.notify-action(root.item.id, -1); } }
+    }
+    if !root.floating : Rectangle {
+        x: 10px; width: parent.width - 20px; y: 90px; height: 36px;
+        for label[i] in [root.item.primary,root.item.secondary] : Rectangle {
+            x: i * (self.width + 6px); y: 0px; width: (parent.width - 6px) / 2; height: parent.height;
+            if label != "" : Rectangle {
+                border-radius: 18px; background: #37565a;
+                Text { width: parent.width - 12px; text: label; overflow: elide; font-size: 14px;
+                    font-weight: 600; color: #b7ebd8; horizontal-alignment: center; }
+                TouchArea { clicked => { SystemUi.notify-action(root.item.id, i+1); } }
+            }
+        }
+    }
+}

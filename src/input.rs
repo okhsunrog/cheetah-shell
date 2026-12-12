@@ -36,6 +36,9 @@ pub enum ShellEvent {
     Tap([f64; 2], Layer, bool),
     Page(i32),
     Volume(i32),
+    VolumeTo(u32),
+    Mute,
+    Banner(i32, i32),
     Key(String),
     #[cfg(feature = "phone")]
     Edit(crate::editor::Edit),
@@ -69,6 +72,9 @@ impl Light {
     }
 }
 enum Contact {
+    Cover([f64; 2]),
+    Audio(bool),
+    Banner(i32, [f64; 2]),
     Light {
         preview: bool,
     },
@@ -129,6 +135,13 @@ pub struct Input {
     pub activity: bool,
     pub access: Vec<crate::accessibility::Event>,
     pub locked: bool,
+    pub covered: bool,
+    pub dark: bool,
+    pub pull: f64,
+    pub volume_until: Option<Instant>,
+    pub volume_key: Option<(i32, Instant, Instant)>,
+    pub banner: i32,
+    pub notice_actions: Vec<(i32, i32)>,
     pub orientation: crate::panel::Rotation,
     pub rotation_locked: bool,
     pub touch_transform: smithay::utils::Transform,
@@ -168,6 +181,13 @@ impl Input {
             activity: false,
             access: vec![],
             locked: false,
+            covered: false,
+            dark: false,
+            pull: 0.,
+            volume_until: None,
+            volume_key: None,
+            banner: 0,
+            notice_actions: vec![],
             orientation: crate::panel::Rotation::Upright,
             rotation_locked: false,
             touch_transform: smithay::utils::Transform::Normal,
@@ -203,7 +223,55 @@ impl Input {
         self.lift.open_app(windows, now);
         self.redraw = true;
     }
+    pub fn overlays(&self) -> bool {
+        self.covered || self.volume_until.is_some() || self.banner != 0
+    }
+    pub fn volume_top(&self) -> f64 {
+        (self.height_dp * 0.23).min((self.height_dp - 178.).max(0.))
+    }
+    fn audio_hit(&self, p: [f64; 2]) -> bool {
+        self.volume_until.is_some()
+            && (0. ..=80.).contains(&((1. - p[0]) * self.light.width))
+            && (-6. ..=172.).contains(&(p[1] * self.height_dp - self.volume_top()))
+    }
+    fn banner_hit(&self, p: [f64; 2]) -> bool {
+        self.banner != 0
+            && (0. ..110.).contains(&(p[1] * self.height_dp))
+            && ((p[0] - 0.5) * self.light.width).abs() <= self.banner_width() / 2.
+    }
+    pub fn banner_width(&self) -> f64 {
+        (self.light.width - 24.).clamp(1., 396.)
+    }
+    fn audio_drag(&mut self, p: [f64; 2]) {
+        let percent = ((1. - (p[1] * self.height_dp - self.volume_top() - 9.) / 113.) * 100.)
+            .clamp(0., 100.)
+            .round() as u32;
+        self.events.push(ShellEvent::VolumeTo(percent));
+        self.redraw = true;
+    }
+    pub fn repeat_volume(&mut self, now: Instant) {
+        if let Some((step, due, end)) = self.volume_key
+            && now >= due
+        {
+            if now >= end {
+                self.volume_key = None;
+            } else {
+                self.events.push(ShellEvent::Volume(step));
+                self.volume_key = Some((step, now + Duration::from_millis(100), end));
+            }
+        }
+    }
+    pub fn show_volume(&mut self) {
+        self.volume_until = Some(Instant::now() + Duration::from_secs(3));
+        self.redraw = true;
+    }
+    pub fn audio_held(&self) -> bool {
+        matches!(self.contact, Some(Contact::Audio(_)))
+    }
     fn over_app(&self, p: [f64; 2]) -> bool {
+        if self.covered || self.dark || self.audio_hit(p) || self.banner_hit(p) {
+            return false;
+        }
         (self
             .layers
             .iter()
@@ -245,6 +313,29 @@ impl Input {
     }
     fn down(&mut self, p: [f64; 2], now: Instant) {
         if self.contact.is_some() {
+            return;
+        }
+        if self.dark {
+            return;
+        }
+        if self.audio_hit(p) {
+            let mute = p[1] * self.height_dp - self.volume_top() >= 124.;
+            self.contact = Some(Contact::Audio(mute));
+            self.show_volume();
+            if !mute {
+                self.audio_drag(p);
+            }
+            return;
+        }
+        if self.volume_until.take().is_some() {
+            self.redraw = true;
+        }
+        if self.covered {
+            self.contact = Some(Contact::Cover(p));
+            return;
+        }
+        if self.banner_hit(p) {
+            self.contact = Some(Contact::Banner(self.banner, p));
             return;
         }
         if self.opening.take().is_some_and(|o| o.waiting()) {
@@ -327,6 +418,18 @@ impl Input {
     }
     fn motion(&mut self, p: [f64; 2], now: Instant) {
         let start = match self.contact {
+            Some(Contact::Cover(start)) => {
+                self.pull = ((start[1] - p[1]) * self.height_dp).clamp(0., 150.);
+                self.redraw = true;
+                return;
+            }
+            Some(Contact::Audio(mute)) => {
+                if !mute {
+                    self.audio_drag(p);
+                }
+                return;
+            }
+            Some(Contact::Banner(..)) => return,
             Some(Contact::Light { .. }) => {
                 self.light.slide(p[0]);
                 self.redraw = true;
@@ -405,6 +508,35 @@ impl Input {
     fn up(&mut self, now: Instant) {
         let p = self.pointer;
         match self.contact.take() {
+            Some(Contact::Cover(start)) => {
+                let up = (start[1] - p[1]) * self.height_dp;
+                if !self.dark && up >= 68. && up > ((p[0] - start[0]) * self.light.width).abs() {
+                    self.covered = false;
+                }
+                self.pull = 0.;
+            }
+            Some(Contact::Audio(mute)) => {
+                if mute && self.audio_hit(p) {
+                    self.events.push(ShellEvent::Mute);
+                }
+                self.show_volume();
+            }
+            Some(Contact::Banner(id, start)) if id == self.banner => {
+                let dx = ((p[0] - start[0]) * self.light.width).abs();
+                let close = (start[0] - 0.5) * self.light.width > self.banner_width() / 2. - 44.
+                    && start[1] * self.height_dp < 55.;
+                let action = if close || dx > 54. {
+                    -1
+                } else if (p[1] - start[1]) * self.height_dp > 35. {
+                    -2
+                } else if (start[1] - p[1]) * self.height_dp > 20. {
+                    -3
+                } else {
+                    0
+                };
+                self.events.push(ShellEvent::Banner(id, action));
+            }
+            Some(Contact::Banner(..)) => {}
             Some(Contact::Light { .. }) => self.light.slide(p[0]),
             Some(Contact::HomeEdge { start, shade }) => {
                 let travel = start[1] - p[1];
@@ -534,6 +666,7 @@ impl Input {
         self.redraw = true;
     }
     pub fn cancel(&mut self, now: Instant) {
+        self.pull = 0.;
         self.client_events.push(ClientEvent::Leave);
         match self.contact.take() {
             Some(Contact::Settings) => self.events.push(ShellEvent::SettingsTouch(
@@ -647,20 +780,35 @@ impl Input {
         if let InputEvent::Keyboard { event } = event {
             let code = event.key_code().raw();
             if (122..=124).contains(&code) {
-                if event.state() == KeyState::Pressed {
-                    match code {
-                        124 => self.power_toggle = !self.power_toggle,
-                        122 => self.events.push(ShellEvent::Volume(-1)),
-                        _ => self.events.push(ShellEvent::Volume(1)),
+                if code == 124 {
+                    if event.state() == KeyState::Pressed {
+                        self.volume_key = None;
+                        self.power_toggle = !self.power_toggle;
+                    }
+                } else {
+                    let step = if code == 122 { -1 } else { 1 };
+                    if event.state() == KeyState::Pressed {
+                        let now = Instant::now();
+                        self.events.push(ShellEvent::Volume(step));
+                        // Stop even if a device disappears without a release.
+                        self.volume_key = Some((
+                            step,
+                            now + Duration::from_millis(400),
+                            now + Duration::from_secs(3),
+                        ));
+                    } else if self.volume_key.is_some_and(|(s, _, _)| s == step) {
+                        self.volume_key = None;
                     }
                 }
                 return;
             }
-            self.client_events.push(ClientEvent::Key(
-                event.key_code(),
-                event.state(),
-                event.time_msec(),
-            ));
+            if !self.covered || self.locked {
+                self.client_events.push(ClientEvent::Key(
+                    event.key_code(),
+                    event.state(),
+                    event.time_msec(),
+                ));
+            }
         } else {
             self.touch_input(event);
         }
@@ -716,6 +864,7 @@ impl Input {
                     self.events.push(ShellEvent::Volume(step));
                 }
             }
+            WinitEvent::Input(InputEvent::Keyboard { .. }) if self.covered => {}
             WinitEvent::Input(InputEvent::Keyboard { event }) if self.over_app([0.5, 0.5]) => {
                 self.client_events.push(ClientEvent::Key(
                     event.key_code(),
@@ -989,4 +1138,23 @@ mod tests {
             ]
         ));
     }
+}
+
+#[test]
+fn cover_consumes_taps_and_rejects_short_or_sideways_swipes() {
+    let mut input = Input::new();
+    input.height_dp = 800.;
+    input.light.width = 400.;
+    input.covered = true;
+    let now = Instant::now();
+    for end in [[0.5, 0.9], [0.5, 0.83], [1., 0.72]] {
+        input.down([0.5, 0.9], now);
+        input.pointer = end;
+        input.up(now);
+        assert!(input.covered && input.client_events.is_empty() && input.events.is_empty());
+    }
+    input.down([0.5, 0.9], now);
+    input.pointer = [0.5, 0.55];
+    input.up(now);
+    assert!(!input.covered);
 }

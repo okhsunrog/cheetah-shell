@@ -75,6 +75,9 @@ radio_pid=$!
 pulseaudio --daemonize=no --exit-idle-time=-1 -n -L module-null-sink -L "module-native-protocol-unix socket=$runtime/pulse-test auth-anonymous=1" >"$artifacts/audio.log" 2>&1 &
 audio_pid=$!
 for ((i=0;i<100;i++)); do [[ -S $runtime/pulse-test ]] && break; sleep .03; done
+if [[ ${2:-} == system ]]; then
+    export DBUS_SESSION_BUS_ADDRESS=$DBUS_SYSTEM_BUS_ADDRESS CHEETAH_COVER=1 CHEETAH_NOTIFICATIONS=1
+fi
 "$target/debug/cheetah-shell" -- "$target/debug/examples/frame-client" --pair >"$artifacts/shell.log" 2>&1 &
 shell_pid=$!
 # Wait for the mapped client, then for each expected transition. Sampling
@@ -98,7 +101,7 @@ await_frame() {
             [[ $pixel == "$wallpaper" ]] && return 0
         fi
         case "$state:${pixel:0:6}" in
-            dark:101E23|row:213137|wifi-icon:8CDAFF|network:9CE5D2|primary:ADC6FF|password:243940|output:214A43|pill:233739) return 0 ;;
+            notice:233940|cover:10232C|dark:101E23|row:213137|wifi-icon:8CDAFF|network:9CE5D2|primary:ADC6FF|password:243940|output:214A43|pill:233739) return 0 ;;
             drawer:193438|shelf:204345|shade:15252C|home:102B30|tile:B7EBD8|inactive:293C43|blue:254956|blue:2B5261|gap:0D171F|status:0F1921|purple:45794E|purple:4B6279) return 0 ;;
         esac
         sleep 0.04
@@ -106,6 +109,38 @@ await_frame() {
     echo "$name: unexpected output pixel $pixel" >&2
     return 1
 }
+if [[ ${2:-} == system ]]; then
+    for ((i=0;i<150;i++)); do
+        if busctl --user status org.freedesktop.Notifications >/dev/null 2>&1; then break; fi
+        sleep .06
+    done
+    notify() {
+        busctl --user call org.freedesktop.Notifications /org/freedesktop/Notifications \
+            org.freedesktop.Notifications Notify 'susssasa{sv}i' Gallery 0 "" "$1" \
+            "Saved to Pictures" 4 default Open share Share 0 0
+    }
+    snapshot() { sleep .45; timeout 4s grim -o HEADLESS-1 "$artifacts/$1.png"; }
+    notify "Private photo"
+    await_frame covered cover 14,12
+    printf '%s\n' '160 500' press '160 468' release >&3
+    await_frame short cover 14,12
+    printf '%s\n' '160 701' press '160 351' release >&3
+    await_frame unlocked blue 14,96
+    notify "New photo"
+    await_frame banner notice 170,63
+    printf '%s\n' '160 81' press '160 300' release >&3
+    await_frame inbox notice 134,431
+    snapshot inbox
+    printf '%s\n' '102 513' press release >&3
+    await_frame after-action blue 14,96
+    printf '%s\n' '160 12' press '160 755' release >&3
+    await_frame remaining notice 134,431
+    snapshot remaining
+    printf '%s\n' '351 393' press release >&3
+    await_frame cleared shade 134,431
+    echo 'Cover, desktop notifications, banner, action and clear verified.'
+    exit 0
+fi
 await_frame fullscreen blue 14,96
 printf '%s\n' 790 press 675 >&3
 # The neighbouring live tree enters at the right side before release.
@@ -250,6 +285,8 @@ await_frame settings-shade shade 350,798
 tap 355 68
 # The left edge only reaches this column once the opening animation settles.
 await_frame settings row 13,130
+# Ignore taps until the last frame of the page transition has settled.
+sleep .2
 tap 140 126
 await_frame networks network 57,242
 tap 156 238

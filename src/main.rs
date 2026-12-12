@@ -10,6 +10,7 @@ mod gesture;
 #[cfg(feature = "phone")]
 mod haptics;
 use slint::ComponentHandle as _;
+mod notifications;
 mod panel;
 #[cfg(feature = "phone")]
 mod phone;
@@ -285,6 +286,12 @@ fn main() -> Result<()> {
             .map_err(|e| anyhow!(e.error))?;
     }
     let mut input = Input::new();
+    let mut notices = notifications::Hub::new(
+        &handle,
+        native || std::env::var_os("CHEETAH_NOTIFICATIONS").is_some(),
+    )?;
+    input.covered = native || std::env::var_os("CHEETAH_COVER").is_some();
+    let mut covered = false;
     #[cfg(feature = "phone")]
     let mut feedback = native.then(haptics::Haptics::connect).flatten();
     let mut surfaces = Vec::new();
@@ -319,6 +326,14 @@ fn main() -> Result<()> {
                 .then(|| Duration::from_secs(2).checked_sub(last_activity.elapsed()))
                 .flatten(),
             slint::platform::duration_until_next_timer_update(),
+            notices.timeout(),
+            input
+                .volume_key
+                .map(|(_, due, _)| due.saturating_duration_since(Instant::now())),
+            input
+                .volume_until
+                .filter(|_| !input.audio_held())
+                .map(|t| t.saturating_duration_since(Instant::now())),
             input.shade.timeout(),
             input.drawer.timeout(),
             (!input.locked && input.settings_active() && bar.animating())
@@ -339,7 +354,31 @@ fn main() -> Result<()> {
         let wait = next_status.saturating_duration_since(Instant::now());
         events.dispatch(Some(timeout.unwrap_or(wait).min(wait)), &mut input)?;
         if std::mem::take(&mut input.power_toggle) {
+            if !input.dark && !server.lock.held() {
+                input.covered = true;
+                input.volume_until = None;
+                input.cancel(Instant::now());
+                input.events.clear();
+                input.client_events.clear();
+                input.shade = Default::default();
+                input.cards = Default::default();
+                server.clear_focus();
+            }
             backend.toggle_power()?;
+            input.dark = !input.dark;
+            input.redraw = true;
+        }
+        input.repeat_volume(Instant::now());
+        if covered != input.covered {
+            covered = input.covered;
+            bar.bar.global::<shell_ui::SystemUi>().set_covered(covered);
+            bar.invalidate_chrome();
+            scene.invalidate();
+            input.redraw = true;
+        }
+        if !input.audio_held() && input.volume_until.is_some_and(|t| Instant::now() >= t) {
+            input.volume_until = None;
+            scene.invalidate();
             input.redraw = true;
         }
         protocol_events.dispatch(Duration::ZERO, &mut server)?;
@@ -351,10 +390,12 @@ fn main() -> Result<()> {
             server.notify_activity();
         }
         for e in input.access.drain(..) {
-            bar.access_event(e, server.lock.held());
+            bar.access_event(e, server.lock.held() || covered);
         }
         for event in input.client_events.drain(..) {
-            server.client_event(event, start.elapsed().as_millis() as u32);
+            if !covered || server.lock.held() {
+                server.client_event(event, start.elapsed().as_millis() as u32);
+            }
         }
         if Instant::now() >= next_status {
             hour = display::current_hour();
@@ -367,6 +408,17 @@ fn main() -> Result<()> {
         }
         input.redraw |= input.drawer.tick(Instant::now());
         input.redraw |= input.shade.tick(Instant::now());
+        if covered {
+            input.events.retain(|e| {
+                matches!(
+                    e,
+                    input::ShellEvent::Volume(_)
+                        | input::ShellEvent::VolumeTo(_)
+                        | input::ShellEvent::Mute
+                )
+            });
+            bar.actions.borrow_mut().clear();
+        }
         input.redraw |= !server.lock.held()
             && session.update(
                 &mut bar,
@@ -375,6 +427,7 @@ fn main() -> Result<()> {
                 &socket,
                 &mut server.activation,
             );
+        notices.update(&mut input, &mut bar);
         input.redraw |= input.lift.animate(Instant::now());
         #[cfg(feature = "phone")]
         if let Some(h) = &mut feedback {
@@ -622,12 +675,17 @@ fn main() -> Result<()> {
         }
         bar.paint_pending(backend.renderer())?;
         bar.access.update(&input, panel, bar.atlas, bar.list_inset);
-        let active = input.lift.active_index().and_then(|i| surfaces.get(i));
+        let active = input
+            .lift
+            .active_index()
+            .and_then(|i| surfaces.get(i))
+            .filter(|_| !covered);
         input.client_height =
             f64::from(panel.client_height(active.is_some_and(server::edge_to_edge)))
                 / f64::from(panel.app.size.h);
         #[cfg(feature = "phone")]
         let editing = native
+            && !covered
             && bar.editing()
             && (input.drawer.position >= 0.99 || input.settings_active())
             && input.shade.position == 0.;
@@ -650,6 +708,7 @@ fn main() -> Result<()> {
             && input.drawer.position == 0.;
         #[cfg(feature = "phone")]
         if immersive
+            && !input.overlays()
             && rotation == panel::Rotation::Upright
             && !bench
             && capture.is_none()

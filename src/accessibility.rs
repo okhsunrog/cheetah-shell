@@ -76,7 +76,7 @@ impl View {
             home: input.lift.home_visible(),
             empty_overview: input.lift.in_overview() && input.lift.is_empty(),
             settings: input.settings_active(),
-            locked: input.locked,
+            locked: input.locked || input.covered,
         }
     }
     // Slint draws into an atlas. Expose bounds in physical output coordinates.

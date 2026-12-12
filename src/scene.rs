@@ -160,6 +160,31 @@ impl Scene {
         panel: &Panel,
     ) -> Result<(Vec<usize>, smithay::backend::renderer::sync::SyncPoint)> {
         let size = panel.output_size;
+        if input.covered {
+            // Never sample client buffers, layer surfaces or Overview while covered.
+            self.invalidate();
+            let a = ui.atlas;
+            self.damage = vec![Rectangle::from_size(size)];
+            let mut frame = renderer.render(
+                target,
+                self.transform.invert().transform_size(size),
+                self.transform,
+            )?;
+            frame.clear(Color32F::new(0.063, 0.137, 0.173, 1.), &self.damage)?;
+            let mut dst = panel.app;
+            dst.loc.y -= (input.pull * a.scale * 0.52).round() as i32;
+            blit(
+                &mut frame,
+                ui,
+                crate::panel::rect(a.shade_x, a.shade_y, a.pw, a.ph),
+                dst,
+                1.,
+                &self.damage,
+                &[],
+            )?;
+            overlays(&mut frame, ui, input, panel, &self.damage)?;
+            return Ok((vec![], frame.finish()?));
+        }
         let width = panel.handle.size.w.max(1);
         let row = crate::panel::rect(
             panel.handle.loc.x,
@@ -268,6 +293,7 @@ impl Scene {
         // the composed chrome. For an unobscured stationary app, reuse the KMS
         // buffer's preserved contents and Smithay's per-surface damage history.
         let stationary = !input.sliding()
+            && !input.overlays()
             && !input.settings_active()
             && input.opening.is_none()
             && lift.active_index().is_some()
@@ -304,6 +330,7 @@ impl Scene {
             vec![damage]
         };
         let drawer_only = !input.sliding()
+            && !input.overlays()
             && input.opening.is_none()
             && lift.is_empty()
             && home == 1.
@@ -729,6 +756,7 @@ impl Scene {
                 ],
             )?;
         }
+        overlays(&mut frame, ui, input, panel, &self.damage)?;
         let sync = frame.finish()?;
         Ok((visible, sync))
     }
@@ -762,6 +790,40 @@ fn light_rail(
     ] {
         let src = crate::panel::rect(sx, px(sy) + top - y, r - l, bottom - top);
         let dst = crate::panel::rect(x(l), v(top), x(r) - x(l), v(bottom) - v(top));
+        blit(frame, ui, src, dst, 1., damage, &[])?;
+    }
+    Ok(())
+}
+fn overlays(
+    frame: &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
+    ui: &ShellUi,
+    input: &crate::Input,
+    panel: &Panel,
+    damage: &[Rect],
+) -> Result<()> {
+    let a = ui.atlas;
+    let px = |dp: f64| (dp * a.scale).round() as i32;
+    let base = a.pw.max(px(240.));
+    let rect = crate::panel::rect;
+    if input.banner != 0 && !input.covered {
+        let w = px(input.banner_width());
+        let src = rect(base + px(70.), px(298.), w, px(98.));
+        let dst = rect(
+            panel.app.loc.x + (panel.app.size.w - w) / 2,
+            panel.app.loc.y + px(8.),
+            w,
+            src.size.h,
+        );
+        blit(frame, ui, src, dst, 1., damage, &[])?;
+    }
+    if input.volume_until.is_some() {
+        let src = rect(base + px(2.), px(298.), px(58.), px(166.));
+        let dst = rect(
+            panel.app.loc.x + panel.app.size.w - px(70.),
+            panel.app.loc.y + px(input.volume_top()),
+            src.size.w,
+            src.size.h,
+        );
         blit(frame, ui, src, dst, 1., damage, &[])?;
     }
     Ok(())

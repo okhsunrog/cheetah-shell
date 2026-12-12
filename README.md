@@ -150,3 +150,32 @@ SensorProxy and falls back to the slider if lux is unavailable. The optional
 sunlight boost requires the matching S6E3HC4 driver, ambient light of at
 least 5725 lux and kernel temperature/time checks. Do not grant the shell
 access to fingerprint illumination.
+
+## Wake screen, sound and notifications
+
+The native session starts behind a swipe screen. Power turns off the
+display and puts the same screen in front of the current session on wake.
+Swipe up at least 68 logical pixels to enter. The cover consumes contacts,
+drops client focus, disables direct scanout and shows a notification count
+without message contents. It does not authenticate the user. Anyone with
+physical access can swipe it away. The independent ext-session-lock path
+continues to require an unlock from the protocol owner.
+
+Volume keys change the default output by five percentage points. Hold to
+repeat, drag the right-hand slider, or tap its speaker icon to mute. The
+panel times out three seconds after the last operation.
+
+The shell owns `org.freedesktop.Notifications` on the session bus in DRM
+mode. Pull a banner down to see the list. Swipe it sideways to dismiss it
+or up to hide just the banner. Tap it for the default action. Use the
+arrows in the shade to page through notifications. The Notifications
+switch in Settings controls banners independently of the list. Low
+urgency messages skip the banner. The last 64 entries live in memory
+until dismissal, explicit expiry, eviction or session exit. Transient
+messages skip the list. Cards render plain text and up to two extra
+actions. Inline replies, custom icons and sound hints are not implemented.
+
+Use `nix develop -c env LIBGL_ALWAYS_SOFTWARE=1 scripts/check-pointer
+"$PWD/target/system-check" system` for the private nested test. It starts
+its own bus and enables the cover and notification service only in the
+test shell. Ordinary nested sessions leave desktop notifications alone.

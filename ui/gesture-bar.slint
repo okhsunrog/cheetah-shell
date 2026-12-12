@@ -1,3 +1,5 @@
+import {Cover, VolumePanel, NoticeCard, SystemUi} from "system.slint";
+export {Notice, SystemUi} from "system.slint";
 import {AppDrawer, AppButton, ShadePage, AppTile} from "pages.slint";
 import {SettingsPage, Preferences} from "settings.slint";
 import {CardControls, Header, CardAction} from "recents.slint";
@@ -38,6 +40,10 @@ export component GestureBar inherits Window {
     in property <bool> side-status;
     in property <bool> beside-camera;
     in property <string> stacked-clock;
+    if !root.side-status && SystemUi.notices.length > 0 : Image {
+        x: 56px; y: 8px; width: 16px; height: 16px;
+        source: @image-url("icons/material/social_notifications.svg"); colorize: #e7f8f3;
+    }
     callback toggle-bar();
     in property <int> capacity: -1;
     in property <bool> wifi;
@@ -203,7 +209,17 @@ export component GestureBar inherits Window {
         query <=> root.query; message:root.launch-message;
         search(s) => {root.search(s);} turn(n) => {root.turn(n);} launch(app,x,y,size) => {root.launch(app,x,y,size);}
     }
-    ShadePage {
+    VolumePanel { x: max(root.page-w,240px) + 2px; y: 298px; width: 58px; height: 166px; }
+    if SystemUi.banner.id != 0 : NoticeCard {
+        x: max(root.page-w,240px) + 70px; y: 298px; width: min(root.page-w - 24px, 396px); height: 98px;
+        item: SystemUi.banner; floating: true;
+    }
+    if SystemUi.covered : Cover {
+        x: root.shade-x; y: root.shade-y; width: root.page-w; height: root.page-h;
+        clock: root.clock; date: root.date;
+        battery: root.capacity < 0 ? "" : root.charging ? @tr("Charging · {}%", root.capacity) : @tr("Battery · {}%", root.capacity);
+    }
+    if !SystemUi.covered : ShadePage {
         settings => { Preferences.show(); }
         x:root.shade-x; y:root.shade-y; width:root.page-w; height:root.page-h;
         clock:root.clock; date:root.date; battery:root.capacity < 0 ? "" : root.charging ? @tr("Charging · {}%", root.capacity) : @tr("Battery · {}%", root.capacity);

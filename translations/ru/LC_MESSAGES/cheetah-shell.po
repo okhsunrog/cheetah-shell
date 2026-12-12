@@ -444,3 +444,18 @@ msgstr "Полное · 1440 × 3120"
 
 msgid "Requests smaller buffers from compatible apps. The shell stays at full resolution."
 msgstr "Оболочка просит приложения уменьшить буферы, если они это поддерживают. Сама оболочка сохраняет полное разрешение."
+
+msgid "Swipe up to unlock"
+msgstr "Проведите вверх для разблокировки"
+
+msgid "Dismiss"
+msgstr "Скрыть"
+
+msgid "Clear all"
+msgstr "Очистить"
+
+msgid "Do not disturb"
+msgstr "Не беспокоить"
+
+msgid "Show banners"
+msgstr "Показывать баннеры"

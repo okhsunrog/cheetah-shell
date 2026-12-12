@@ -88,6 +88,9 @@ fn audio(change: Option<&Toggle>) -> anyhow::Result<Sound> {
         }
         _ => {}
     }
+    if sink.mute && matches!(change, Some(Toggle::Volume(1..) | Toggle::SetVolume(1..))) {
+        ctl.set_device_mute_by_index(sink.index, false);
+    }
     if change.is_some() {
         sink = ctl.get_default_device()?;
     }
@@ -122,7 +125,10 @@ fn audio(change: Option<&Toggle>) -> anyhow::Result<Sound> {
 pub fn request(change: Option<Toggle>) -> Receiver<Settings> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let volume_only = matches!(change, Some(Toggle::Volume(_)));
+        let volume_only = matches!(
+            change,
+            Some(Toggle::Volume(_) | Toggle::SetVolume(_) | Toggle::Sound)
+        );
         let radio = (!volume_only).then(|| wifi(matches!(change, Some(Toggle::Wifi))));
         let audible = audio(change.as_ref());
         let failure = match change {
