@@ -56,7 +56,17 @@ static int sample(int fd, uint32_t id, uint32_t *pixels, unsigned step)
     CHECK(base != MAP_FAILED);
     // Copy before handing the frame to the encoder. KMS can recycle the
     // old framebuffer almost immediately after a flip at 120 Hz.
+    // With a small swapchain the id can change *and change back* during
+    // a slow copy. Reject a flip early instead of reading the reused buffer.
+    int stable = 1;
     for (unsigned y = step / 2; y < HEIGHT; y += step) {
+        if (y != step / 2 && (y / step) % (HEIGHT / step / 4) == 0) {
+            DRM(MODE_GETCRTC, crtc);
+            if (crtc.fb_id != fb.fb_id) {
+                stable = 0;
+                break;
+            }
+        }
         const uint32_t *row = (const uint32_t *)(base + (size_t)y * fb.pitches[0]);
         for (unsigned x = step / 2; x < WIDTH; x += step) {
             uint32_t v = row[x];
@@ -69,7 +79,7 @@ static int sample(int fd, uint32_t id, uint32_t *pixels, unsigned step)
     CHECK(munmap((void *)base, size) == 0);
     struct drm_gem_close close_handle = { .handle = fb.handles[0] };
     DRM(GEM_CLOSE, close_handle);
-    return crtc.fb_id == fb.fb_id;
+    return stable && crtc.fb_id == fb.fb_id;
 }
 
 int main(int argc, char **argv)
