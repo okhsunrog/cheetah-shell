@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Capture the physical KMS plane over SSH. No permanent recorder service.
+set -euo pipefail
+umask 077
+out=${1:?usage: scripts/capture-pixel FILE.png | FILE.mp4 [SECONDS]}
+case "$out" in
+    *.png) [[ $# == 1 ]] || exit 2; seconds=0 ;;
+    *.mp4) seconds=${2:-8}
+        [[ $# -le 2 && $seconds =~ ^([1-9]|[1-5][0-9]|60)$ ]] || {
+            echo "Specify a duration of 1 to 60 seconds" >&2; exit 2; } ;;
+    *) echo "Use a .png or .mp4 filename" >&2; exit 2 ;;
+esac
+[[ ! -e $out ]] || { echo "Destination already exists" >&2; exit 1; }
+root=$(cd "$(dirname "$0")/.." && pwd)
+helper=$(nix build --no-link --print-out-paths "$root#sample-kms")
+tmp=$(mktemp -- "$out.XXXXXX")
+trap 'rm -f -- "$tmp"' EXIT
+remote=$(cat <<'REMOTE'
+set -euo pipefail
+umask 077
+dir=$(mktemp -d /run/cheetah-capture.XXXXXX)
+trap 'rm -f "$dir/sample-kms"; rmdir "$dir"' EXIT
+cat > "$dir/sample-kms"
+chmod 700 "$dir/sample-kms"
+if [[ $1 == 0 ]]; then
+    "$dir/sample-kms" 0 | ffmpeg -nostdin -loglevel error -f rawvideo -pixel_format bgr0 \
+        -video_size 1440x3120 -i pipe:0 -frames:v 1 -pix_fmt rgb24 -c:v png -f image2pipe pipe:1
+else
+    "$dir/sample-kms" "$1" | ffmpeg -nostdin -loglevel error -f rawvideo -pixel_format bgr0 \
+        -video_size 480x1040 -framerate 30 -i pipe:0 -vf format=yuv420p -threads 3 \
+        -c:v libx264 -preset ultrafast -crf 18 -movflags frag_keyframe+empty_moov+default_base_moof \
+        -f mp4 pipe:1
+fi
+REMOTE
+)
+# The script is constant and seconds is a validated integer. stdin carries
+# the executable, stdout carries media. No video is stored on the phone.
+ssh -T -F /dev/null -o HostKeyAlias=cheetah.local -o ConnectTimeout=6 \
+    "${CHEETAH_HOST:-root@cheetah.local}" "bash -c $(printf %q "$remote") -- $seconds" \
+    < "$helper/bin/sample-kms" > "$tmp"
+test -s "$tmp"
+ln -- "$tmp" "$out"

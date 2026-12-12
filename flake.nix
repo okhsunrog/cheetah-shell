@@ -86,6 +86,18 @@
         # Use the same target libraries as the native derivation on the Pixel;
         # Cargo's host build scripts and the ARM cross compiler run on the laptop.
         phone = (components native.aarch64-linux native.x86_64-linux.pkgsCross.aarch64-multiplatform).package;
+        # SSH diagnostics only. This static binary never enters the session
+        # and requires no compiler or development headers on the phone.
+        sample-kms = let host = native.x86_64-linux; in
+          host.pkgsCross.aarch64-multiplatform-musl.pkgsStatic.stdenv.mkDerivation {
+            name = "cheetah-sample-kms";
+            dontUnpack = true;
+            buildPhase = ''
+              $CC -static -O2 -Wall -Wextra -Werror -I${host.libdrm.dev}/include/libdrm \
+                ${./scripts/sample-kms.c} -o sample-kms
+            '';
+            installPhase = "install -Dm755 sample-kms $out/bin/sample-kms";
+          };
       }) forSystems;
       devShells = builtins.mapAttrs (_: attrs: { default = attrs.shell; }) forSystems;
       nixosModules.default = { pkgs, ... }: {
