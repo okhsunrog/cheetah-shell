@@ -5,7 +5,6 @@ use crate::{
 };
 use slint::{ComponentHandle, Model};
 use smithay::{
-    backend::renderer::gles::GlesRenderer,
     reexports::wayland_server::{DisplayHandle, Resource, protocol::wl_surface::WlSurface},
     wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData},
 };
@@ -93,9 +92,8 @@ impl Session {
         input: &mut Input,
         windows: &[WlSurface],
         socket: &OsStr,
-        renderer: &GlesRenderer,
         activation: &mut smithay::wayland::xdg_activation::XdgActivationState,
-    ) -> anyhow::Result<bool> {
+    ) -> bool {
         let now = Instant::now();
         use i_slint_core::input::TouchPhase;
         let mut motion = input.settings_active();
@@ -157,6 +155,13 @@ impl Session {
             && (0..=ui.atlas.overscan()).contains(&ui.list_offset())
             && std::env::var_os("CHEETAH_UNCACHED_SCROLL").is_none();
         dirty &= !pan;
+        // A Settings-only update leaves the drawer, shade and bars intact.
+        // Keep invalidations pending even if a later input sample can pan.
+        let settings_only = dirty && input.settings_active() && motion;
+        if settings_only {
+            ui.invalidate_settings();
+            dirty = false;
+        }
         let actions = std::mem::take(&mut *ui.actions.borrow_mut());
         for action in actions {
             dirty = true;
@@ -380,8 +385,9 @@ impl Session {
         self.shade_visible = shown;
         dirty |= self.wifi.update(ui, input.settings_active());
         if dirty {
-            ui.paint(renderer)?;
+            ui.invalidate_chrome();
+            ui.invalidate_settings();
         }
-        Ok(dirty || pan)
+        dirty || settings_only || pan
     }
 }

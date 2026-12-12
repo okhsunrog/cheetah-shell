@@ -12,7 +12,10 @@
         slintSource = buildPkgs.applyPatches {
           name = "slint-cheetah";
           src = slint;
-          patches = [ ./patches/slint-femtovg-framebuffer.patch ];
+          patches = [
+            ./patches/slint-femtovg-framebuffer.patch
+            ./patches/slint-flick-reversal.patch
+          ];
         };
         materialSource = buildPkgs.applyPatches {
           name = "cheetah-material";

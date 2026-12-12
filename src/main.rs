@@ -182,7 +182,6 @@ fn main() -> Result<()> {
     let mut scene = scene::Scene::new(backend.renderer())?;
     let mut session = session::Session::new(beside_camera);
     bar.bar.set_beside_camera(beside_camera);
-    bar.paint(backend.renderer())?;
     let mut display = Display::<Server>::new()?;
     let mut dh = display.handle();
     let mut protocol_events = EventLoop::try_new()?;
@@ -363,7 +362,7 @@ fn main() -> Result<()> {
                 .activation
                 .retain_tokens(|_, t| t.timestamp.elapsed().as_secs() < 10);
             input.redraw |= server.reload_edge_apps();
-            input.redraw |= bar.refresh(backend.renderer(), input.lift.in_overview())?;
+            input.redraw |= bar.refresh(input.lift.in_overview());
             next_status = Instant::now() + Duration::from_secs(5);
         }
         input.redraw |= input.drawer.tick(Instant::now());
@@ -374,9 +373,8 @@ fn main() -> Result<()> {
                 &mut input,
                 &surfaces,
                 &socket,
-                backend.renderer(),
                 &mut server.activation,
-            )?;
+            );
         input.redraw |= input.lift.animate(Instant::now());
         #[cfg(feature = "phone")]
         if let Some(h) = &mut feedback {
@@ -406,6 +404,7 @@ fn main() -> Result<()> {
         display.dispatch_clients(&mut server)?;
         if input.locked != server.lock.held() {
             bar.reset_settings();
+            bar.invalidate_settings();
             input.opening = None;
             scene.invalidate();
             input.cancel(Instant::now());
@@ -438,10 +437,12 @@ fn main() -> Result<()> {
             reduced.set(screen.reduced == 1);
             input.redraw = true;
         }
+        let mut settings_changed = false;
         let was_night = prefs.get_night_active();
         let night = display::night(&screen, hour);
         if was_night != night {
             prefs.set_night_active(night);
+            settings_changed = true;
             input.redraw = true;
         }
         #[cfg(feature = "phone")]
@@ -450,10 +451,16 @@ fn main() -> Result<()> {
             input.redraw |= phone.configure(&screen, fast, hour);
             if prefs.get_depth() != phone.depth {
                 prefs.set_depth(phone.depth);
+                settings_changed = true;
             }
             if prefs.get_calibrated() != phone.calibrated() {
                 prefs.set_calibrated(phone.calibrated());
+                settings_changed = true;
             }
+        }
+        if settings_changed {
+            bar.invalidate_settings();
+            input.redraw = true;
         }
         if !committed && !input.redraw {
             continue;
@@ -498,10 +505,7 @@ fn main() -> Result<()> {
         layers::layout(&output, &mut panel, &mut input.layers);
         input.touch_transform = display_transform(rotation);
         let size = panel.output_size;
-        bar.resize(
-            shell_ui::Atlas::new(&panel).with_settings(input.settings_index.is_some()),
-            backend.renderer(),
-        )?;
+        bar.resize(shell_ui::Atlas::new(&panel).with_settings(input.settings_index.is_some()));
         input.lift.rise = bar.atlas.rise() as f64 / panel.app.size.h as f64;
         input.lift.shelf = bar.atlas.overview_shelf() as f64 / panel.app.size.h as f64;
         input.pins_top = bar.atlas.pins_top() as f64 / panel.app.size.h as f64;
@@ -611,11 +615,12 @@ fn main() -> Result<()> {
         }
         if session.focus_launch(&surfaces, &dh, &mut input, &mut bar) {
             bar.bar.set_launch_notice(shell_ui::LaunchNotice::None);
-            bar.paint(backend.renderer())?;
+            bar.invalidate_chrome();
         }
         if recents::update(&mut input, &mut bar, &surfaces, &panel) {
-            bar.paint(backend.renderer())?;
+            bar.invalidate_chrome();
         }
+        bar.paint_pending(backend.renderer())?;
         bar.access.update(&input, panel, bar.atlas, bar.list_inset);
         let active = input.lift.active_index().and_then(|i| surfaces.get(i));
         input.client_height =

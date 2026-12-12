@@ -1,5 +1,6 @@
 use anyhow::{Result, anyhow, ensure};
 use glow::HasContext;
+use i_slint_renderer_femtovg::FemtoVGRendererExt;
 use slint::{
     ComponentHandle, PhysicalSize,
     platform::{
@@ -7,6 +8,7 @@ use slint::{
         femtovg_renderer::{FemtoVGRenderer, OpenGLInterface},
     },
 };
+use smithay::backend::renderer::Texture;
 use smithay::backend::{
     egl::{EGLContext, get_proc_address},
     renderer::gles::{GlesRenderer, GlesTexture},
@@ -22,8 +24,8 @@ use std::{
 };
 
 use crate::{input::Layer, launcher::App, panel::Panel, settings::Toggle};
-/// The drawer and shade share an atlas with the system bars. A third page
-/// exists only while Settings has a task. Pack along the short axis.
+/// A single logical Slint window. Its top portion holds shell chrome.
+/// Settings is laid out immediately below it on a separate GPU texture.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Atlas {
     pub scale: f64,
@@ -62,31 +64,29 @@ impl Atlas {
         }
     }
     pub fn overscan(&self) -> i32 {
+        if !self.settings_open {
+            return 0;
+        }
+        let extra = (1320. * self.scale - f64::from(self.ph))
+            .clamp(240. * self.scale, 620. * self.scale)
+            .round() as i32;
+        extra.min((8192 - self.ph).max(0))
+    }
+    pub fn with_settings(mut self, open: bool) -> Self {
+        self.settings_open = open;
+        self.settings_y = if open { self.height } else { 0 };
+        self
+    }
+    // Both render targets share one stencil attachment.
+    fn stencil_height(self) -> i32 {
+        self.height.max(self.with_settings(true).settings_height())
+    }
+    fn settings_height(self) -> i32 {
         if self.settings_open {
-            self.height - self.settings_y - self.ph
+            self.ph + self.overscan()
         } else {
             0
         }
-    }
-    pub fn with_settings(mut self, open: bool) -> Self {
-        if open {
-            self.settings_open = true;
-            if self.pw < self.ph {
-                self.settings_x = 2 * self.pw;
-                self.settings_y = self.top;
-                self.width = self.width.max(3 * self.pw);
-            } else {
-                self.settings_y = self.height;
-                self.height += self.ph;
-            }
-            // Cache a whole ordinary Settings page (including fixed bars).
-            // Cap the extra allocation for short windows and large scales.
-            let extra = (1320. * self.scale - f64::from(self.ph))
-                .clamp(240. * self.scale, 620. * self.scale)
-                .round() as i32;
-            self.height += extra.min((8192 - self.height).max(0));
-        }
-        self
     }
     pub fn shelf(&self) -> i32 {
         (128. * self.scale).min(f64::from(self.ph) * 0.21).round() as i32
@@ -144,7 +144,7 @@ slint::include_modules!();
 type GlResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
 struct Target {
-    context: EGLContext,
+    context: Rc<EGLContext>,
     framebuffer: Cell<Option<NonZeroU32>>,
 }
 
@@ -240,7 +240,7 @@ pub fn render_bar(
     handle: &smithay::reexports::calloop::LoopHandle<'_, crate::input::Input>,
 ) -> Result<ShellUi> {
     let parent = renderer.egl_context();
-    let context = EGLContext::new_shared(parent.display(), parent)?;
+    let context = Rc::new(EGLContext::new_shared(parent.display(), parent)?);
     unsafe {
         context.make_current()?;
     }
@@ -251,10 +251,24 @@ pub fn render_bar(
         tracing::info!(gpu = %gl.get_parameter_string(glow::RENDERER), "rendering Slint layer");
         let framebuffer = gl.create_framebuffer().map_err(|e| anyhow!(e))?;
         let stencil = gl.create_renderbuffer().map_err(|e| anyhow!(e))?;
-        let texture = allocate(renderer, &gl, framebuffer, stencil, atlas)?;
+        let texture = allocate(renderer, &gl, atlas.width, atlas.height)?;
+        gl.bind_renderbuffer(glow::RENDERBUFFER, Some(stencil));
+        gl.renderbuffer_storage(
+            glow::RENDERBUFFER,
+            glow::STENCIL_INDEX8,
+            atlas.width,
+            atlas.stencil_height(),
+        );
+        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
+        gl.framebuffer_renderbuffer(
+            glow::FRAMEBUFFER,
+            glow::STENCIL_ATTACHMENT,
+            glow::RENDERBUFFER,
+            Some(stencil),
+        );
         // FemtoVG rebinds its screen target as needed during rendering.
         let target = Target {
-            context,
+            context: context.clone(),
             framebuffer: Cell::new(Some(framebuffer.0)),
         };
         let femto = FemtoVGRenderer::new(target)?;
@@ -310,6 +324,20 @@ pub fn render_bar(
         let mut ui = ShellUi {
             headers: Vec::new(),
             revision: 0,
+            context,
+            pending: Pending {
+                chrome: true,
+                settings: false,
+            },
+            fences: {
+                let v = gl.version();
+                if v.is_embedded {
+                    v.major >= 3
+                } else {
+                    (v.major, v.minor) >= (3, 2)
+                }
+            } && std::env::var_os("CHEETAH_SYNC_FINISH").is_none(),
+            settings_texture: None,
             painted_scroll: 0,
             list_inset: 0,
             touch_inset: 0,
@@ -343,7 +371,6 @@ pub fn render_bar(
         ui.refresh_memory();
         ui.sort_apps();
         ui.configure();
-        ui.paint(renderer)?;
         Ok(ui)
     }
 }
@@ -351,9 +378,8 @@ pub fn render_bar(
 fn allocate(
     renderer: &GlesRenderer,
     gl: &glow::Context,
-    fb: glow::NativeFramebuffer,
-    stencil: glow::NativeRenderbuffer,
-    a: Atlas,
+    width: i32,
+    height: i32,
 ) -> Result<GlesTexture> {
     unsafe {
         let t = gl.create_texture().map_err(|e| anyhow!(e))?;
@@ -362,8 +388,8 @@ fn allocate(
             glow::TEXTURE_2D,
             0,
             glow::RGBA as i32,
-            a.width,
-            a.height,
+            width,
+            height,
             0,
             glow::RGBA,
             glow::UNSIGNED_BYTE,
@@ -372,39 +398,29 @@ fn allocate(
         for key in [glow::TEXTURE_MIN_FILTER, glow::TEXTURE_MAG_FILTER] {
             gl.tex_parameter_i32(glow::TEXTURE_2D, key, glow::LINEAR as i32);
         }
-        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fb));
-        gl.framebuffer_texture_2d(
-            glow::FRAMEBUFFER,
-            glow::COLOR_ATTACHMENT0,
-            glow::TEXTURE_2D,
-            Some(t),
-            0,
-        );
-        gl.bind_renderbuffer(glow::RENDERBUFFER, Some(stencil));
-        gl.renderbuffer_storage(glow::RENDERBUFFER, glow::STENCIL_INDEX8, a.width, a.height);
-        gl.framebuffer_renderbuffer(
-            glow::FRAMEBUFFER,
-            glow::STENCIL_ATTACHMENT,
-            glow::RENDERBUFFER,
-            Some(stencil),
-        );
-        ensure!(
-            gl.check_framebuffer_status(glow::FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE,
-            "incomplete shell atlas"
-        );
         Ok(GlesTexture::from_raw(
             renderer,
             Some(glow::RGBA8),
             false,
             t.0.get(),
-            (a.width, a.height).into(),
+            (width, height).into(),
         ))
     }
+}
+
+#[derive(Default)]
+struct Pending {
+    chrome: bool,
+    settings: bool,
 }
 
 pub struct ShellUi {
     pub headers: Vec<crate::recents::Card>,
     pub revision: u64,
+    context: Rc<EGLContext>,
+    pending: Pending,
+    fences: bool,
+    pub settings_texture: Option<GlesTexture>,
     painted_scroll: i32,
     pub list_inset: i32,
     touch_inset: i32,
@@ -497,23 +513,27 @@ impl ShellUi {
         self.memory = (ram, swap);
         true
     }
-    pub fn refresh(&mut self, renderer: &GlesRenderer, overview: bool) -> Result<bool> {
+    pub fn refresh(&mut self, overview: bool) -> bool {
         let changed = overview && self.refresh_memory();
         let status = crate::status::Status::read();
         if !changed && self.status == status {
-            return Ok(false);
+            return false;
         }
         apply_status(&self.bar, &status);
+        if self.status.battery != status.battery || self.status.charging != status.charging {
+            self.invalidate_settings();
+        }
         self.status = status;
-        self.paint(renderer)?;
-        Ok(true)
+        self.invalidate_chrome();
+        true
     }
     fn configure(&mut self) {
         let a = self.atlas;
         let logical = |n: i32| (n as f64 / a.scale) as f32;
-        self.adapter
-            .size
-            .set(PhysicalSize::new(a.width as _, a.height as _));
+        self.adapter.size.set(PhysicalSize::new(
+            a.width as _,
+            (a.height + a.settings_height()) as _,
+        ));
         self.adapter
             .window
             .dispatch_event(WindowEvent::ScaleFactorChanged {
@@ -682,24 +702,81 @@ impl ShellUi {
         self.bar.set_launch_notice(message);
         Ok(())
     }
-    pub fn resize(&mut self, a: Atlas, parent: &GlesRenderer) -> Result<()> {
+    pub fn invalidate_chrome(&mut self) {
+        self.pending.chrome = true;
+    }
+    pub fn invalidate_settings(&mut self) {
+        self.pending.settings = true;
+    }
+    pub fn resize(&mut self, a: Atlas) {
         if self.atlas == a {
-            return Ok(());
+            return;
         }
-        // Retire reads, then acquire the shell context via the renderer before
-        // replacing its colour attachment. FemtoVG keeps the same FBO name.
-        self.retire(parent)?;
-        self.adapter.renderer.render()?;
-        self.texture = allocate(parent, &self.gl, self.framebuffer, self.stencil, a)?;
+        let old = self.atlas;
         self.atlas = a;
         self.configure();
-        self.paint(parent)
+        self.pending.chrome |= (
+            old.width,
+            old.height,
+            old.pw,
+            old.ph,
+            old.scale,
+            old.side_status,
+        ) != (a.width, a.height, a.pw, a.ph, a.scale, a.side_status);
+        self.pending.settings = a.settings_open;
     }
-    fn retire(&self, parent: &GlesRenderer) -> Result<()> {
+
+    // Always flush in the producing context. The receiving context waits
+    // on the GPU and rebinds the shared texture before accessing it.
+    fn handoff(&self, to: &EGLContext) -> Result<()> {
         unsafe {
-            parent.egl_context().make_current()?;
-            self.gl.finish();
+            let fence = if self.fences {
+                let fence = self
+                    .gl
+                    .fence_sync(glow::SYNC_GPU_COMMANDS_COMPLETE, 0)
+                    .map_err(|e| anyhow!(e))?;
+                self.gl.flush();
+                Some(fence)
+            } else {
+                self.gl.finish();
+                None
+            };
+            to.make_current()?;
+            if let Some(fence) = fence {
+                self.gl.wait_sync(fence, 0, glow::TIMEOUT_IGNORED);
+                self.gl.delete_sync(fence);
+            }
         }
+        Ok(())
+    }
+
+    fn raster(&self, texture: &GlesTexture, top: i32) -> Result<()> {
+        unsafe {
+            self.gl
+                .bind_framebuffer(glow::FRAMEBUFFER, Some(self.framebuffer));
+            self.gl.framebuffer_texture_2d(
+                glow::FRAMEBUFFER,
+                glow::COLOR_ATTACHMENT0,
+                glow::TEXTURE_2D,
+                Some(glow::NativeTexture(
+                    NonZeroU32::new(texture.tex_id()).unwrap(),
+                )),
+                0,
+            );
+            ensure!(
+                self.gl.check_framebuffer_status(glow::FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE,
+                "incomplete Slint target"
+            );
+        }
+        let outcome = self.adapter.renderer.render_transformed(
+            0.,
+            (0., -top as f32),
+            PhysicalSize::new(texture.width(), texture.height()),
+        )?;
+        ensure!(
+            matches!(outcome, i_slint_core::renderer::DrawOutcome::Success),
+            "Slint skipped GL target"
+        );
         Ok(())
     }
     pub fn scroll_px(&self) -> i32 {
@@ -708,27 +785,71 @@ impl ShellUi {
     pub fn list_offset(&self) -> i32 {
         self.list_inset + self.painted_scroll - self.scroll_px()
     }
-    pub fn paint(&mut self, parent: &GlesRenderer) -> Result<()> {
+    // Called only once the output can accept the next frame. Event handling
+    // and timer updates can request several paints while a flip is pending.
+    pub fn paint_pending(&mut self, parent: &GlesRenderer) -> Result<()> {
+        let Pending { chrome, settings } = std::mem::take(&mut self.pending);
+        let a = self.atlas;
+        let settings = settings && a.settings_open;
+        let release = !a.settings_open && self.settings_texture.is_some();
+        if !chrome && !settings && !release {
+            return Ok(());
+        }
         self.revision = self.revision.wrapping_add(1);
         let start = std::time::Instant::now();
-        self.retire(parent)?;
-        let retired = start.elapsed();
-        // Keep the start of the list resident until the viewport leaves
-        // the cached page. On longer lists retain room in both directions.
-        let extra = self.atlas.overscan();
-        let top = (-self.scroll_px()).max(0);
-        self.list_inset = if top <= extra { top } else { extra / 2 };
-        self.bar
-            .global::<Preferences>()
-            .set_list_inset((f64::from(self.list_inset) / self.atlas.scale) as f32);
-        self.adapter.renderer.render()?;
-        self.painted_scroll = self.scroll_px();
-        let issued = start.elapsed();
         unsafe {
-            self.gl.finish();
+            parent.egl_context().make_current()?;
         }
+        self.handoff(&self.context)?;
+        let retired = start.elapsed();
+        if self.texture.size() != (a.width, a.height).into() {
+            self.texture = allocate(parent, &self.gl, a.width, a.height)?;
+            unsafe {
+                self.gl
+                    .bind_renderbuffer(glow::RENDERBUFFER, Some(self.stencil));
+                self.gl.renderbuffer_storage(
+                    glow::RENDERBUFFER,
+                    glow::STENCIL_INDEX8,
+                    a.width,
+                    a.stencil_height(),
+                );
+            }
+        }
+        if chrome || release {
+            // Detach the old Settings color attachment on close.
+            self.raster(&self.texture, 0)?;
+        }
+        if release {
+            self.settings_texture = None;
+            self.list_inset = 0;
+        }
+        if settings {
+            if self
+                .settings_texture
+                .as_ref()
+                .is_none_or(|t| t.size() != (a.pw, a.settings_height()).into())
+            {
+                self.settings_texture =
+                    Some(allocate(parent, &self.gl, a.pw, a.settings_height())?);
+            }
+            // Keep the start of the list resident until the viewport leaves
+            // the cached page. On longer lists retain room in both directions.
+            let extra = self.atlas.overscan();
+            let top = (-self.scroll_px()).max(0);
+            self.list_inset = if top <= extra { top } else { extra / 2 };
+            self.bar
+                .global::<Preferences>()
+                .set_list_inset((f64::from(self.list_inset) / self.atlas.scale) as f32);
+            self.raster(self.settings_texture.as_ref().unwrap(), a.settings_y)?;
+            self.painted_scroll = self.scroll_px();
+        }
+        let issued = start.elapsed();
+        self.handoff(parent.egl_context())?;
         if self.trace {
             tracing::info!(
+                chrome = chrome || release,
+                settings,
+                fences = self.fences,
                 retire_us = retired.as_micros() as u64,
                 render_us = (issued - retired).as_micros() as u64,
                 wait_us = (start.elapsed() - issued).as_micros() as u64,

@@ -188,3 +188,40 @@ does not measure all GPU allocations. The embedded page's existing
 allocation is part of the baseline. Lazy construction of a full Settings
 application, network enumeration and account discovery were outside this
 experiment.
+
+## Continuous Settings scroll on Pixel 7 Pro
+
+`examples/settings-scroll.rs` instantiates the shell's SettingsPage with
+sample values. A 4 ms timer drives the same time-based 400 logical pixel
+smoothstep out and back every two seconds for 12 seconds. The client
+repaints the list without the shell's cached pan. Run the release build
+on a clear workspace at fixed 120 Hz, with no screen recording.
+
+```sh
+export SLINT_DEBUG_PERFORMANCE=refresh_lazy,console SLINT_SCALE_FACTOR=3.5
+export WGPU_BACKEND=vulkan
+export VK_DRIVER_FILES=/run/opengl-driver/share/vulkan/icd.d/panfrost_icd.aarch64.json
+for renderer in gles vulkan vulkan gles; do
+    ./settings-scroll "$renderer"
+done
+for renderer in vulkan gles gles vulkan; do
+    ./settings-scroll "$renderer" --windowed
+done
+```
+
+Generation 58, client-reported frames/s averaged over seconds 3–11 of
+each run. Both renderers use the same release binary built with
+`--features bench-ui --example settings-scroll`.
+
+| Client surface | FemtoVG GLES | FemtoVG WGPU Vulkan |
+| --- | ---: | ---: |
+| 1439 × 3119 fullscreen | 119.33 / 120.00 | 49.67 / 50.44 |
+| 1439 × 2891 maximized | 119.56 / 120.00 | 56.44 / 54.56 |
+
+All eight runs used the same GLES compositor. The comparison includes
+WGPU, the driver and presentation through Wayland. It cannot isolate
+Vulkan API overhead or predict native Vulkan composition. Keep GLES for
+Settings on this stack. The [in-process benchmark](slint-scroll.md)
+measures page flips separately. A separate Vulkan run sampled with
+`sample-kms 1` showed the header stationary and the list moving. An
+unprotected read of a changing framebuffer can splice two frames.

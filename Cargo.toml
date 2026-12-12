@@ -14,6 +14,7 @@ freedesktop-desktop-entry = "0.8.4"
 freedesktop-icons = "0.4.0"
 glow = "0.18.0"
 i-slint-core = { version = "1.20.0", path = ".deps/slint/internal/core", default-features = false, features = ["accessibility-text"] }
+i-slint-renderer-femtovg = { version = "1.20.0", path = ".deps/slint/internal/renderers/femtovg", features = ["opengl"] }
 png = "0.18.1"
 pulsectl-rs = "0.3.2"
 slint = { version = "1.20.0", default-features = false, features = ["std", "compat-1-2", "renderer-femtovg"], path = ".deps/slint/api/rs/slint" }
@@ -47,3 +48,7 @@ required-features = ["bench-ui"]
 [[example]]
 name = "settings-bench"
 required-features = ["bench-settings"]
+
+[[example]]
+name = "settings-scroll"
+required-features = ["bench-ui"]

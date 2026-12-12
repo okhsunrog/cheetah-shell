@@ -789,17 +789,27 @@ fn blit(
     if local.is_empty() {
         return Ok(());
     }
-    let src = Rectangle::new(
+    // Slint input and accessibility use a contiguous logical layout.
+    // The Settings page has its own texture and a local bottom-left origin.
+    let (texture, bottom) = if ui.atlas.settings_open && src.loc.y >= ui.atlas.settings_y {
+        let texture = ui
+            .settings_texture
+            .as_ref()
+            .expect("Settings page allocated before composition");
         (
-            src.loc.x as f64,
-            (ui.atlas.height - src.loc.y - src.size.h) as f64,
+            texture,
+            ui.atlas.settings_y + ui.atlas.ph + ui.atlas.overscan(),
         )
-            .into(),
+    } else {
+        (&ui.texture, ui.atlas.height)
+    };
+    let src = Rectangle::new(
+        (src.loc.x as f64, (bottom - src.loc.y - src.size.h) as f64).into(),
         (src.size.w as f64, src.size.h as f64).into(),
     );
     Frame::render_texture_from_to(
         frame,
-        &ui.texture,
+        texture,
         src,
         dst,
         &local,

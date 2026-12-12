@@ -36,7 +36,7 @@ A standalone Rust harness compiled both tracker implementations from the locked 
 | 1000, 1000, 1800 | 208 | 413 |
 | 1000, 1000, 1000 then a 45 ms pause | 0 | 0 |
 
-A blanket switch to least squares would respond faster to braking and would also accentuate a single final spike. The [candidate Slint patch](slint-flick-reversal.patch) keeps the existing weighting. It cancels just the axis on which the last two deltas contradict the blended velocity. One aberrant sample at lift leaves the normal weighting intact. The regression test failed before the change (+187.5 px/s) and passed with the patch. The isolated test harness ran 25 tests including both new cases. The candidate is separate from the Nix build pending physical gesture comparison.
+A blanket switch to least squares would respond faster to braking and would also accentuate a single final spike. The [Slint patch](../patches/slint-flick-reversal.patch) keeps the existing weighting. It cancels just the axis on which the last two deltas contradict the blended velocity. One aberrant sample at lift leaves the normal weighting intact. The regression test failed before the change (+187.5 px/s) and passed with the patch. The isolated test harness ran 25 tests including both new cases. The Nix build applies the patch to Slint master.
 
 ## Frame pacing on the main Settings list
 
@@ -65,9 +65,13 @@ For a separate GPU check, use Panthor profiling mask 3 briefly and restore the o
 | Uncached, run 1 | 91 | 48 | 1120 |
 | Uncached, run 2 | 92 | 47 | 1153 |
 
-These are GPU job counters over a gesture, not a wall-clock utilization percentage. Several input updates can repaint the atlas before the DRM backend can accept the next frame. First coalesce raster work into one update per presentable frame, then compare asynchronous handoff with separate read/write textures and GPU fences. Guard against sampling a texture still being written and against overwriting a texture in use. Double buffering the entire atlas would be expensive. A separate Settings surface would bound that cost.
+These are GPU job counters over a gesture. Multiple jobs can overlap.
 
-The [older Vulkan measurements](pixel-render-bench.md) used a different workload. They cannot establish a Vulkan speedup or slowdown for Settings.
+## Deferred painting and separate Settings surface
+
+Each event still updates Slint's input state. The shell accumulates invalidations until DRM can take a frame. One Slint window supplies two independent GL textures using a translated render target. Under normal scrolling only the visible list offset changes. At a cache miss the page texture can be regenerated independently of the bars and drawer. This still traverses a shared Slint tree. At scale 3.5 in portrait the old RGBA8 + stencil8 target used 4320 × 6272 × 5 bytes. The new targets use 3127 × 4628 × 5 plus 1440 × 4620 × 4 bytes, approximately 94 MiB instead of 129 MiB before driver padding. Closing Settings releases its color texture.
+
+The compositor signals a fence after sampling and the Slint context waits before writing. Slint signals a second fence and the compositor waits before sampling. The producer flushes both times. On older contexts or with `CHEETAH_SYNC_FINISH=1`, both transfers use glFinish. With fences, wait_us only times enqueueing the wait. Use presentation timestamps for comparisons. See the [separate client benchmark](pixel-render-bench.md#continuous-settings-scroll-on-pixel-7-pro) for GLES and Vulkan.
 
 [#11030]: https://github.com/slint-ui/slint/pull/11030
 [#11154]: https://github.com/slint-ui/slint/pull/11154
@@ -92,3 +96,37 @@ The [older Vulkan measurements](pixel-render-bench.md) used a different workload
 [#15215]: https://github.com/slint-ui/slint/pull/15215
 [#15245]: https://github.com/slint-ui/slint/pull/15245
 [#15481]: https://github.com/slint-ui/slint/pull/15481
+
+### Pixel regression checks
+
+Build [replay-scroll.c](../scripts/replay-scroll.c) with a static AArch64
+Linux compiler. The test needs uinput access and the main Settings list
+at the top in portrait. Use scale 3.5, 120 Hz and CHEETAH_TRACE_FRAMES=1.
+Capture screenshots only after the movement ends.
+
+* `replay-scroll reverse` moves up 611 px, then down twice by 14 px.
+  After the 28 px drag threshold the expected net displacement is 555 px.
+  Comparing row positions in XR24 scanout yielded 711 and 711 px on
+  ec48d63 and 554 and 554 px with the patch.
+* `replay-scroll pan` repeats the 1430 px stroke above. With the new
+  layout and normal caching there were 238 touch-bearing flips and
+  zero repaints. Intervals were 8.33 / 16.81 / 25.13 ms. Latency from
+  the most recent synthetic touch to KMS was 10.91 / 14.95 / 23.95 ms.
+  This excludes the physical digitizer and panel response.
+* A separate six-drag and six-fling replay measured 8.34 / 16.69 /
+  16.86 ms during drag and 8.33 / 8.47 / 16.80 ms during inertia.
+  Ordinary cached panning was already close to the display limit.
+
+With CHEETAH_UNCACHED_SCROLL=1, use the same pan to force a Settings
+raster at every update. The two runs in each mode produced these results.
+
+| Handoff | Page paints / touch flips | Median / p95 interval, ms | Median touch to flip, ms |
+| --- | ---: | ---: | ---: |
+| GPU fence | 131 / 131 | 16.67 / 25.01 | 21.79 |
+| GPU fence | 134 / 134 | 16.67 / 25.00 | 21.64 |
+| glFinish | 92 / 92 | 25.00 / 33.33 | 30.39 |
+| glFinish | 91 / 91 | 25.00 / 33.30 | 30.37 |
+
+A full redraw still exceeds the 8.33 ms frame budget. Keep the list
+cache and GPU fences on the Pixel. A cold Settings launch can also pay
+a substantial one-time cost for allocation and text rendering.

@@ -749,6 +749,7 @@ dependencies = [
  "freedesktop-icons",
  "glow 0.18.0",
  "i-slint-core",
+ "i-slint-renderer-femtovg",
  "png",
  "pulsectl-rs",
  "slint",
