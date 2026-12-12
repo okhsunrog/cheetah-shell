@@ -195,16 +195,8 @@ impl Scene {
             && above.is_empty();
         let signature = (*panel, ui.revision, self.transform);
         let px = |dp: f64| (dp * a.scale).round() as i32;
-        let workspace = if surfaces.is_empty() {
-            1.
-        } else {
-            ((lift.progress - 0.55) / 0.45).clamp(0., 1.)
-        };
-        let home = if surfaces.is_empty() {
-            1.
-        } else {
-            (lift.progress - 1.).clamp(0., 1.)
-        };
+        let workspace = lift.workspace_opacity();
+        let home = (lift.progress - 1.).clamp(0., 1.);
         let shelf = f64::from(a.shelf()) * workspace;
         let shown = (shelf + (f64::from(a.ph) - shelf) * input.drawer.position).round() as i32;
         let preserve = stationary && self.previous == Some(signature);
@@ -228,8 +220,11 @@ impl Scene {
         } else {
             vec![damage]
         };
-        let drawer_only =
-            surfaces.is_empty() && below.is_empty() && above.is_empty() && shade == 0.;
+        let drawer_only = surfaces.is_empty()
+            && home == 1.
+            && below.is_empty()
+            && above.is_empty()
+            && shade == 0.;
         let sheet =
             crate::panel::rect(panel.app.loc.x, panel.app.loc.y + a.ph - shown, a.pw, shown);
         if drawer_only {
@@ -305,6 +300,18 @@ impl Scene {
                 workspace as f32,
                 &background_damage,
                 &[Rectangle::from_size(panel.app.size)],
+            )?;
+        }
+        if surfaces.is_empty() && home < 1. {
+            let (src, dst) = a.empty_overview_label(*panel);
+            blit(
+                &mut frame,
+                ui,
+                src,
+                dst,
+                (1. - home) as f32,
+                &background_damage,
+                &[],
             )?;
         }
         if home > 0. {

@@ -61,6 +61,17 @@ impl Atlas {
     pub fn pins_top(&self) -> i32 {
         (150. * self.scale).min(f64::from(self.ph) * 0.43).round() as i32
     }
+    pub fn empty_overview_label(&self, panel: Panel) -> (crate::panel::Rect, crate::panel::Rect) {
+        let px = |dp: f64| (dp * self.scale).round() as i32;
+        let src = crate::panel::rect(px(32.), px(64.), self.pw - px(32.), px(96.) - px(64.));
+        let dst = crate::panel::rect(
+            panel.app.loc.x + (self.pw - src.size.w) / 2,
+            panel.app.loc.y + (self.ph - self.shelf() - src.size.h) / 2,
+            src.size.w,
+            src.size.h,
+        );
+        (src, dst)
+    }
 }
 pub enum Action {
     Search,

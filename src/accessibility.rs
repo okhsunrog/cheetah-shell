@@ -55,15 +55,12 @@ struct View {
     shelf: i32,
     shade: i32,
     home: bool,
+    empty_overview: bool,
     locked: bool,
 }
 impl View {
     fn from_scene(input: &Input, panel: Panel, atlas: Atlas) -> Self {
-        let workspace = if input.lift.is_empty() {
-            1.
-        } else {
-            ((input.lift.progress - 0.55) / 0.45).clamp(0., 1.)
-        };
+        let workspace = input.lift.workspace_opacity();
         let shelf = f64::from(atlas.shelf()) * workspace;
         Self {
             panel,
@@ -71,6 +68,7 @@ impl View {
             shelf: (shelf + (f64::from(atlas.ph) - shelf) * input.drawer.position).round() as i32,
             shade: (input.shade.position * f64::from(atlas.ph)).round() as i32,
             home: input.lift.home_visible(),
+            empty_overview: input.lift.in_overview() && input.lift.is_empty(),
             locked: input.locked,
         }
     }
@@ -104,6 +102,13 @@ impl View {
         } else if x < f64::from(a.pw) && y >= f64::from(a.top) && y < f64::from(a.top + self.shelf)
         {
             xy(p.app.loc.x, p.app.loc.y + a.ph - self.shelf - a.top)
+        } else if self.empty_overview
+            && self.shelf < a.ph
+            && (64. * a.scale..96. * a.scale).contains(&y)
+            && (32. * a.scale..f64::from(a.pw)).contains(&x)
+        {
+            let (src, dst) = a.empty_overview_label(p);
+            xy(dst.loc.x - src.loc.x, dst.loc.y - src.loc.y)
         } else if self.home
             && self.shelf < a.ph
             && x < f64::from(a.pw)

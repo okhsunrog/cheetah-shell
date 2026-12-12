@@ -41,6 +41,11 @@ export component GestureBar inherits Window {
         vertical-alignment: center;
     }
     Rectangle { x: 0px; y: 64px; width: 32px; height: 32px; border-radius: 16px; background: black; }
+    Text {
+        x: 32px; y: 64px; width: root.page-w - 32px; height: 32px;
+        text: "Нет открытых приложений"; font-size: 16px; color: #f3faed;
+        horizontal-alignment: center; vertical-alignment: center;
+    }
 
     in property <length> page-w: 411px;
     in property <length> page-h: 850px;

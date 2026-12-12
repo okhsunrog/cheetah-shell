@@ -7,7 +7,19 @@ use smithay::backend::{
     winit::WinitEvent,
 };
 use smithay::reexports::winit::keyboard::{Key, NamedKey};
+use smithay::utils::{Clock, Monotonic};
 use std::time::{Duration, Instant};
+
+// Both Smithay backends timestamp input on CLOCK_MONOTONIC. libinput can
+// deliver a whole batch after rendering a frame. Preserve the finger's timing.
+fn event_instant(time_us: u64) -> Instant {
+    let now = Instant::now();
+    let age = Clock::<Monotonic>::new()
+        .now()
+        .as_micros()
+        .saturating_sub(time_us);
+    now.checked_sub(Duration::from_micros(age)).unwrap_or(now)
+}
 
 #[derive(Clone, Copy)]
 pub enum Layer {
@@ -163,7 +175,7 @@ impl Input {
         } else if self
             .drawer
             .captures((1. - p[1]) / (1. - self.shelf_fraction))
-            || (self.lift.home_visible() && (!self.on_handle(p) || self.lift.is_empty()))
+            || (self.lift.home_visible() && p[1] < self.handle_top)
             || (self.lift.in_overview() && p[1] >= 1. - self.shelf_fraction)
         {
             let travel = 1. - self.shelf_fraction;
@@ -335,7 +347,6 @@ impl Input {
         self.redraw = true;
     }
     fn touch_input<B: InputBackend>(&mut self, event: InputEvent<B>) {
-        let now = Instant::now();
         match event {
             InputEvent::TouchDown { event } => {
                 self.touch_time_us = Some(event.time());
@@ -359,7 +370,7 @@ impl Input {
                 } else if self.touch_slot.is_none() && self.contact.is_none() {
                     self.touch_slot = Some(slot);
                     self.pointer = p;
-                    self.down(p, now);
+                    self.down(p, event_instant(event.time()));
                 }
             }
             InputEvent::TouchMotion { event } => {
@@ -385,7 +396,7 @@ impl Input {
                         .push(ClientEvent::TouchMotion(slot, p, event.time_msec()));
                 } else if self.touch_slot == Some(slot) {
                     self.pointer = p;
-                    self.motion(p, now);
+                    self.motion(p, event_instant(event.time()));
                 }
             }
             InputEvent::TouchUp { event } => {
@@ -398,11 +409,11 @@ impl Input {
                         .push(ClientEvent::TouchUp(slot, event.time_msec()));
                 } else if self.touch_slot == Some(slot) {
                     self.touch_slot = None;
-                    self.up(now);
+                    self.up(event_instant(event.time()));
                     self.client_events.push(ClientEvent::Leave);
                 }
             }
-            InputEvent::TouchCancel { .. } => self.cancel(now),
+            InputEvent::TouchCancel { event } => self.cancel(event_instant(event.time())),
             InputEvent::TouchFrame { .. } => {
                 self.client_events.push(ClientEvent::TouchFrame);
                 return;
@@ -464,15 +475,15 @@ impl Input {
                 if self.touch_slot.is_none() =>
             {
                 self.pointer = self.content(event.x_transformed(1), event.y_transformed(1));
-                self.motion(self.pointer, now);
+                self.motion(self.pointer, event_instant(event.time()));
             }
             WinitEvent::Input(InputEvent::PointerButton { event })
                 if self.touch_slot.is_none() && event.button_code() == 0x110 =>
             {
                 if event.state() == ButtonState::Pressed {
-                    self.down(self.pointer, now)
+                    self.down(self.pointer, event_instant(event.time()))
                 } else {
-                    self.up(now)
+                    self.up(event_instant(event.time()))
                 }
             }
             WinitEvent::Input(InputEvent::Keyboard { event })
@@ -542,6 +553,33 @@ impl Input {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn home_routes_the_bottom_edge_to_overview_and_the_workspace_to_all_apps() {
+        let t = Instant::now();
+        let mut input = Input::new();
+        input.height_dp = 850.;
+        input.handle_top = 0.96;
+        input.handle_x = [0.35, 0.65];
+        input.down([0.19, 0.98], t);
+        input.motion([0.20, 0.55], t + Duration::from_millis(320));
+        input.up(t + Duration::from_millis(330));
+        input.lift.animate(t + Duration::from_secs(1));
+        assert!(input.lift.is_empty() && input.lift.in_overview());
+        assert_eq!(input.lift.progress, 1.);
+        assert_eq!(input.drawer.position, 0.);
+
+        input.down([0.5, 0.4], t + Duration::from_secs(1));
+        input.up(t + Duration::from_millis(1050));
+        input.lift.animate(t + Duration::from_secs(2));
+        assert!(input.lift.home_visible());
+        input.down([0.5, 0.78], t + Duration::from_secs(2));
+        input.pointer = [0.5, 0.24];
+        input.motion(input.pointer, t + Duration::from_millis(2300));
+        input.up(t + Duration::from_millis(2310));
+        input.drawer.tick(t + Duration::from_secs(3));
+        assert_eq!(input.drawer.position, 1.);
+    }
 
     #[test]
     fn side_bar_tap_opens_shade_and_an_inward_swipe_sends_back() {

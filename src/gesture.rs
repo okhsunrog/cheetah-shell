@@ -6,9 +6,10 @@ use std::{
 
 const CARD: f64 = 0.56;
 const LIFT: f64 = (1. - CARD) / 2.;
-// Launcher3 quickstep/res/values/dimens.xml uses dp and dp/ms.
-const PAUSE_TRAVEL_DP: f64 = 36.;
-const FLING_DP_PER_SECOND: f64 = 500.;
+const OVERVIEW_TRAVEL_DP: f64 = 36.;
+const OVERVIEW_CANCEL_DP: f64 = 27.;
+const HOME_FLING_DP_PER_SECOND: f64 = 1100.;
+const VELOCITY_WINDOW: Duration = Duration::from_millis(60);
 const HOLD: Duration = Duration::from_millis(220);
 
 #[derive(Clone, Copy, PartialEq)]
@@ -25,18 +26,40 @@ struct Grab {
     last: [f64; 2],
     anchor: [f64; 2],
     still: Instant,
-    sample: Instant,
     samples: VecDeque<(Instant, [f64; 2])>,
     open: f64,
     row: f64,
     card: Option<usize>,
     axis: Axis,
+    overview_armed: bool,
     held: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+impl Grab {
+    fn record(&mut self, now: Instant, point: [f64; 2]) {
+        self.last = point;
+        self.samples.push_back((now, point));
+        // Keep the sample spanning the start of the window, including on sparse input.
+        while self
+            .samples
+            .get(1)
+            .is_some_and(|(t, _)| now.saturating_duration_since(*t) >= VELOCITY_WINDOW)
+        {
+            self.samples.pop_front();
+        }
+    }
+
+    fn release_velocity(&mut self, now: Instant) -> [f64; 2] {
+        // Touch-up carries no coordinates. Time since the last motion is part of the stop.
+        self.record(now, self.last);
+        let &(t, point) = self.samples.front().unwrap();
+        let dt = now.saturating_duration_since(t).as_secs_f64().max(0.008);
+        std::array::from_fn(|i| (self.last[i] - point[i]) / dt)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Destination {
-    #[default]
     App,
     Overview,
     Home,
@@ -59,7 +82,6 @@ struct Dismissal {
 
 /// Positions are measured in app work-area widths and heights. Open goes from
 /// fullscreen (0) through overview (1) to the home screen (2).
-#[derive(Default)]
 pub struct Lift {
     pub progress: f64,
     pub row: f64,
@@ -74,8 +96,34 @@ pub struct Lift {
     mode: Destination,
 }
 
+impl Default for Lift {
+    fn default() -> Self {
+        Self {
+            mode: Destination::Home,
+            progress: Destination::Home.progress(),
+            row: 0.,
+            count: 0,
+            dismissal: None,
+            close_request: None,
+            grab: None,
+            open_spring: Spring::default(),
+            row_spring: Spring::default(),
+            tick: None,
+        }
+    }
+}
+
 impl Lift {
     pub fn reconcile(&mut self, count: usize, shift: f64) {
+        if self.count != count && (count == 0 || self.count == 0) {
+            *self = Self::default();
+            if count > 0 {
+                self.count = count;
+                self.mode = Destination::App;
+                self.progress = self.mode.progress();
+            }
+            return;
+        }
         // Card indices are only valid for the mapped list used for hit testing.
         if self.dismissal.take().is_some() {
             self.grab = None;
@@ -112,10 +160,13 @@ impl Lift {
         self.count == 0
     }
     pub fn in_overview(&self) -> bool {
-        self.mode == Destination::Overview && self.count > 0
+        self.mode == Destination::Overview
     }
     pub fn home_visible(&self) -> bool {
-        self.count == 0 || self.mode == Destination::Home && self.progress > 1.5
+        self.mode == Destination::Home && self.progress > 1.5
+    }
+    pub fn workspace_opacity(&self) -> f64 {
+        ((self.progress - 0.55) / 0.45).clamp(0., 1.)
     }
     pub fn open_app(&mut self, index: usize, now: Instant) {
         self.row = index as f64;
@@ -153,7 +204,6 @@ impl Lift {
             last: [x, y],
             anchor: [x, y],
             still: now,
-            sample: now,
             samples: VecDeque::from([(now, [x, y])]),
             open: self.progress,
             row: self.row,
@@ -163,6 +213,7 @@ impl Lift {
                 None
             },
             axis: Axis::Pending,
+            overview_armed: false,
             held: false,
         });
     }
@@ -191,16 +242,7 @@ impl Lift {
                 Axis::Vertical
             };
         }
-        while g
-            .samples
-            .front()
-            .is_some_and(|(t, _)| now.duration_since(*t) > Duration::from_millis(100))
-        {
-            g.samples.pop_front();
-        }
-        g.samples.push_back((now, [x, y]));
-        g.last = [x, y];
-        g.sample = now;
+        g.record(now, [x, y]);
         if (x - g.anchor[0]).abs().max((y - g.anchor[1]).abs()) > 0.008 {
             g.still = now;
             g.anchor = [x, y];
@@ -212,6 +254,12 @@ impl Lift {
                 }
             }
             Axis::Vertical if !g.held => {
+                let threshold = if g.overview_armed {
+                    OVERVIEW_CANCEL_DP
+                } else {
+                    OVERVIEW_TRAVEL_DP
+                };
+                g.overview_armed = -dy * g.height_dp >= threshold;
                 self.progress = if self.mode == Destination::Home && g.open >= 1. {
                     (g.open + dy / LIFT).clamp(1., 2.)
                 } else {
@@ -229,16 +277,10 @@ impl Lift {
     }
     pub fn up(&mut self, now: Instant) {
         self.animate(now);
-        let Some(g) = self.grab.take() else { return };
-        let mut speed = [0.; 2];
-        if now.duration_since(g.sample) <= Duration::from_millis(90)
-            && let Some(&(t, point)) = g.samples.front()
-        {
-            let dt = now.duration_since(t).as_secs_f64().max(0.008);
-            for (i, v) in speed.iter_mut().enumerate() {
-                *v = (g.last[i] - point[i]) / dt;
-            }
-        }
+        let Some(mut g) = self.grab.take() else {
+            return;
+        };
+        let speed = g.release_velocity(now);
         let vx = if g.axis == Axis::Horizontal {
             speed[0]
         } else {
@@ -286,26 +328,25 @@ impl Lift {
                 Destination::Overview
             }
             Axis::Vertical if g.held => Destination::Overview,
-            Axis::Vertical if self.mode == Destination::Home => {
-                if self.progress < 1.8 {
-                    Destination::Overview
-                } else {
-                    Destination::Home
-                }
-            }
             Axis::Vertical if self.mode == Destination::Overview => {
                 if g.last[1] - g.origin[1] > 0.05 {
-                    Destination::App
+                    if self.is_empty() {
+                        Destination::Home
+                    } else {
+                        Destination::App
+                    }
                 } else {
                     Destination::Overview
                 }
             }
             Axis::Vertical
-                if self.progress >= 0.5
-                    || (self.progress > 0.15 && vy * g.height_dp < -FLING_DP_PER_SECOND) =>
+                if g.overview_armed
+                    && self.mode == Destination::App
+                    && vy * g.height_dp < -HOME_FLING_DP_PER_SECOND =>
             {
                 Destination::Home
             }
+            Axis::Vertical if g.overview_armed => Destination::Overview,
             _ => self.mode,
         };
         self.settle(
@@ -326,7 +367,12 @@ impl Lift {
         self.mode = mode;
         self.open_spring = Spring {
             target: mode.progress(),
-            velocity: velocity[1].clamp(-7., 7.),
+            // An overview release settles to the card size without coasting into Home.
+            velocity: if mode == Destination::Overview {
+                0.
+            } else {
+                velocity[1].clamp(-7., 7.)
+            },
         };
         self.row_spring = Spring {
             target: row.clamp(0., self.count.saturating_sub(1) as f64),
@@ -339,7 +385,7 @@ impl Lift {
             && g.axis == Axis::Vertical
             && !g.held
             && self.mode == Destination::App
-            && (g.origin[1] - g.last[1]) * g.height_dp >= PAUSE_TRAVEL_DP
+            && g.overview_armed
             && now.duration_since(g.still) >= HOLD
         {
             g.held = true;
@@ -394,10 +440,7 @@ impl Lift {
             return Some(Duration::from_millis(8));
         }
         let g = self.grab.as_ref()?;
-        (self.mode == Destination::App
-            && g.axis == Axis::Vertical
-            && !g.held
-            && (g.origin[1] - g.last[1]) * g.height_dp >= PAUSE_TRAVEL_DP)
+        (self.mode == Destination::App && g.axis == Axis::Vertical && !g.held && g.overview_armed)
             .then(|| (g.still + HOLD).saturating_duration_since(now))
     }
     pub fn cancel(&mut self) {
@@ -462,6 +505,50 @@ mod tests {
                 deck.animate(start + Duration::from_millis(300));
                 assert_eq!(deck.mode, expected);
             }
+        }
+    }
+
+    #[test]
+    fn a_pull_to_the_middle_and_a_flick_end_differently_at_the_same_position() {
+        let t = Instant::now();
+        for height in [380., 850.] {
+            let travel = height * 0.46;
+            for (speed, brake, expected) in [
+                (700., false, Destination::Overview),
+                (1800., true, Destination::Overview),
+                (2200., false, Destination::Home),
+            ] {
+                let mut d = deck();
+                let duration = Duration::from_secs_f64(travel / speed);
+                d.down(0.5, 0.98, height, t);
+                for step in 1..=30 {
+                    let f = f64::from(step) / 30.;
+                    let distance = if brake { 1. - (1. - f).powi(3) } else { f };
+                    d.motion(0.5, 0.98 - 0.46 * distance, t + duration.mul_f64(f));
+                }
+                d.up(t + duration);
+                assert_eq!(
+                    d.mode, expected,
+                    "height {height}, speed {speed}, brake {brake}"
+                );
+                d.animate(t + duration + Duration::from_millis(16));
+                if expected == Destination::Overview {
+                    assert_eq!(d.progress, 1., "the settled card moved past overview");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lifting_then_returning_to_the_edge_can_cancel_recents() {
+        let t = Instant::now();
+        for (end, expected) in [(31., Destination::Overview), (15., Destination::App)] {
+            let mut d = deck();
+            d.down(0.5, 0.98, 850., t);
+            d.motion(0.5, 0.98 - 50. / 850., t + Duration::from_millis(75));
+            d.motion(0.5, 0.98 - end / 850., t + Duration::from_millis(120));
+            d.up(t + Duration::from_millis(125));
+            assert_eq!(d.mode, expected);
         }
     }
     #[test]
