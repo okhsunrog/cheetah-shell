@@ -9,6 +9,10 @@ mod editor;
 mod gesture;
 #[cfg(feature = "phone")]
 mod haptics;
+#[cfg(feature = "phone")]
+mod kms;
+#[cfg(feature = "phone")]
+mod transaction;
 use slint::ComponentHandle as _;
 mod notifications;
 mod panel;
@@ -321,10 +325,19 @@ fn main() -> Result<()> {
                 "timed out waiting for animated frame-client"
             );
         }
+        #[cfg(feature = "phone")]
+        if let backend::Backend::Phone(phone) = &backend {
+            phone.flush_state()?;
+        }
         let now = Instant::now();
         scheduler.collect(&mut input.requests);
         scheduler.collect(&mut server.requests);
         let timeout = [
+            #[cfg(feature = "phone")]
+            match &backend {
+                backend::Backend::Phone(phone) => phone.timeout(now),
+                backend::Backend::Nested(_) => None,
+            },
             scheduler.timeout(
                 now,
                 backend.ready(),
@@ -378,7 +391,7 @@ fn main() -> Result<()> {
                 input.client_events.clear();
                 server.cancel_touch();
             }
-            backend.toggle_power()?;
+            backend.toggle_power();
             frames.borrow_mut().invalidate();
             input.dark = !input.dark;
             scheduler.invalidate();
@@ -518,10 +531,12 @@ fn main() -> Result<()> {
             saved = next.clone();
         }
         if screen != next {
+            if rescaled || screen.reduced != next.reduced || input.settings_active() {
+                scheduler.request(Reason::Shell);
+            }
             screen = next;
             density.set(screen.density as f64 / 100.);
             reduced.set(screen.reduced == 1);
-            scheduler.request(Reason::Shell);
         }
         let mut settings_changed = false;
         let was_night = prefs.get_night_active();
@@ -529,7 +544,6 @@ fn main() -> Result<()> {
         if was_night != night {
             prefs.set_night_active(night);
             settings_changed = true;
-            scheduler.request(Reason::Shell);
         }
         #[cfg(feature = "phone")]
         if let backend::Backend::Phone(phone) = &mut backend {
@@ -538,8 +552,17 @@ fn main() -> Result<()> {
                 screen.hz,
                 activity || input.touching() || input.animating(&bar),
             );
-            if phone.configure(&screen, hz, hour) {
-                scheduler.invalidate();
+            phone.configure(&screen, hz, hour);
+            // Only publish the confirmed refresh. A rate-only completion
+            // leaves both the displayed snapshot and the framebuffer intact.
+            let mode = phone.mode();
+            if phone.ready()
+                && output
+                    .current_mode()
+                    .is_some_and(|old| old.refresh != mode.refresh)
+            {
+                configure_output(output_size, mode.refresh, rotation);
+                display.flush_clients()?;
             }
             if prefs.get_depth() != phone.depth {
                 prefs.set_depth(phone.depth);
@@ -552,7 +575,9 @@ fn main() -> Result<()> {
         }
         if settings_changed {
             bar.invalidate_settings();
-            scheduler.request(Reason::Shell);
+            if input.settings_index.is_some() {
+                scheduler.request(Reason::Layout);
+            }
         }
         let mut requests = match scheduler.work(Instant::now(), backend.ready()) {
             Work::Idle => continue,
@@ -667,7 +692,10 @@ fn main() -> Result<()> {
                     },
                 );
             }
-            backend.submit(id, &[damage], sync, feedback, input.touch_time_us.take())?;
+            if !backend.submit(id, &[damage], sync, feedback, input.touch_time_us.take())? {
+                scheduler.invalidate();
+                continue;
+            }
             scheduler.submitted(prepare_start, Instant::now(), !native);
             snapshot.send_callbacks(start.elapsed());
             server.lock.submitted(id);
@@ -830,7 +858,11 @@ fn main() -> Result<()> {
         } else {
             &scene.damage
         };
-        backend.submit(id, damage, sync, feedback, input.touch_time_us.take())?;
+        if !backend.submit(id, damage, sync, feedback, input.touch_time_us.take())? {
+            scene.invalidate();
+            scheduler.invalidate();
+            continue;
+        }
         scheduler.submitted(prepare_start, Instant::now(), !native);
         if !native {
             // Nested submission is the best available estimate of host presentation.

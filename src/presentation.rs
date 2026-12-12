@@ -53,6 +53,13 @@ impl<T> Presentation<T> {
         id
     }
 
+    /// An ioctl rejected before acceptance cannot produce a completion.
+    #[cfg(any(feature = "phone", test))]
+    pub fn reject(&mut self, id: FrameId) {
+        assert_eq!(self.pending.as_ref().map(|(pending, _)| *pending), Some(id));
+        self.pending = None;
+    }
+
     /// The caller must establish completion. A timer or an unrelated CRTC
     /// change cannot publish geometry or acknowledge a session lock.
     #[must_use]
@@ -73,4 +80,19 @@ impl<T> Presentation<T> {
         self.pending = None;
         self.shown = None;
     }
+}
+
+#[cfg(test)]
+#[test]
+fn rejected_submission_keeps_the_old_route_and_cannot_confirm_a_retry() {
+    let mut frames = Presentation::default();
+    let first = frames.begin(0);
+    assert!(frames.complete(first));
+    let failure = frames.begin(1);
+    frames.reject(failure);
+    assert_eq!(frames.shown(), Some(&0));
+    let retry = frames.begin(2);
+    assert!(!frames.complete(failure));
+    assert!(frames.complete(retry));
+    assert_eq!(frames.shown(), Some(&2));
 }

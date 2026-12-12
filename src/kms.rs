@@ -1,0 +1,349 @@
+//! Atomic DRM for gs-decon's single primary plane. Only this module submits
+//! output changes. Property blobs and exported fences live through the ioctl.
+use crate::{
+    dqe::{Blobs, Color, Profiles},
+    transaction::{Changes, ModeChange},
+};
+use anyhow::{Context, Result, bail, ensure};
+use smithay::{
+    backend::{
+        allocator::{
+            Format, Fourcc, Modifier, Slot, Swapchain,
+            dmabuf::{AsDmabuf, Dmabuf},
+            format::{FormatSet, get_opaque},
+            gbm::{GbmAllocator, GbmBuffer, GbmBufferFlags, GbmDevice},
+        },
+        drm::{
+            DrmDeviceFd, PlaneInfo,
+            gbm::{GbmFramebuffer, framebuffer_from_bo},
+        },
+        renderer::sync::SyncPoint,
+    },
+    reexports::drm::control::{
+        AtomicCommitFlags as Flags, Device, Mode, ResourceHandle, atomic::AtomicModeReq, connector,
+        crtc, framebuffer, plane, property,
+    },
+    utils::{Buffer, Rectangle},
+};
+use std::{
+    collections::HashMap,
+    os::fd::{AsRawFd, OwnedFd},
+};
+
+struct Props<H> {
+    object: H,
+    ids: HashMap<String, property::Handle>,
+}
+
+impl<H: ResourceHandle> Props<H> {
+    fn new(fd: &DrmDeviceFd, object: H) -> Result<Self> {
+        let mut ids = HashMap::new();
+        for (h, _) in &fd.get_properties(object)? {
+            ids.insert(
+                fd.get_property(*h)?.name().to_string_lossy().into_owned(),
+                *h,
+            );
+        }
+        Ok(Self { object, ids })
+    }
+
+    fn set(&self, req: &mut AtomicModeReq, name: &str, value: impl Into<u64>) -> Result<()> {
+        let id = self
+            .ids
+            .get(name)
+            .with_context(|| format!("missing DRM property {name}"))?;
+        req.add_raw_property(self.object.into(), *id, value.into());
+        Ok(())
+    }
+}
+
+pub struct Plane {
+    pub fb: framebuffer::Handle,
+    pub src: Rectangle<f64, Buffer>,
+    pub fence: Option<OwnedFd>,
+}
+
+pub struct Kms {
+    pub fd: DrmDeviceFd,
+    pub formats: FormatSet,
+    pub profiles: Profiles,
+    connector: Props<connector::Handle>,
+    crtc: Props<crtc::Handle>,
+    plane: Props<plane::Handle>,
+    size: (u16, u16),
+    trace: bool,
+}
+
+fn flags<M>(change: &ModeChange<M>, test: bool) -> Flags {
+    let mut flags = if test {
+        Flags::TEST_ONLY
+    } else {
+        Flags::NONBLOCK | Flags::PAGE_FLIP_EVENT
+    };
+    if !matches!(change, ModeChange::Keep) {
+        flags |= Flags::ALLOW_MODESET;
+    }
+    flags
+}
+
+impl Kms {
+    pub fn new(
+        fd: DrmDeviceFd,
+        connector: connector::Handle,
+        crtc: crtc::Handle,
+        plane: PlaneInfo,
+        mode: Mode,
+    ) -> Result<Self> {
+        Ok(Self {
+            connector: Props::new(&fd, connector)?,
+            crtc: Props::new(&fd, crtc)?,
+            plane: Props::new(&fd, plane.handle)?,
+            formats: plane.formats,
+            size: mode.size(),
+            trace: std::env::var_os("CHEETAH_TRACE_FRAMES").is_some(),
+            fd,
+            profiles: Profiles::default(),
+        })
+    }
+
+    pub fn active(&self) -> Result<bool> {
+        let active = self.crtc.ids.get("ACTIVE").context("missing CRTC ACTIVE")?;
+        let props = self.fd.get_properties(self.crtc.object)?;
+        for (id, value) in &props {
+            if id == active {
+                return Ok(*value != 0);
+            }
+        }
+        bail!("missing CRTC ACTIVE value")
+    }
+
+    pub fn color_supported(&self) -> bool {
+        [
+            "DEGAMMA_LUT",
+            "GAMMA_LUT",
+            "GS_CGC_LUT",
+            "GS_GAMMA_MATRIX",
+            "CTM",
+        ]
+        .iter()
+        .all(|k| self.crtc.ids.contains_key(*k))
+    }
+
+    pub fn fence(&self, sync: SyncPoint) -> Result<Option<OwnedFd>> {
+        if self.plane.ids.contains_key("IN_FENCE_FD")
+            && let Some(fd) = sync.export()
+        {
+            return Ok(Some(fd));
+        }
+        sync.wait()?;
+        Ok(None)
+    }
+
+    fn primary(&self, req: &mut AtomicModeReq, p: &Plane) -> Result<()> {
+        let fixed = |v: f64| (v * 65536.).round() as u64;
+        for (name, value) in [
+            ("CRTC_ID", u64::from(u32::from(self.crtc.object))),
+            ("FB_ID", u64::from(u32::from(p.fb))),
+            ("SRC_X", fixed(p.src.loc.x)),
+            ("SRC_Y", fixed(p.src.loc.y)),
+            ("SRC_W", fixed(p.src.size.w)),
+            ("SRC_H", fixed(p.src.size.h)),
+            ("CRTC_X", 0),
+            ("CRTC_Y", 0),
+            ("CRTC_W", self.size.0.into()),
+            ("CRTC_H", self.size.1.into()),
+        ] {
+            self.plane.set(req, name, value)?;
+        }
+        if let Some(fd) = &p.fence {
+            self.plane.set(req, "IN_FENCE_FD", fd.as_raw_fd() as u64)?;
+        }
+        Ok(())
+    }
+
+    pub fn commit(
+        &self,
+        changes: Changes<Mode>,
+        previous: Option<Color>,
+        plane: Option<&Plane>,
+        test: bool,
+    ) -> Result<()> {
+        use ModeChange::*;
+        ensure!(
+            plane.is_some() || !changes.empty(),
+            "empty output transaction"
+        );
+        let mut req = AtomicModeReq::new();
+        let mut blobs = Blobs::new(&self.fd);
+        match changes.mode {
+            Enable(mode) | Switch(mode) => {
+                ensure!(mode.size() == self.size, "mode needs a new swapchain");
+                if matches!(changes.mode, Enable(_)) {
+                    ensure!(plane.is_some(), "enable without a safe frame");
+                    self.connector
+                        .set(&mut req, "CRTC_ID", u32::from(self.crtc.object))?;
+                    self.crtc.set(&mut req, "ACTIVE", 1u64)?;
+                }
+                self.crtc
+                    .set(&mut req, "MODE_ID", blobs.make(Some(&mode))?)?;
+            }
+            Disable => {
+                ensure!(
+                    plane.is_none() && changes.color.is_none(),
+                    "invalid disable"
+                );
+                self.plane.set(&mut req, "FB_ID", 0u64)?;
+                self.plane.set(&mut req, "CRTC_ID", 0u64)?;
+                self.connector.set(&mut req, "CRTC_ID", 0u64)?;
+                self.crtc.set(&mut req, "ACTIVE", 0u64)?;
+                self.crtc.set(&mut req, "MODE_ID", 0u64)?;
+            }
+            Keep => {}
+        }
+        if let Some(p) = plane {
+            self.primary(&mut req, p)?;
+        }
+        if let Some(color) = changes.color {
+            self.profiles
+                .stage(color, previous, &mut blobs, |name, value| {
+                    self.crtc.set(&mut req, name, value)
+                })?;
+        }
+        let flags = flags(&changes.mode, test);
+        let result = self.fd.atomic_commit(flags, req);
+        if self.trace {
+            tracing::info!(
+                ?flags, mode = ?changes.mode, color = ?changes.color.map(|c| c.profile),
+                fb = plane.map(|p| u32::from(p.fb)), error = ?result.as_ref().err(),
+                "KMS atomic"
+            );
+        }
+        result?;
+        Ok(())
+    }
+}
+
+pub struct Buffers {
+    chain: Swapchain<GbmAllocator<DrmDeviceFd>>,
+    opaque: bool,
+}
+
+impl Buffers {
+    pub fn new(
+        kms: &Kms,
+        gbm: &GbmDevice<DrmDeviceFd>,
+        mode: Mode,
+        preferred: &[Fourcc],
+        renderable: &FormatSet,
+    ) -> Result<Self> {
+        let (w, h) = mode.size();
+        for &code in preferred {
+            let linear = |code| Format {
+                code,
+                modifier: Modifier::Linear,
+            };
+            let opaque = !kms.formats.contains(&linear(code));
+            if opaque && !get_opaque(code).is_some_and(|other| kms.formats.contains(&linear(other)))
+            {
+                continue;
+            }
+            let modifier = if renderable.contains(&linear(code)) {
+                Modifier::Linear
+            } else if renderable.contains(&Format {
+                code,
+                modifier: Modifier::Invalid,
+            }) {
+                Modifier::Invalid
+            } else {
+                continue;
+            };
+            let allocator = GbmAllocator::new(
+                gbm.clone(),
+                GbmBufferFlags::RENDERING
+                    | GbmBufferFlags::SCANOUT
+                    | if modifier == Modifier::Invalid {
+                        GbmBufferFlags::LINEAR
+                    } else {
+                        GbmBufferFlags::empty()
+                    },
+            );
+            let mut buffers = Self {
+                chain: Swapchain::new(allocator, w.into(), h.into(), code, vec![modifier]),
+                opaque,
+            };
+            let result = buffers.acquire(kms).and_then(|(_, _, plane)| {
+                kms.commit(
+                    Changes {
+                        mode: ModeChange::Enable(mode),
+                        color: None,
+                    },
+                    None,
+                    Some(&plane),
+                    true,
+                )
+            });
+            match result {
+                Ok(()) => return Ok(buffers),
+                Err(e) => tracing::warn!(%e, ?code, "reject primary buffer format"),
+            }
+        }
+        bail!("no renderable linear primary buffer passed atomic validation")
+    }
+
+    pub fn acquire(&mut self, kms: &Kms) -> Result<(Slot<GbmBuffer>, Dmabuf, Plane)> {
+        let slot = self.chain.acquire()?.context("no free scanout buffers")?;
+        if slot.userdata().get::<GbmFramebuffer>().is_none() {
+            let fb = framebuffer_from_bo(&kms.fd, &slot, self.opaque)?;
+            slot.userdata().insert_if_missing(|| fb);
+        }
+        let fb = *slot.userdata().get::<GbmFramebuffer>().unwrap().as_ref();
+        let dmabuf = slot.export()?;
+        let (w, h) = kms.size;
+        let src = Rectangle::from_size((f64::from(w), f64::from(h)).into());
+        Ok((
+            slot,
+            dmabuf,
+            Plane {
+                fb,
+                src,
+                fence: None,
+            },
+        ))
+    }
+
+    pub fn depth(&self) -> i32 {
+        match self.chain.format() {
+            Fourcc::Argb2101010 | Fourcc::Xrgb2101010 => 10,
+            _ => 8,
+        }
+    }
+
+    pub fn submitted(&mut self, slot: &Slot<GbmBuffer>) {
+        self.chain.submitted(slot);
+    }
+    pub fn reset(&mut self) {
+        self.chain.reset_buffer_ages();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_accepted_requests_expect_an_event() {
+        let event = Flags::NONBLOCK | Flags::PAGE_FLIP_EVENT;
+        assert_eq!(flags(&ModeChange::<u8>::Keep, false), event);
+        for change in [
+            ModeChange::Enable(60),
+            ModeChange::Switch(120),
+            ModeChange::Disable,
+        ] {
+            assert_eq!(flags(&change, false), event | Flags::ALLOW_MODESET);
+            assert_eq!(
+                flags(&change, true),
+                Flags::TEST_ONLY | Flags::ALLOW_MODESET
+            );
+        }
+        assert_eq!(flags(&ModeChange::<u8>::Keep, true), Flags::TEST_ONLY);
+    }
+}

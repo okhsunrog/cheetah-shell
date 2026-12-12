@@ -1,9 +1,9 @@
 //! CRTC color runs downstream of either GLES composition or a direct flip.
 use crate::{display, shell_ui::ScreenPrefs};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use smithay::{
     backend::drm::DrmDeviceFd,
-    reexports::drm::control::{AtomicCommitFlags, Device, atomic::AtomicModeReq, crtc, property},
+    reexports::drm::control::{Device, property},
 };
 
 type Lut<const N: usize> = [[u16; 4]; N];
@@ -126,9 +126,14 @@ fn matrix(p: &ScreenPrefs, warmth: i32) -> Option<Matrix> {
     }))
 }
 
-struct Blobs<'a>(&'a DrmDeviceFd, Vec<u64>);
+pub struct Blobs<'a>(&'a DrmDeviceFd, Vec<u64>);
+impl<'a> Blobs<'a> {
+    pub fn new(fd: &'a DrmDeviceFd) -> Self {
+        Self(fd, vec![])
+    }
+}
 impl Blobs<'_> {
-    fn make<T>(&mut self, data: Option<&T>) -> Result<property::Value<'static>> {
+    pub fn make<T>(&mut self, data: Option<&T>) -> Result<property::Value<'static>> {
         let Some(data) = data else {
             return Ok(property::Value::Blob(0));
         };
@@ -147,92 +152,159 @@ impl Drop for Blobs<'_> {
     }
 }
 
-#[derive(Default)]
-pub struct Pipeline {
-    applied: Option<(i32, Option<Matrix>)>,
-    pub calibrated: bool,
-    failed: bool,
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ProfileId {
+    Native,
+    Natural,
+    Adaptive,
 }
-impl Pipeline {
-    pub fn invalidate(&mut self) {
-        self.applied = None;
-    }
-    pub fn update(&mut self, fd: &DrmDeviceFd, crtc: crtc::Handle, p: &ScreenPrefs, hour: u32) {
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Color {
+    pub profile: ProfileId,
+    transform: Option<Matrix>,
+}
+
+impl Color {
+    pub fn new(p: &ScreenPrefs, hour: u32) -> Self {
         let warmth = if display::night(p, hour) { p.warmth } else { 0 };
-        let key = (p.profile, matrix(p, warmth));
-        if self.applied == Some(key) {
-            return;
+        Self {
+            profile: match p.profile {
+                0 => ProfileId::Adaptive,
+                2 => ProfileId::Native,
+                _ => ProfileId::Natural,
+            },
+            transform: matrix(p, warmth),
         }
-        let reload = self.applied.is_none_or(|old| old.0 != p.profile) || self.failed;
-        match self.commit(fd, crtc, key, reload) {
-            Ok(()) => {
-                self.failed = false;
-                tracing::info!(
-                    profile = p.profile,
-                    warmth,
-                    calibrated = self.calibrated,
-                    "DQE applied"
-                );
-            }
-            Err(e) => {
-                self.failed = true;
-                self.calibrated = false;
-                tracing::warn!(%e,"DQE update failed");
-            }
-        }
-        self.applied = Some(key);
     }
-    fn commit(
-        &mut self,
-        fd: &DrmDeviceFd,
-        crtc: crtc::Handle,
-        (mode, transform): (i32, Option<Matrix>),
-        reload: bool,
-    ) -> Result<()> {
-        let props = fd.get_properties(crtc)?;
-        let mut handles = std::collections::HashMap::new();
-        for (h, _) in &props {
-            let info = fd.get_property(*h)?;
-            handles.insert(info.name().to_string_lossy().to_string(), *h);
-        }
-        let mut req = AtomicModeReq::new();
-        let mut add = |name: &str, value| -> Result<()> {
-            req.add_property(
-                crtc,
-                *handles
-                    .get(name)
-                    .with_context(|| format!("missing {name}"))?,
-                value,
-            );
-            Ok(())
+
+    fn tables(self) -> (ProfileId, bool) {
+        (
+            self.profile,
+            self.profile != ProfileId::Natural && self.transform.is_some(),
+        )
+    }
+}
+
+fn encode(v: f64) -> f64 {
+    if v <= 0.0031308 {
+        12.92 * v
+    } else {
+        1.055 * v.powf(1. / 2.4) - 0.055
+    }
+}
+fn decode(v: f64) -> f64 {
+    if v <= 0.04045 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn curve(f: fn(f64) -> f64) -> Lut<65> {
+    std::array::from_fn(|i| {
+        let v = (65535. * f(i as f64 / 64.)).round() as u16;
+        [v, v, v, 0]
+    })
+}
+
+// Adaptive's exported cube expects encoded SDR. When enabling linear CTM,
+// compose the inverse transfer into its input grid once, retaining B-fast
+// storage and the unit's output LUT. Leave the unadjusted export untouched.
+fn linear_grid(cube: &Lut<POINTS>) -> Box<Lut<POINTS>> {
+    let axis: [f64; 17] = std::array::from_fn(|i| encode(i as f64 / 16.) * 16.);
+    (0..POINTS)
+        .map(|i| {
+            let mut base = 0;
+            let mut weights = [(0., 0); 3];
+            for (index, stride) in [289, 17, 1].into_iter().enumerate() {
+                let at = axis[i / stride % 17];
+                let cell = (at as usize).min(15);
+                base += cell * stride;
+                weights[index] = (at - cell as f64, stride);
+            }
+            // Tetrahedral interpolation through the four vertices of the cell.
+            weights.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+            std::array::from_fn(|c| {
+                let mut j = base;
+                let mut value = f64::from(cube[j][c]);
+                for (weight, step) in weights {
+                    value += weight * (f64::from(cube[j + step][c]) - f64::from(cube[j][c]));
+                    j += step;
+                }
+                value.round() as u16
+            })
+        })
+        .collect::<Box<[_]>>()
+        .try_into()
+        .unwrap()
+}
+
+#[derive(Default)]
+pub struct Profiles {
+    natural: std::cell::OnceCell<Option<Profile>>,
+    adaptive: std::cell::OnceCell<Option<Profile>>,
+    adjusted: std::cell::OnceCell<Box<Lut<POINTS>>>,
+}
+
+impl Profiles {
+    pub fn resolve(&self, mut color: Color) -> Color {
+        let slot = match color.profile {
+            ProfileId::Natural => &self.natural,
+            ProfileId::Adaptive => &self.adaptive,
+            ProfileId::Native => return color,
         };
-        let mut blobs = Blobs(fd, vec![]);
-        if reload {
-            let profile = if mode == 2 {
-                None
-            } else {
-                Profile::load(mode != 0)
-                    .map_err(|e| tracing::warn!(%e,"no valid calibration, using panel native"))
-                    .ok()
+        let profile = slot.get_or_init(|| {
+            Profile::load(color.profile == ProfileId::Natural)
+                .map_err(|e| tracing::warn!(%e, "no valid calibration, using panel native"))
+                .ok()
+        });
+        if profile.is_none() {
+            color.profile = ProfileId::Native;
+        }
+        color
+    }
+
+    pub fn stage(
+        &self,
+        color: Color,
+        previous: Option<Color>,
+        blobs: &mut Blobs<'_>,
+        mut add: impl FnMut(&str, property::Value<'static>) -> Result<()>,
+    ) -> Result<()> {
+        if previous.map(Color::tables) != Some(color.tables()) {
+            let profile = match color.profile {
+                ProfileId::Natural => self.natural.get().and_then(Option::as_ref),
+                ProfileId::Adaptive => self.adaptive.get().and_then(Option::as_ref),
+                ProfileId::Native => None,
             };
-            self.calibrated = profile.is_some();
+            let linear = color.tables().1;
+            let input = linear.then(|| curve(decode));
+            let output = (linear && profile.is_none()).then(|| curve(encode));
+            let cube = profile.map(|p| {
+                if linear {
+                    self.adjusted.get_or_init(|| linear_grid(&p.cube)).as_ref()
+                } else {
+                    p.cube.as_ref()
+                }
+            });
             add(
                 "DEGAMMA_LUT",
-                blobs.make(profile.as_ref().and_then(|p| p.input.as_ref()))?,
+                blobs.make(
+                    input
+                        .as_ref()
+                        .or_else(|| profile.and_then(|p| p.input.as_ref())),
+                )?,
             )?;
             add(
                 "GAMMA_LUT",
-                blobs.make(profile.as_ref().map(|p| &p.output))?,
+                blobs.make(output.as_ref().or_else(|| profile.map(|p| &p.output)))?,
             )?;
-            add(
-                "GS_CGC_LUT",
-                blobs.make(profile.as_ref().map(|p| p.cube.as_ref()))?,
-            )?;
-            add("CTM", property::Value::Blob(0))?;
+            add("GS_CGC_LUT", blobs.make(cube)?)?;
+            // Neither v1 export contains a factory gamma matrix.
+            add("GS_GAMMA_MATRIX", property::Value::Blob(0))?;
         }
-        add("GS_GAMMA_MATRIX", blobs.make(transform.as_ref())?)?;
-        fd.atomic_commit(AtomicCommitFlags::empty(), req)?;
-        Ok(())
+        add("CTM", blobs.make(color.transform.as_ref())?)
     }
 }
 
@@ -248,6 +320,52 @@ mod tests {
         assert!(m[0] > m[4] && m[4] > m[8]);
         assert_eq!(m[0], 1 << 32);
     }
+    #[test]
+    fn only_profiles_without_degamma_need_new_curves_for_adjustments() {
+        for (profile, id) in [
+            (0, ProfileId::Adaptive),
+            (1, ProfileId::Natural),
+            (2, ProfileId::Native),
+            (3, ProfileId::Natural),
+        ] {
+            let mut p = display::parse(&format!("profile={profile}"));
+            let base = Color::new(&p, 12);
+            assert_eq!(base.tables(), (id, false));
+            assert_eq!(base.transform, None);
+            p.night = 1;
+            let night = Color::new(&p, 12);
+            assert!(night.transform.is_some());
+            assert_eq!(night.tables(), (id, id != ProfileId::Natural));
+            p.warmth = 10;
+            assert_eq!(Color::new(&p, 12).tables(), night.tables());
+        }
+    }
+
+    #[test]
+    fn adaptive_grid_preserves_channel_order_and_endpoints() {
+        let identity: Lut<POINTS> = std::array::from_fn(|i| {
+            let sample = |n: usize| ((n % 17) as f64 * 65535. / 16.).round() as u16;
+            [sample(i / 289), sample(i / 17), sample(i), 0]
+        });
+        let adjusted = linear_grid(&identity);
+        assert_eq!(adjusted[0], [0; 4]);
+        assert_eq!(adjusted[POINTS - 1], [65535, 65535, 65535, 0]);
+        let encoded = curve(encode);
+        for (index, node) in adjusted.iter().enumerate() {
+            for (channel, stride) in [289, 17, 1].into_iter().enumerate() {
+                let expected = encoded[4 * (index / stride % 17)][0];
+                // The input vertices and the interpolated result are each
+                // rounded to u16. Together they can differ by one code.
+                assert!(node[channel].abs_diff(expected) <= 1);
+            }
+            assert_eq!(node[3], 0);
+        }
+        let input = curve(decode);
+        assert_eq!(input[0], [0; 4]);
+        assert_eq!(input[64], [65535, 65535, 65535, 0]);
+        assert!(input.windows(2).all(|p| p[0][0] < p[1][0]));
+    }
+
     #[test]
     fn reject_corrupt() {
         assert!(Profile::decode(&[], false).is_err());

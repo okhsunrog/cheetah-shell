@@ -46,7 +46,7 @@ impl Backend {
         match self {
             Self::Nested(b) => b.window_size(),
             #[cfg(feature = "phone")]
-            Self::Phone(b) => b.mode.size,
+            Self::Phone(b) => b.mode().size,
         }
     }
     pub fn refresh(&self) -> i32 {
@@ -57,7 +57,7 @@ impl Backend {
                 .and_then(|m| m.refresh_rate_millihertz())
                 .unwrap_or(60_000) as i32,
             #[cfg(feature = "phone")]
-            Self::Phone(b) => b.mode.refresh,
+            Self::Phone(b) => b.mode().refresh,
         }
     }
     pub fn transform(&self) -> Transform {
@@ -67,12 +67,11 @@ impl Backend {
             Self::Phone(_) => Transform::Normal,
         }
     }
-    pub fn toggle_power(&mut self) -> Result<()> {
+    pub fn toggle_power(&mut self) {
         #[cfg(feature = "phone")]
         if let Self::Phone(b) = self {
-            b.toggle_power()?;
+            b.toggle_power();
         }
-        Ok(())
     }
     pub fn ready(&self) -> bool {
         match self {
@@ -100,14 +99,15 @@ impl Backend {
         sync: SyncPoint,
         feedback: smithay::desktop::utils::OutputPresentationFeedback,
         touch_us: Option<u64>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         match self {
             Self::Nested(b) => {
                 drop((id, sync, feedback, touch_us));
-                Ok(b.submit(Some(damage))?)
+                b.submit(Some(damage))?;
+                Ok(true)
             }
             #[cfg(feature = "phone")]
-            Self::Phone(b) => b.submit(id, damage, sync, feedback, touch_us),
+            Self::Phone(b) => b.submit(id, sync, feedback, touch_us),
         }
     }
 }

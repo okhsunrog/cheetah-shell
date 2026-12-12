@@ -6,6 +6,7 @@ A Smithay compositor for the Pixel 7 Pro. The native session drives the DSI pane
 
 [Frame snapshots](docs/0006-frame-snapshots.md) describe how rendering and client input share geometry across display submissions.
 [Frame scheduling](docs/0007-frame-scheduler.md) describes how damage, presentation and callback deadlines determine when to submit a frame.
+[Output transactions](docs/0008-output-transactions.md) describe the Pixel atomic DRM path, buffer lifetime and DQE updates.
 
 ## Try it
 
