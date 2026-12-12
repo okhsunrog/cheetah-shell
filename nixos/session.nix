@@ -1,6 +1,11 @@
 { config, lib, pkgs, ... }:
 let
   cfg = config.services.cheetah-shell;
+  activateSession = pkgs.writeShellScript "cheetah-activate-session" ''
+    set -eu
+    ${pkgs.dbus}/bin/dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE
+    exec ${pkgs.systemd}/bin/systemctl --user start cheetah-session.target
+  '';
 in {
   options.services.cheetah-shell = {
     enable = lib.mkEnableOption "the Cheetah Wayland session on tty1";
@@ -14,7 +19,17 @@ in {
   };
   config = lib.mkIf cfg.enable {
     hardware.graphics.enable = true;
-    environment.systemPackages = [ cfg.package ];
+    xdg.portal = {
+      enable = true;
+      extraPortals = [ pkgs.xdg-desktop-portal-gtk ];
+      config.cheetah.default = [ "gtk" ];
+    };
+    systemd.user.targets.cheetah-session = {
+      description = "Cheetah graphical session";
+      bindsTo = [ "graphical-session.target" ];
+      before = [ "graphical-session.target" ];
+    };
+    environment.systemPackages = [ cfg.package pkgs.squeekboard ];
     systemd.services.phosh.wantedBy = lib.mkIf (cfg.startAtBoot && config.services.desktopManager.phosh.enable) (lib.mkForce []);
     systemd.services.cheetah-shell = {
       description = "Cheetah phone session";
@@ -33,7 +48,8 @@ in {
         StandardInput = "tty";
         StandardOutput = "journal";
         StandardError = "journal";
-        ExecStart = "${pkgs.bash}/bin/bash -lc 'exec ${lib.getExe cfg.package} --drm'";
+        ExecStart = "${pkgs.bash}/bin/bash -lc 'exec ${lib.getExe cfg.package} --drm -- ${activateSession}'";
+        ExecStopPost = "-+${pkgs.systemd}/bin/systemctl --machine=${cfg.user}@.host --user stop cheetah-session.target";
         Restart = "on-failure";
         RestartSec = 2;
       };
