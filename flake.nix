@@ -4,17 +4,19 @@
   inputs.slint = { url = "github:slint-ui/slint/master"; flake = false; };
   inputs.vulkan-renderer = { url = "github:123llyrr/smithay-renderer-vulkan/23d16928c0c5b80724c97717eb8d6a070c98ea4f"; flake = false; };
   outputs = { self, nixpkgs, slint, vulkan-renderer, ... }: let
-    forSystems = nixpkgs.lib.genAttrs [ "x86_64-linux" "aarch64-linux" ] (system:
+    native = nixpkgs.legacyPackages;
+    forSystems = nixpkgs.lib.genAttrs [ "x86_64-linux" "aarch64-linux" ] (system: components native.${system} native.${system});
+    components = pkgs: toolchain:
       let
-        pkgs = nixpkgs.legacyPackages.${system};
-        slintSource = pkgs.applyPatches {
+        buildPkgs = toolchain.buildPackages;
+        slintSource = buildPkgs.applyPatches {
           name = "slint-cheetah";
           src = slint;
           patches = [ ./patches/slint-femtovg-framebuffer.patch ];
         };
-        smithaySource = pkgs.applyPatches {
+        smithaySource = buildPkgs.applyPatches {
           name = "smithay-cheetah";
-          src = pkgs.fetchurl {
+          src = buildPkgs.fetchurl {
             name = "smithay-0.7.0.tar.gz";
             url = "https://static.crates.io/crates/smithay/smithay-0.7.0.crate";
             sha256 = "740cea6927892bc182d5bf70c8f79806c8bc9f68f2fb96e55a30be171b63af98";
@@ -26,18 +28,23 @@
             ./patches/smithay-build-warnings.patch
           ];
         };
-        vulkanSource = pkgs.applyPatches {
+        vulkanSource = buildPkgs.applyPatches {
           name = "smithay-vulkan-bench";
           src = vulkan-renderer;
           patches = [ ./patches/vulkan-renderer-c-char.patch ./patches/vulkan-renderer-poll.patch ];
         };
         graphics = with pkgs; [ fontconfig wayland libpulseaudio libinput seatd systemd libxkbcommon libglvnd libdrm libgbm vulkan-loader ];
       in {
-        package = pkgs.rustPlatform.buildRustPackage {
+        package = toolchain.rustPlatform.buildRustPackage {
           pname = "cheetah-shell";
           version = "0.1.0";
-          src = self;
-          cargoDeps = pkgs.callPackage ./nixos/vendor.nix {};
+          src = nixpkgs.lib.fileset.toSource {
+            root = ./.;
+            fileset = nixpkgs.lib.fileset.unions [
+              ./Cargo.toml ./Cargo.lock ./build.rs ./slint-project.json ./src ./ui ./look ./examples
+            ];
+          };
+          cargoDeps = buildPkgs.callPackage ./nixos/vendor.nix {};
           postPatch = ''
             mkdir -p .deps
             ln -s ${slintSource} .deps/slint
@@ -45,7 +52,7 @@
           '';
           buildFeatures = [ "phone" ];
           buildInputs = graphics;
-          nativeBuildInputs = [ pkgs.pkg-config pkgs.makeWrapper ];
+          nativeBuildInputs = [ toolchain.pkg-config toolchain.makeWrapper ];
           postFixup = ''
             wrapProgram "$out/bin/cheetah-shell" --prefix LD_LIBRARY_PATH : "${pkgs.lib.makeLibraryPath graphics}"
           '';
@@ -63,9 +70,16 @@
             fi
           '';
         };
-      });
+      };
     in {
-      packages = builtins.mapAttrs (_: attrs: { default = attrs.package; cheetah-shell = attrs.package; }) forSystems;
+      packages = builtins.mapAttrs (system: attrs: {
+        default = attrs.package;
+        cheetah-shell = attrs.package;
+      } // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
+        # Use the same target libraries as the native derivation on the Pixel;
+        # Cargo's host build scripts and the ARM cross compiler run on the laptop.
+        phone = (components native.aarch64-linux native.x86_64-linux.pkgsCross.aarch64-multiplatform).package;
+      }) forSystems;
       devShells = builtins.mapAttrs (_: attrs: { default = attrs.shell; }) forSystems;
       nixosModules.default = { pkgs, ... }: {
         imports = [ ./nixos/session.nix ];

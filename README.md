@@ -62,7 +62,9 @@ App content receives native Wayland touch and keyboard events. A desktop mouse u
 
 ## Native phone session
 
-Build `packages.aarch64-linux.default` or import `nixosModules.default` and configure the local seat user:
+Build `packages.aarch64-linux.default` on ARM. On an x86-64 laptop, `nix build .#phone` cross-compiles against the same AArch64 graphics and input libraries and produces a package for the Pixel. Native build scripts and the Rust compiler run on the laptop. For deployment a NixOS configuration can select this package through `services.cheetah-shell.package`.
+
+Import `nixosModules.default` and configure the local seat user:
 
 ```nix
 services.cheetah-shell = {
