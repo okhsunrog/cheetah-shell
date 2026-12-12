@@ -1,0 +1,17 @@
+--- a/src/input/touch/mod.rs
++++ b/src/input/touch/mod.rs
+@@ -622,11 +622,10 @@
+     fn cancel(&mut self, data: &mut D, seat: &Seat<D>, seq: Serial) {
+         for state in self.focus.values_mut() {
+-            if state.current.map(|c| c >= state.pending).unwrap_or(false) {
+-                continue;
+-            }
+-            state.current = Some(seq);
++            // A frame flushes pending events, but the contact stays down.
++            // Cancel every active slot even if no motion followed the frame.
+             if let Some((focus, _)) = state.focus.take() {
++                state.current = Some(seq);
+                 focus.cancel(seat, data, seq);
+             }
+         }
+     }

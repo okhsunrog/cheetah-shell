@@ -33,6 +33,8 @@ mod session;
 mod settings;
 mod sheet;
 mod wifi;
+#[cfg(test)]
+mod touch_test;
 use input::Input;
 use server::Server;
 use smithay::{
