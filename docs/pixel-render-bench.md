@@ -143,3 +143,48 @@ Tapping it reopened Firefox at full size. Cancel preserved all three tabs.
 After a second flick, choosing Close tabs destroyed the original toplevel
 and Firefox exited successfully. The extra tap to interact with a prompt
 in the overview is a usability limitation.
+
+## Settings page inside the shell and in a Wayland client
+
+Pixel 7 Pro, generation 51, native GLES, fractional scale 3.5, 120 Hz.
+The experiment used the same Slint `ShadePage` from `ui/pages.slint`.
+The shell keeps this page in its GPU atlas. The release
+[`settings-bench`](../examples/settings-bench.rs) example creates its own
+Wayland window with Slint winit and FemtoVG/GLES. It uses sample status
+values and changes the rotation button locally. The shell uses its usual
+status providers. Both paths went through the normal touch handlers.
+The Pixel used a fixed 90-degree orientation for the runs.
+
+Five rounds each started on Home. A tap on the camera-side bar opened the
+embedded page. A tap on the launcher shortcut started the client, then
+a swipe Home and a second shortcut tap returned to the same client. Each
+round ended with the test process exiting. The filesystem and graphics
+caches stayed warm. The new-process trial includes process startup, scene
+activation and window animation. The built-in trial includes the existing
+sheet reveal. Its page and texture were already allocated.
+
+A uinput direct touch device timestamped the release with CLOCK_MONOTONIC.
+A probe polled two pixels on the current linear primary-plane framebuffer
+about every 3 ms. Page visibility required both a page-background sample
+and the rotation tile colour at their final screen coordinates. Upon
+seeing those samples the probe tapped the tile for 22 ms, retrying after
+80 ms when the colour had not changed. The response time ends when KMS
+shows the opposite tile colour. It includes probe taps and retries and
+bounds the time to interaction from above. Taps during the reveal may
+interrupt the sheet's settling animation. These measurements exclude the
+physical digitizer and OLED response.
+
+| Route | Visible controls, median (range) | Observed toggle response from opening, median (range) | Successful toggle release to visible change, median |
+| --- | ---: | ---: | ---: |
+| Embedded cached page | 135.5 ms (129.7–136.7) | 387.5 ms (380.3–390.2) | 22.0 ms |
+| New Wayland process | 540.5 ms (528.0–605.3) | 952.6 ms (885.4–988.4) | 25.3 ms |
+| Return to mapped Wayland window | 191.9 ms (185.5–192.3) | 539.5 ms (530.8–638.0) | 15.6 ms |
+
+The median difference between the summed PSS of the shell and the client
+while mapped and the shell PSS after client exit was **52.8 MiB**. Sending
+the client to the background retained its allocation during these samples.
+PSS from `/proc/PID/smaps_rollup` apportions shared mappings. This metric
+does not measure all GPU allocations. The embedded page's existing
+allocation is part of the baseline. Lazy construction of a full Settings
+application, network enumeration and account discovery were outside this
+experiment.
