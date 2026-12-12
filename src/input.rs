@@ -176,7 +176,9 @@ impl Input {
             .drawer
             .captures((1. - p[1]) / (1. - self.shelf_fraction))
             || (self.lift.home_visible() && p[1] < self.handle_top)
-            || (self.lift.in_overview() && p[1] >= 1. - self.shelf_fraction)
+            || (self.lift.in_overview()
+                && p[1] < self.handle_top
+                && (p[1] >= 1. - self.shelf_fraction || self.lift.below_cards(p[1])))
         {
             let travel = 1. - self.shelf_fraction;
             let top = travel * (1. - self.drawer.position);
@@ -295,6 +297,8 @@ impl Input {
                                 Layer::Drawer,
                                 held,
                             ));
+                        } else if self.lift.in_overview() {
+                            self.lift.go_home(now);
                         } else if self.lift.home_visible()
                             && (self.pins_top..self.pins_top + self.pins_height).contains(&p[1])
                         {
@@ -579,6 +583,44 @@ mod tests {
         input.up(t + Duration::from_millis(2310));
         input.drawer.tick(t + Duration::from_secs(3));
         assert_eq!(input.drawer.position, 1.);
+    }
+
+    #[test]
+    fn overview_routes_by_start_point_even_when_the_drag_crosses_the_shelf() {
+        for count in [0, 2] {
+            for height in [380., 850.] {
+                for (offset, travel, home, drawer) in [
+                    (10., 110., true, 0.),
+                    (32., 20., false, 0.),
+                    (40., 260., false, 1.),
+                    (height * 0.215, 260., false, 1.),
+                ] {
+                    let mut input = Input::new();
+                    input.height_dp = height;
+                    input.handle_top = 1. - 34. / height;
+                    input.lift.reconcile(count, 0.);
+                    let now = Instant::now();
+                    input.down([0.5, 0.99], now);
+                    input.motion([0.5, 0.7], now + Duration::from_millis(300));
+                    input.up(now + Duration::from_millis(350));
+                    let t = now + Duration::from_secs(1);
+                    input.lift.animate(t);
+                    assert!(input.lift.in_overview());
+                    input.down([0.2, 1. - offset / height], t);
+                    input.pointer = [0.2, 1. - (offset + travel) / height];
+                    input.motion(input.pointer, t + Duration::from_millis(200));
+                    if home {
+                        assert!(input.lift.progress > 1.);
+                    }
+                    input.up(t + Duration::from_millis(210));
+                    input.lift.animate(t + Duration::from_secs(1));
+                    input.drawer.tick(t + Duration::from_secs(1));
+                    assert_eq!(input.lift.home_visible(), home);
+                    assert_eq!(input.drawer.position, drawer);
+                    assert!(input.lift.close_request.is_none());
+                }
+            }
+        }
     }
 
     #[test]

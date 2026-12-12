@@ -401,8 +401,8 @@ fn main() -> Result<()> {
         let half_target = (90. * panel.pixels_per_logical).round() as i32;
         input.handle_x = [size.w / 2 - half_target, size.w / 2 + half_target]
             .map(|x| f64::from(x - panel.app.loc.x) / f64::from(panel.app.size.w));
-        input.handle_top = 1. - 34. * panel.pixels_per_logical / f64::from(panel.app.size.h);
         input.height_dp = f64::from(panel.app.size.h) / panel.pixels_per_logical;
+        input.handle_top = 1. - gesture::NAVIGATION_HEIGHT_DP / input.height_dp;
         input.side_status = panel.side_status;
         input.viewport = [
             panel.app.loc.x as f64 / size.w as f64,

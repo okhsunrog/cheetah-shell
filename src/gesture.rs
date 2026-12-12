@@ -5,6 +5,7 @@ use std::{
 };
 
 const CARD: f64 = 0.56;
+pub const NAVIGATION_HEIGHT_DP: f64 = 34.;
 const LIFT: f64 = (1. - CARD) / 2.;
 const OVERVIEW_TRAVEL_DP: f64 = 36.;
 const OVERVIEW_CANCEL_DP: f64 = 27.;
@@ -30,6 +31,7 @@ struct Grab {
     open: f64,
     row: f64,
     card: Option<usize>,
+    overview_edge: bool,
     axis: Axis,
     overview_armed: bool,
     held: bool,
@@ -162,8 +164,15 @@ impl Lift {
     pub fn in_overview(&self) -> bool {
         self.mode == Destination::Overview
     }
+    pub fn below_cards(&self, y: f64) -> bool {
+        y >= (1. + self.scale()) / 2.
+    }
     pub fn home_visible(&self) -> bool {
         self.mode == Destination::Home && self.progress > 1.5
+    }
+    pub fn go_home(&mut self, now: Instant) {
+        self.grab = None;
+        self.settle(Destination::Home, self.row.round(), [0.; 2], now);
     }
     pub fn workspace_opacity(&self) -> f64 {
         ((self.progress - 0.55) / 0.45).clamp(0., 1.)
@@ -198,6 +207,7 @@ impl Lift {
             return;
         }
         self.tick = None;
+        let overview_edge = self.in_overview() && y >= 1. - NAVIGATION_HEIGHT_DP / height_dp;
         self.grab = Some(Grab {
             origin: [x, y],
             height_dp,
@@ -207,7 +217,8 @@ impl Lift {
             samples: VecDeque::from([(now, [x, y])]),
             open: self.progress,
             row: self.row,
-            card: if self.mode == Destination::Overview {
+            overview_edge,
+            card: if self.in_overview() && !overview_edge {
                 self.card_at(x, y)
             } else {
                 None
@@ -262,6 +273,8 @@ impl Lift {
                 g.overview_armed = -dy * g.height_dp >= threshold;
                 self.progress = if self.mode == Destination::Home && g.open >= 1. {
                     (g.open + dy / LIFT).clamp(1., 2.)
+                } else if g.overview_edge {
+                    (g.open - dy / LIFT).clamp(1., 2.)
                 } else {
                     (g.open - dy / LIFT).clamp(0., 1.)
                 };
@@ -329,7 +342,9 @@ impl Lift {
             }
             Axis::Vertical if g.held => Destination::Overview,
             Axis::Vertical if self.mode == Destination::Overview => {
-                if g.last[1] - g.origin[1] > 0.05 {
+                if g.overview_armed && g.overview_edge {
+                    Destination::Home
+                } else if g.last[1] - g.origin[1] > 0.05 {
                     if self.is_empty() {
                         Destination::Home
                     } else {
