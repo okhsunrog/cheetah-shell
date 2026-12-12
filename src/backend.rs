@@ -67,6 +67,13 @@ impl Backend {
             Self::Phone(_) => Transform::Normal,
         }
     }
+    pub fn toggle_power(&mut self) -> Result<()> {
+        #[cfg(feature = "phone")]
+        if let Self::Phone(b) = self {
+            b.toggle_power()?;
+        }
+        Ok(())
+    }
     pub fn ready(&self) -> bool {
         match self {
             Self::Nested(_) => true,
@@ -74,27 +81,33 @@ impl Backend {
             Self::Phone(b) => b.ready(),
         }
     }
-    pub fn bind(&mut self) -> Result<(&mut GlesRenderer, GlesTarget<'_>)> {
+    pub fn bind(&mut self) -> Result<(&mut GlesRenderer, GlesTarget<'_>, usize)> {
         match self {
-            Self::Nested(b) => Ok(b.bind()?),
+            Self::Nested(b) => {
+                // Slint also binds an offscreen EGL target between nested frames.
+                // The host window has no defined buffer age until it is current.
+                let (r, t) = b.bind()?;
+                Ok((r, t, 0))
+            }
             #[cfg(feature = "phone")]
             Self::Phone(b) => b.bind(),
         }
     }
     pub fn submit(
         &mut self,
-        damage: Rect,
+        damage: &[Rect],
         sync: SyncPoint,
         feedback: smithay::desktop::utils::OutputPresentationFeedback,
         touch_us: Option<u64>,
+        lock: Option<smithay::wayland::session_lock::SessionLocker>,
     ) -> Result<()> {
         match self {
             Self::Nested(b) => {
-                drop((sync, feedback, touch_us));
-                Ok(b.submit(Some(&[damage]))?)
+                drop((sync, feedback, touch_us, lock));
+                Ok(b.submit(Some(damage))?)
             }
             #[cfg(feature = "phone")]
-            Self::Phone(b) => b.submit(damage, sync, feedback, touch_us),
+            Self::Phone(b) => b.submit(damage, sync, feedback, touch_us, lock),
         }
     }
 }

@@ -81,11 +81,13 @@ impl Session {
         windows: &[WlSurface],
         socket: &OsStr,
         renderer: &GlesRenderer,
+        activation: &mut smithay::wayland::xdg_activation::XdgActivationState,
     ) -> anyhow::Result<bool> {
         let now = Instant::now();
         let mut dirty = !input.events.is_empty();
         for event in input.events.drain(..) {
             match event {
+                ShellEvent::Volume(steps) => self.pending.push_back(Toggle::Volume(steps)),
                 ShellEvent::Key(text) => ui.key(text),
                 ShellEvent::Tap(p, layer, held) => ui.tap(p, layer, held),
                 ShellEvent::Page(n) => ui.update_page(ui.bar.get_page() + n),
@@ -124,7 +126,8 @@ impl Session {
                         input.lift.open_app(index, now);
                         ui.bar.set_launch_message("".into());
                     } else if self.launch.is_none() {
-                        match app.launch(socket) {
+                        let token = activation.create_external_token(None).0;
+                        match app.launch(socket, token.as_str()) {
                             Ok(child) => {
                                 self.launch = Some((child.id(), app.id.clone(), now));
                                 self.children.push(child);
@@ -139,6 +142,10 @@ impl Session {
                             }
                         }
                     }
+                }
+                Action::Rotate => {
+                    input.rotation_locked = !input.rotation_locked;
+                    ui.bar.set_rotation_locked(input.rotation_locked);
                 }
                 Action::Toggle(kind) => self.pending.push_back(kind),
             }

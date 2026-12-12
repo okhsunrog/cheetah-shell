@@ -1,0 +1,221 @@
+use crate::{input::Input, panel::Panel, shell_ui::Atlas};
+use accesskit::{ActionRequest, NodeId, Rect, TreeUpdate};
+use anyhow::{Result, anyhow};
+use i_slint_core::accessibility::accesskit_tree::{AccessKitHost, AccessKitTree};
+use slint::platform::WindowAdapter;
+use smithay::reexports::calloop::{LoopHandle, channel};
+use std::{
+    cell::Cell,
+    collections::HashSet,
+    rc::{Rc, Weak},
+};
+
+pub enum Event {
+    Activate,
+    Action(ActionRequest),
+    Deactivate,
+}
+#[derive(Clone)]
+struct Bridge(channel::Sender<Event>);
+impl accesskit::ActivationHandler for Bridge {
+    fn request_initial_tree(&mut self) -> Option<TreeUpdate> {
+        let _ = self.0.send(Event::Activate);
+        None
+    }
+}
+impl accesskit::ActionHandler for Bridge {
+    fn do_action(&mut self, r: ActionRequest) {
+        let _ = self.0.send(Event::Action(r));
+    }
+}
+impl accesskit::DeactivationHandler for Bridge {
+    fn deactivate_accessibility(&mut self) {
+        let _ = self.0.send(Event::Deactivate);
+    }
+}
+struct Host {
+    dirty: Cell<bool>,
+}
+impl AccessKitHost for Host {
+    fn window_has_focus(&self) -> bool {
+        true
+    }
+    fn nodes_dirty(&self) {
+        self.dirty.set(true);
+    }
+    fn focus_dirty(&self) {
+        self.dirty.set(true);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct View {
+    panel: Panel,
+    atlas: Atlas,
+    shelf: i32,
+    shade: i32,
+    home: bool,
+    locked: bool,
+}
+impl View {
+    fn from_scene(input: &Input, panel: Panel, atlas: Atlas) -> Self {
+        let workspace = if input.lift.is_empty() {
+            1.
+        } else {
+            ((input.lift.progress - 0.55) / 0.45).clamp(0., 1.)
+        };
+        let shelf = f64::from(atlas.shelf()) * workspace;
+        Self {
+            panel,
+            atlas,
+            shelf: (shelf + (f64::from(atlas.ph) - shelf) * input.drawer.position).round() as i32,
+            shade: (input.shade.position * f64::from(atlas.ph)).round() as i32,
+            home: input.lift.home_visible(),
+            locked: input.locked,
+        }
+    }
+    // Slint draws into an atlas. Expose bounds in physical output coordinates.
+    fn project(&self, r: Rect) -> Option<Rect> {
+        if self.locked {
+            return None;
+        }
+        let a = self.atlas;
+        let p = self.panel;
+        let (x, y) = ((r.x0 + r.x1) / 2., (r.y0 + r.y1) / 2.);
+        let xy = |x: i32, y: i32| (f64::from(x), f64::from(y));
+        let (dx, dy) = if y < 32. * a.scale && x < 198. * a.scale {
+            if x < 80. * a.scale {
+                xy(p.clock.loc.x, p.clock.loc.y)
+            } else {
+                (
+                    f64::from(p.indicators.loc.x) - 90. * a.scale,
+                    f64::from(p.indicators.loc.y),
+                )
+            }
+        } else if x >= f64::from(a.shade_x)
+            && y >= f64::from(a.shade_y)
+            && y < f64::from(a.shade_y + self.shade)
+        {
+            xy(p.app.loc.x - a.shade_x, p.app.loc.y - a.shade_y)
+        } else if self.shade > 0 {
+            return None;
+        } else if x < f64::from(a.pw) && y >= f64::from(a.top) && y < f64::from(a.top + self.shelf)
+        {
+            xy(p.app.loc.x, p.app.loc.y + a.ph - self.shelf - a.top)
+        } else if self.home
+            && self.shelf < a.ph
+            && x < f64::from(a.pw)
+            && (96. * a.scale..292. * a.scale).contains(&y)
+        {
+            let offset = if y < 208. * a.scale {
+                18. * a.scale - 96. * a.scale
+            } else {
+                f64::from(a.pins_top()) - 208. * a.scale
+            };
+            (f64::from(p.app.loc.x), f64::from(p.app.loc.y) + offset)
+        } else {
+            return None;
+        };
+        Some(Rect::new(r.x0 + dx, r.y0 + dy, r.x1 + dx, r.y1 + dy))
+    }
+}
+pub struct Accessibility {
+    tree: AccessKitTree,
+    adapter: accesskit_unix::Adapter,
+    host: Rc<Host>,
+    live: bool,
+    visible: HashSet<NodeId>,
+    view: Option<View>,
+}
+impl Accessibility {
+    pub fn new(window: Weak<dyn WindowAdapter>, handle: &LoopHandle<'_, Input>) -> Result<Self> {
+        let (tx, rx) = channel::channel();
+        handle
+            .insert_source(rx, |e, _, input| {
+                if let channel::Event::Msg(e) = e {
+                    input.access.push(e);
+                    input.redraw = true;
+                }
+            })
+            .map_err(|e| anyhow!("register accessibility input: {e}"))?;
+        let host = Rc::new(Host {
+            dirty: Cell::new(true),
+        });
+        let bridge = Bridge(tx);
+        let adapter = accesskit_unix::Adapter::new(bridge.clone(), bridge.clone(), bridge);
+        Ok(Self {
+            tree: AccessKitTree::new(window, host.clone()),
+            adapter,
+            host,
+            live: false,
+            visible: HashSet::new(),
+            view: None,
+        })
+    }
+    pub fn event(&mut self, event: Event, window: &slint::Window, locked: bool) {
+        match event {
+            Event::Activate => {
+                self.live = true;
+                self.host.dirty.set(true);
+                self.adapter.update_window_focus_state(true);
+            }
+            Event::Deactivate => {
+                self.live = false;
+                self.visible.clear();
+                self.tree.clear_text_state();
+            }
+            Event::Action(r) if !locked && self.visible.contains(&r.target_node) => {
+                if let Some(action) = self.tree.handle_request(r) {
+                    action.invoke(window);
+                }
+                self.host.dirty.set(true);
+            }
+            _ => {}
+        }
+    }
+    pub fn update(&mut self, input: &Input, panel: Panel, atlas: Atlas) {
+        if !self.live {
+            return;
+        }
+        let view = View::from_scene(input, panel, atlas);
+        if !self.host.dirty.replace(false) && self.view == Some(view) {
+            return;
+        }
+        self.view = Some(view);
+        let bounds = Rect::new(
+            0.,
+            0.,
+            panel.output_size.w.into(),
+            panel.output_size.h.into(),
+        );
+        self.adapter.set_root_window_bounds(bounds, bounds);
+        self.adapter.update_if_active(|| {
+            let mut update = self.tree.build_new_tree();
+            let root = update.tree.as_ref().unwrap().root;
+            self.visible.clear();
+            if view.locked {
+                update.nodes.retain(|(id, _)| *id == root);
+                update.nodes[0].1.set_children(Vec::<NodeId>::new());
+            }
+            for (id, node) in &mut update.nodes {
+                if *id == root {
+                    node.set_bounds(bounds);
+                    node.set_label("Cheetah Shell");
+                    continue;
+                }
+                if let Some(r) = node.bounds().and_then(|r| view.project(r)) {
+                    node.set_bounds(r);
+                    if !node.is_hidden() {
+                        self.visible.insert(*id);
+                    }
+                } else if node.children().is_empty() || view.locked {
+                    node.set_hidden();
+                }
+            }
+            if !self.visible.contains(&update.focus) {
+                update.focus = root;
+            }
+            update
+        });
+    }
+}

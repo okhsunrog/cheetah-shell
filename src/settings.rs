@@ -1,59 +1,80 @@
-use std::{
-    process::Command,
-    sync::mpsc::{self, Receiver},
-};
+use pulsectl::controllers::{DeviceControl, SinkController};
+use std::sync::mpsc::{self, Receiver};
+
+#[zbus::proxy(
+    interface = "org.freedesktop.NetworkManager",
+    default_service = "org.freedesktop.NetworkManager",
+    default_path = "/org/freedesktop/NetworkManager",
+    gen_async = false
+)]
+trait NetworkManager {
+    #[zbus(property)]
+    fn wireless_enabled(&self) -> zbus::Result<bool>;
+    #[zbus(property)]
+    fn set_wireless_enabled(&self, value: bool) -> zbus::Result<()>;
+}
+
 #[derive(Clone, Copy)]
 pub enum Toggle {
     Wifi,
     Sound,
+    Volume(i32),
 }
 pub struct Settings {
     pub radio: Option<bool>,
     pub audible: Option<bool>,
     pub error: String,
 }
-fn read(tool: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new(tool)
-        .args(args)
-        .env("LC_ALL", "C")
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+
+fn wifi(toggle: bool) -> anyhow::Result<bool> {
+    let bus = zbus::blocking::Connection::system()?;
+    let nm = NetworkManagerProxy::builder(&bus)
+        .cache_properties(zbus::proxy::CacheProperties::No)
+        .build()?;
+    let on = nm.wireless_enabled()?;
+    if toggle {
+        nm.set_wireless_enabled(!on)?;
+        return Ok(nm.wireless_enabled()?);
+    }
+    Ok(on)
+}
+fn audio(change: Option<Toggle>) -> anyhow::Result<bool> {
+    // PipeWire's Pulse server resolves the default sink selected by WirePlumber.
+    let mut ctl = SinkController::create()?;
+    let mut sink = ctl.get_default_device()?;
+    match change {
+        Some(Toggle::Sound) => ctl.set_device_mute_by_index(sink.index, !sink.mute),
+        Some(Toggle::Volume(steps)) => {
+            for vol in sink.volume.get_mut() {
+                vol.0 = (i64::from(vol.0) + i64::from(steps) * 3277).clamp(0, 65536) as u32;
+            }
+            ctl.set_device_volume_by_index(sink.index, &sink.volume);
+        }
+        _ => return Ok(!sink.mute),
+    }
+    Ok(!ctl.get_device_by_index(sink.index)?.mute)
 }
 pub fn request(change: Option<Toggle>) -> Receiver<Settings> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let radio = || match read("nmcli", &["-w", "2", "radio", "wifi"]).as_deref() {
-            Some("enabled") => Some(true),
-            Some("disabled") => Some(false),
-            _ => None,
+        let volume_only = matches!(change, Some(Toggle::Volume(_)));
+        let radio = (!volume_only).then(|| wifi(matches!(change, Some(Toggle::Wifi))));
+        let audible = audio(change);
+        let failure = match change {
+            Some(Toggle::Wifi) => radio.as_ref().and_then(|r| r.as_ref().err()),
+            Some(_) => audible.as_ref().err(),
+            None => None,
         };
-        let audio = || {
-            read("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"]).map(|s| !s.contains("[MUTED]"))
-        };
-        let ok = match change {
-            None => true,
-            Some(Toggle::Wifi) => radio().is_some_and(|on| {
-                read(
-                    "nmcli",
-                    &["-w", "2", "radio", "wifi", if on { "off" } else { "on" }],
-                )
-                .is_some()
-            }),
-            Some(Toggle::Sound) => {
-                read("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"]).is_some()
-            }
-        };
+        let error = failure
+            .map(|e| {
+                tracing::warn!(%e,"change setting");
+                "Не удалось изменить настройку".to_string()
+            })
+            .unwrap_or_default();
         let _ = tx.send(Settings {
-            radio: radio(),
-            audible: audio(),
-            error: if ok {
-                String::new()
-            } else {
-                "Не удалось изменить настройку".into()
-            },
+            radio: radio.and_then(Result::ok),
+            audible: audible.ok(),
+            error,
         });
     });
     rx

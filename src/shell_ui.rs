@@ -66,6 +66,7 @@ pub enum Action {
     Launch(usize),
     Pin(usize),
     Expand,
+    Rotate,
     Toggle(Toggle),
     Close,
 }
@@ -126,7 +127,11 @@ impl Platform for ShellPlatform {
 
 /// Rasterize shell chrome into a shared texture subsequently sampled by
 /// Smithay. The two GL contexts isolate FemtoVG's state from the compositor.
-pub fn render_bar(renderer: &GlesRenderer, atlas: Atlas) -> Result<ShellUi> {
+pub fn render_bar(
+    renderer: &GlesRenderer,
+    atlas: Atlas,
+    handle: &smithay::reexports::calloop::LoopHandle<'_, crate::input::Input>,
+) -> Result<ShellUi> {
     let parent = renderer.egl_context();
     let context = EGLContext::new_shared(parent.display(), parent)?;
     unsafe {
@@ -167,10 +172,15 @@ pub fn render_bar(renderer: &GlesRenderer, atlas: Atlas) -> Result<ShellUi> {
         on!(on_search(_query) => Action::Search);
         on!(on_turn(n) => Action::Page(n));
         on!(on_launch(i) => Action::Launch(i as usize));
+        on!(on_toggle_rotation() => Action::Rotate);
         on!(on_toggle_wifi() => Action::Toggle(Toggle::Wifi));
         on!(on_toggle_sound() => Action::Toggle(Toggle::Sound));
         on!(on_close_shade() => Action::Close);
+        let window: Rc<dyn WindowAdapter> = adapter.clone();
+        let access = crate::accessibility::Accessibility::new(Rc::downgrade(&window), handle)?;
         let mut ui = ShellUi {
+            revision: 0,
+            access,
             adapter,
             bar,
             texture,
@@ -254,6 +264,8 @@ fn allocate(
 }
 
 pub struct ShellUi {
+    pub revision: u64,
+    pub access: crate::accessibility::Accessibility,
     pub atlas: Atlas,
     framebuffer: glow::NativeFramebuffer,
     stencil: glow::NativeRenderbuffer,
@@ -290,6 +302,9 @@ fn apply_status(bar: &GestureBar, status: &crate::status::Status) {
     bar.set_wifi(status.wifi);
 }
 impl ShellUi {
+    pub fn access_event(&mut self, e: crate::accessibility::Event, locked: bool) {
+        self.access.event(e, &self.adapter.window, locked);
+    }
     pub fn refresh(&mut self, renderer: &GlesRenderer) -> Result<bool> {
         let status = crate::status::Status::read();
         if self.status == status {
@@ -480,6 +495,7 @@ impl ShellUi {
         Ok(())
     }
     pub fn paint(&mut self, parent: &GlesRenderer) -> Result<()> {
+        self.revision = self.revision.wrapping_add(1);
         self.retire(parent)?;
         self.adapter.renderer.render()?;
         unsafe {

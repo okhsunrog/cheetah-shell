@@ -23,6 +23,12 @@ use smithay::{
 
 pub struct Scene {
     pub transform: Transform,
+    pub age: usize,
+    pub dialogs: crate::server::Dialogs,
+    pub damage: Vec<Rect>,
+    tracker: Option<smithay::backend::renderer::damage::OutputDamageTracker>,
+    previous: Option<(Panel, u64, Transform)>,
+    pub output: Option<smithay::output::Output>,
     program: GlesTexProgram,
     samples: GlesTexture,
 }
@@ -39,10 +45,19 @@ impl Scene {
         let samples =
             renderer.create_buffer(smithay::backend::allocator::Fourcc::Abgr8888, (1, 1).into())?;
         Ok(Self {
+            output: None,
             program,
+            age: 0,
+            dialogs: Default::default(),
+            damage: vec![],
+            tracker: None,
+            previous: None,
             samples,
             transform: Transform::Flipped180,
         })
+    }
+    pub fn invalidate(&mut self) {
+        self.previous = None;
     }
     /// Draw mapped cards and shell chrome. Return the visible trees for frame callbacks.
     pub fn draw(
@@ -55,12 +70,18 @@ impl Scene {
         panel: &Panel,
     ) -> Result<(Vec<usize>, smithay::backend::renderer::sync::SyncPoint)> {
         let size = panel.output_size;
-        let width = panel.handle.size.w;
-        if self.samples.size().w != width {
-            self.samples = renderer.create_buffer(
-                smithay::backend::allocator::Fourcc::Abgr8888,
-                (width, 1).into(),
-            )?;
+        let width = panel.handle.size.w.max(1);
+        let row = crate::panel::rect(
+            panel.handle.loc.x,
+            panel.handle.loc.y + panel.handle.size.h / 2,
+            width,
+            1,
+        );
+        let sample = self.transform.invert().transform_rect_in(row, &size);
+        let sample_size = (sample.size.w, sample.size.h).into();
+        if self.samples.size() != sample_size {
+            self.samples = renderer
+                .create_buffer(smithay::backend::allocator::Fourcc::Abgr8888, sample_size)?;
         }
         let lift = &input.lift;
         let shade = input.shade.position;
@@ -96,14 +117,36 @@ impl Scene {
                         + ((1. - zoom) / 2. + lift.card_offset(index)) * panel.app.size.h as f64
                         + zoom * fit.offset.1,
                 );
-                let tree: Vec<WaylandSurfaceRenderElement<_>> = render_elements_from_surface_tree(
-                    renderer,
-                    surface,
-                    (-bounds.loc.x, -bounds.loc.y),
-                    1.,
-                    1.,
-                    Kind::Unspecified,
-                );
+                let mut tree: Vec<WaylandSurfaceRenderElement<_>> = Vec::new();
+                for (window, origin) in crate::server::window_stack(surface, &self.dialogs) {
+                    for (popup, pos) in smithay::desktop::PopupManager::popups_for_surface(&window)
+                    {
+                        let offset = origin + crate::server::window_geometry(&window).loc + pos
+                            - popup.geometry().loc;
+                        tree.extend(render_elements_from_surface_tree::<
+                            _,
+                            WaylandSurfaceRenderElement<_>,
+                        >(
+                            renderer,
+                            popup.wl_surface(),
+                            (offset.x, offset.y),
+                            1.,
+                            1.,
+                            Kind::Unspecified,
+                        ));
+                    }
+                    tree.extend(render_elements_from_surface_tree::<
+                        _,
+                        WaylandSurfaceRenderElement<_>,
+                    >(
+                        renderer,
+                        &window,
+                        (origin.x, origin.y),
+                        1.,
+                        1.,
+                        Kind::Unspecified,
+                    ));
+                }
                 elements.extend(tree.into_iter().filter_map(|elem| {
                     let elem = CropRenderElement::from_element(
                         elem,
@@ -119,10 +162,64 @@ impl Scene {
                 }));
             }
         }
-        let mut frame = renderer.render(target, size, self.transform)?;
+        use smithay::wayland::shell::wlr_layer::Layer;
+        let (below, above) = self
+            .output
+            .as_ref()
+            .map(|o| {
+                (
+                    crate::layers::render(renderer, o, &[Layer::Bottom, Layer::Background]),
+                    crate::layers::render(renderer, o, &[Layer::Overlay, Layer::Top]),
+                )
+            })
+            .unwrap_or_default();
+        // A moving shell sheet, visible layer surface or changed atlas invalidates
+        // the composed chrome. For an unobscured stationary app, reuse the KMS
+        // buffer's preserved contents and Smithay's per-surface damage history.
+        let stationary = lift.active_index().is_some()
+            && lift.progress == 0.
+            && shade == 0.
+            && input.drawer.position == 0.
+            && below.is_empty()
+            && above.is_empty();
+        let signature = (*panel, ui.revision, self.transform);
+        let preserve = stationary && self.previous == Some(signature);
+        self.previous = stationary.then_some(signature);
+        if !preserve || self.tracker.is_none() {
+            self.tracker = Some(
+                smithay::backend::renderer::damage::OutputDamageTracker::new(
+                    self.transform.invert().transform_size(size),
+                    1.,
+                    self.transform.invert(),
+                ),
+            );
+        }
+        let (changed, _) = self
+            .tracker
+            .as_mut()
+            .unwrap()
+            .damage_output(if preserve { self.age } else { 0 }, &elements)?;
+        self.damage = if preserve {
+            changed.cloned().unwrap_or_default()
+        } else {
+            vec![damage]
+        };
+        if !panel.handle.is_empty() && self.damage.iter().any(|r| r.overlaps(panel.handle)) {
+            self.damage.push(panel.handle);
+        }
+        let card_damage: Vec<_> = self
+            .damage
+            .iter()
+            .filter_map(|r| r.intersection(panel.app))
+            .collect();
+        let mut frame = renderer.render(
+            target,
+            self.transform.invert().transform_size(size),
+            self.transform,
+        )?;
         frame.clear(
             Color32F::new(13. / 255., 23. / 255., 31. / 255., 1.),
-            &[damage],
+            &self.damage,
         )?;
         let px = |dp: f64| (dp * a.scale).round() as i32;
         let workspace = if surfaces.is_empty() {
@@ -153,7 +250,8 @@ impl Scene {
                 blit(&mut frame, &ui.texture, a.height, src, dst, home as f32)?;
             }
         }
-        draw_render_elements(&mut frame, 1., &elements, &[panel.app])?;
+        draw_render_elements(&mut frame, panel.pixels_per_logical, &below, &[damage])?;
+        draw_render_elements(&mut frame, 1., &elements, &card_damage)?;
         // The suggestion row is the top of the same sheet as the catalog.
         // Moving this cached texture keeps the live cards underneath it.
         let shelf = f64::from(a.shelf()) * workspace;
@@ -164,11 +262,14 @@ impl Scene {
                 crate::panel::rect(panel.app.loc.x, panel.app.loc.y + a.ph - shown, a.pw, shown);
             blit(&mut frame, &ui.texture, a.height, src, dst, 1.)?;
         }
-        frame.draw_solid(
-            panel.status,
-            &[Rectangle::from_size(panel.status.size)],
-            Color32F::new(0.06, 0.10, 0.13, 1.),
-        )?;
+        draw_render_elements(&mut frame, panel.pixels_per_logical, &above, &[damage])?;
+        if self.damage.iter().any(|r| r.overlaps(panel.status)) {
+            frame.draw_solid(
+                panel.status,
+                &[Rectangle::from_size(panel.status.size)],
+                Color32F::new(0.06, 0.10, 0.13, 1.),
+            )?;
+        }
         let shown = (shade * panel.app.size.h as f64).round() as i32;
         if shown > 0 {
             let sample = crate::panel::rect(a.shade_x, a.shade_y, a.pw, shown);
@@ -176,69 +277,88 @@ impl Scene {
             dst.size.h = shown;
             blit(&mut frame, &ui.texture, a.height, sample, dst, 1.)?;
         }
-        let mut strip = |x: i32, y: i32, w: i32, h: i32, dst: Rect| -> Result<()> {
-            let px = |v: i32| (v as f64 * a.scale).round() as i32;
-            blit(
-                &mut frame,
-                &ui.texture,
-                a.height,
-                crate::panel::rect(px(x), px(y), px(x + w) - px(x), px(y + h) - px(y)),
-                dst,
-                1.,
-            )
-        };
-        strip(0, 0, 78, 32, panel.clock)?;
-        strip(90, 0, 102, 32, panel.indicators)?;
-        // The nested output has no physical hole, so show the panel occlusion.
-        strip(0, 64, 32, 32, panel.camera)?;
-        let adaptive = surfaces
+        if self
+            .damage
             .iter()
-            .enumerate()
-            .any(|(i, s)| visible.contains(&i) && crate::server::edge_to_edge(s))
-            && shown < panel.app.size.h
-            && shelf == 0.
-            && input.drawer.position == 0.;
-        let handle = panel.handle;
-        if adaptive {
-            // Copy just the row under the handle before drawing it. GLES reads from the lower left.
-            let y = handle.loc.y + handle.size.h / 2;
-            let y = if self.transform == Transform::Flipped180 {
-                size.h - 1 - y
-            } else {
-                y
+            .any(|r| r.overlaps(panel.status) || r.overlaps(panel.camera))
+        {
+            let mut strip = |x: i32, y: i32, w: i32, h: i32, dst: Rect| -> Result<()> {
+                let px = |v: i32| (v as f64 * a.scale).round() as i32;
+                blit(
+                    &mut frame,
+                    &ui.texture,
+                    a.height,
+                    crate::panel::rect(px(x), px(y), px(x + w) - px(x), px(y + h) - px(y)),
+                    dst,
+                    1.,
+                )
             };
-            frame.with_context(|gl| unsafe {
-                let mut read_buffer = 0;
-                let mut framebuffer = 0;
-                gl.GetIntegerv(ffi::READ_BUFFER, &mut read_buffer);
-                gl.GetIntegerv(ffi::READ_FRAMEBUFFER_BINDING, &mut framebuffer);
-                gl.ReadBuffer(if framebuffer == 0 {
-                    ffi::BACK
-                } else {
-                    ffi::COLOR_ATTACHMENT0
-                });
-                let mut previous = 0;
-                gl.GetIntegerv(ffi::TEXTURE_BINDING_2D, &mut previous);
-                gl.BindTexture(ffi::TEXTURE_2D, self.samples.tex_id());
-                gl.CopyTexSubImage2D(ffi::TEXTURE_2D, 0, 0, 0, handle.loc.x, y, width, 1);
-                gl.BindTexture(ffi::TEXTURE_2D, previous as u32);
-                gl.ReadBuffer(read_buffer as u32);
-            })?;
+            strip(0, 0, 78, 32, panel.clock)?;
+            strip(90, 0, 102, 32, panel.indicators)?;
+            // The nested output has no physical hole, so show the panel occlusion.
+            strip(0, 64, 32, 32, panel.camera)?;
         }
-        frame.render_texture_from_to(
-            &self.samples,
-            Rectangle::from_size(self.samples.size()).to_f64(),
-            handle,
-            &[Rectangle::from_size(handle.size)],
-            &[],
-            Transform::Normal,
-            1.,
-            Some(&self.program),
-            &[
-                Uniform::new("dimensions", (width as f32, handle.size.h as f32)),
-                Uniform::new("adaptive", f32::from(adaptive)),
-            ],
-        )?;
+        if !panel.handle.is_empty() && self.damage.iter().any(|r| r.overlaps(panel.handle)) {
+            let adaptive = surfaces
+                .iter()
+                .enumerate()
+                .any(|(i, s)| visible.contains(&i) && crate::server::edge_to_edge(s))
+                && shown < panel.app.size.h
+                && shelf == 0.
+                && input.drawer.position == 0.;
+            let handle = panel.handle;
+            if adaptive {
+                frame.with_context(|gl| unsafe {
+                    let mut read_buffer = 0;
+                    let mut framebuffer = 0;
+                    gl.GetIntegerv(ffi::READ_BUFFER, &mut read_buffer);
+                    gl.GetIntegerv(ffi::READ_FRAMEBUFFER_BINDING, &mut framebuffer);
+                    gl.ReadBuffer(if framebuffer == 0 {
+                        ffi::BACK
+                    } else {
+                        ffi::COLOR_ATTACHMENT0
+                    });
+                    let mut previous = 0;
+                    gl.GetIntegerv(ffi::TEXTURE_BINDING_2D, &mut previous);
+                    gl.BindTexture(ffi::TEXTURE_2D, self.samples.tex_id());
+                    gl.CopyTexSubImage2D(
+                        ffi::TEXTURE_2D,
+                        0,
+                        0,
+                        0,
+                        sample.loc.x,
+                        sample.loc.y,
+                        sample.size.w,
+                        sample.size.h,
+                    );
+                    gl.BindTexture(ffi::TEXTURE_2D, previous as u32);
+                    gl.ReadBuffer(read_buffer as u32);
+                })?;
+            }
+            frame.render_texture_from_to(
+                &self.samples,
+                Rectangle::from_size(self.samples.size()).to_f64(),
+                handle,
+                &[Rectangle::from_size(handle.size)],
+                &[],
+                Transform::Normal,
+                1.,
+                Some(&self.program),
+                &[
+                    Uniform::new("dimensions", (width as f32, handle.size.h as f32)),
+                    Uniform::new(
+                        "adaptive",
+                        if !adaptive {
+                            0.
+                        } else if sample.size.w == 1 {
+                            2.
+                        } else {
+                            1.
+                        },
+                    ),
+                ],
+            )?;
+        }
         let sync = frame.finish()?;
         Ok((visible, sync))
     }

@@ -73,7 +73,7 @@ impl App {
         apps.sort_by_cached_key(|a| a.name.to_lowercase());
         apps
     }
-    pub fn launch(&self, socket: &OsStr) -> Result<Child> {
+    pub fn launch(&self, socket: &OsStr, token: &str) -> Result<Child> {
         let mut cmd = Command::new(&self.argv[0]);
         // A running desktop instance accepts launches over its profile socket,
         // even when WAYLAND_DISPLAY points to our nested compositor.
@@ -107,6 +107,7 @@ impl App {
         }
         cmd.args(&self.argv[1..])
             .env("WAYLAND_DISPLAY", socket)
+            .env("XDG_ACTIVATION_TOKEN", token)
             .env_remove("WAYLAND_SOCKET")
             .env_remove("DISPLAY");
         if let Some(dir) = &self.directory {

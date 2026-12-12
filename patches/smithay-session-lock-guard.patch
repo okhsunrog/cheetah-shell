@@ -1,0 +1,8 @@
+--- a/src/wayland/session_lock/lock.rs
++++ b/src/wayland/session_lock/lock.rs
+@@ -182,4 +182,5 @@
+                 // Ensure session is locked.
+                 if !data.lock_status.load(Ordering::Relaxed) {
+                     lock.post_error(Error::InvalidUnlock, "Session is not locked.");
++                    return;
+                 }

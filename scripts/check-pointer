@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 artifacts=${1:?usage: scripts/check-pointer ARTIFACT_DIRECTORY}
 mkdir -p "$artifacts"
 artifacts=$(realpath "$artifacts")
-cargo build --locked --bin cheetah-shell --example frame-client --example test-pointer
+cargo build --locked --bin cheetah-shell --example frame-client --example test-pointer --example test-settings
 target=$(cargo metadata --no-deps --format-version 1 | jq -r .target_directory)
 runtime=$(mktemp -d "${XDG_RUNTIME_DIR:?}/cheetah-pointer.XXXXXXXX")
 export XDG_RUNTIME_DIR=$runtime SWAYSOCK=$runtime/ipc
@@ -24,6 +24,7 @@ shell_pid=
 cleanup() {
     if [[ -n $shell_pid ]]; then kill "$shell_pid" 2>/dev/null || true; fi
     if [[ -n $pointer_pid ]]; then kill "$pointer_pid" 2>/dev/null || true; fi
+    for pid in ${radio_pid:-} ${audio_pid:-} ${bus_pid:-}; do kill "$pid" 2>/dev/null || true; done
     kill "$host_pid" 2>/dev/null || true
     wait "$host_pid" 2>/dev/null || true
     rm -rf "$runtime"
@@ -62,25 +63,18 @@ cat > "$runtime/bin/launch-probe" <<PROBE
 echo "\$WAYLAND_DISPLAY" > "$runtime/launched-on"
 exec "$target/debug/examples/frame-client"
 PROBE
-cat > "$runtime/bin/nmcli" <<'STUB'
-#!/usr/bin/env bash
-case "${*: -1}" in
-    wifi) cat "$XDG_RUNTIME_DIR/radio" ;;
-    on) echo enabled > "$XDG_RUNTIME_DIR/radio" ;;
-    off) echo disabled > "$XDG_RUNTIME_DIR/radio" ;;
-esac
-STUB
-cat > "$runtime/bin/wpctl" <<'STUB'
-#!/usr/bin/env bash
-case "$1" in
-    get-volume) cat "$XDG_RUNTIME_DIR/volume" ;;
-    set-mute) echo 'Volume: 0.50 [MUTED]' > "$XDG_RUNTIME_DIR/volume" ;;
-esac
-STUB
-chmod +x "$runtime/bin/"*
+chmod +x "$runtime/bin/launch-probe"
 export PATH="$runtime/bin:$PATH"
-echo enabled > "$runtime/radio"
-echo 'Volume: 0.50' > "$runtime/volume"
+# Keep the real IPC client paths under test and isolate both services from the desktop.
+export DBUS_SYSTEM_BUS_ADDRESS="unix:path=$runtime/system-bus" PULSE_SERVER="unix:$runtime/pulse-test"
+dbus-daemon --session --nofork --address="$DBUS_SYSTEM_BUS_ADDRESS" >"$artifacts/test-bus.log" 2>&1 &
+bus_pid=$!
+for ((i=0;i<100;i++)); do [[ -S $runtime/system-bus ]] && break; sleep .03; done
+"$target/debug/examples/test-settings" >"$artifacts/radio.log" 2>&1 &
+radio_pid=$!
+pulseaudio --daemonize=no --exit-idle-time=-1 -n -L module-null-sink -L "module-native-protocol-unix socket=$runtime/pulse-test auth-anonymous=1" >"$artifacts/audio.log" 2>&1 &
+audio_pid=$!
+for ((i=0;i<100;i++)); do [[ -S $runtime/pulse-test ]] && break; sleep .03; done
 "$target/debug/cheetah-shell" -- "$target/debug/examples/frame-client" --pair >"$artifacts/shell.log" 2>&1 &
 shell_pid=$!
 # Wait for the mapped client, then for each expected transition. Sampling
@@ -126,10 +120,10 @@ await_frame shade-open shade 350,798
 await_frame settings-ready tile 85,155
 printf '%s\n' '95 182' press release >&3
 await_frame wifi-off inactive 85,155
-grep -qx disabled "$runtime/radio"
+busctl --address="$DBUS_SYSTEM_BUS_ADDRESS" get-property org.freedesktop.NetworkManager /org/freedesktop/NetworkManager org.freedesktop.NetworkManager WirelessEnabled | grep -qx 'b false'
 printf '%s\n' '294 182' press release >&3
 await_frame muted inactive 295,155
-grep -q MUTED "$runtime/volume"
+LC_ALL=C pactl get-sink-mute @DEFAULT_SINK@ | grep -qx "Mute: yes"
 printf '%s\n' '160 706' press '160 68' release >&3
 await_frame shade-closed blue 14,42
 printf '%s\n' '200 787' press '200 514' release >&3
@@ -181,7 +175,7 @@ echo 'Swipe-to-close and surviving sibling verified.'
 # Exercise a live atlas resize and the cutout on the side of the panel.
 swaymsg 'output HEADLESS-1 mode --custom 800x400' >/dev/null
 await_frame rotated blue 14,96
-printf '%s\n' '160 12' press '160 369' release >&3
+printf '%s\n' '160 12' press '160 734' release >&3
 await_frame shade-landscape shade 350,315
 echo 'Shade drag, Wi-Fi, mute, search and launch verified.'
 

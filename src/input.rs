@@ -1,8 +1,8 @@
 use crate::{gesture::Lift, sheet::Sheet};
 use smithay::backend::{
     input::{
-        AbsolutePositionEvent, ButtonState, InputEvent, KeyState, KeyboardKeyEvent,
-        PointerButtonEvent, TouchEvent, TouchSlot,
+        AbsolutePositionEvent, ButtonState, Event, InputBackend, InputEvent, KeyState,
+        KeyboardKeyEvent, Keycode, PointerButtonEvent, TouchEvent, TouchSlot,
     },
     winit::WinitEvent,
 };
@@ -19,9 +19,17 @@ pub enum Layer {
 pub enum ShellEvent {
     Tap([f64; 2], Layer, bool),
     Page(i32),
+    Volume(i32),
     Key(String),
 }
-pub enum ClientPointer {
+pub enum ClientEvent {
+    TouchDown(TouchSlot, [f64; 2], u32),
+    TouchMotion(TouchSlot, [f64; 2], u32),
+    TouchUp(TouchSlot, u32),
+    TouchFrame,
+    TouchCancel,
+    Key(Keycode, KeyState, u32),
+    Back(u32),
     Motion([f64; 2]),
     Leave,
     Button(ButtonState),
@@ -50,16 +58,26 @@ pub struct Input {
     pub pins_top: f64,
     pub pins_height: f64,
     pub events: Vec<ShellEvent>,
-    pub client_events: Vec<ClientPointer>,
+    pub client_events: Vec<ClientEvent>,
     pub handle_x: [f64; 2],
     pub viewport: [f64; 4],
+    pub layers: Vec<[f64; 4]>,
     pointer: [f64; 2],
     touch_slot: Option<TouchSlot>,
+    app_slots: Vec<TouchSlot>,
+    back_start: Option<[f64; 2]>,
     contact: Option<Contact>,
     moved: bool,
     pub handle_top: f64,
     pub client_height: f64,
     pub redraw: bool,
+    pub activity: bool,
+    pub access: Vec<crate::accessibility::Event>,
+    pub locked: bool,
+    pub orientation: crate::panel::Rotation,
+    pub rotation_locked: bool,
+    pub touch_transform: smithay::utils::Transform,
+    pub power_toggle: bool,
     pub touch_time_us: Option<u64>,
     pub close: bool,
 }
@@ -76,26 +94,44 @@ impl Input {
             client_events: vec![],
             handle_x: [0., 1.],
             viewport: [0., 0., 1., 1.],
+            layers: Vec::new(),
             pointer: [0.; 2],
             touch_slot: None,
+            app_slots: vec![],
+            back_start: None,
             contact: None,
             moved: false,
             handle_top: 1.,
             client_height: 1.,
             redraw: true,
+            activity: false,
+            access: vec![],
+            locked: false,
+            orientation: crate::panel::Rotation::Upright,
+            rotation_locked: false,
+            touch_transform: smithay::utils::Transform::Normal,
+            power_toggle: false,
             touch_time_us: None,
             close: false,
         }
     }
     fn content(&self, x: f64, y: f64) -> [f64; 2] {
+        let p = self.touch_transform.transform_point_in(
+            smithay::utils::Point::<_, smithay::utils::Logical>::from((x, y)),
+            &(1., 1.).into(),
+        );
+        let (x, y) = (p.x, p.y);
         let [l, t, w, h] = self.viewport;
         [(x - l) / w, (y - t) / h]
     }
     fn over_app(&self, p: [f64; 2]) -> bool {
-        self.lift.active_index().is_some()
+        (self
+            .layers
+            .iter()
+            .any(|r| (r[0]..r[2]).contains(&p[0]) && (r[1]..r[3]).contains(&p[1]))
+            || (self.lift.active_index().is_some() && p[1] < self.client_height))
             && self.shade.position == 0.
             && self.drawer.position == 0.
-            && p[1] < self.client_height
             && p.iter().all(|v| (0. ..=1.).contains(v))
     }
     fn on_handle(&self, p: [f64; 2]) -> bool {
@@ -108,7 +144,7 @@ impl Input {
         self.moved = false;
         self.contact = Some(if p[1] < 0. || self.shade.captures(p[1]) {
             let open = self.shade.position >= 0.99;
-            self.client_events.push(ClientPointer::Leave);
+            self.client_events.push(ClientEvent::Leave);
             self.shade.begin(p[1], now);
             Contact::Shade { start: p, open }
         } else if self
@@ -128,15 +164,15 @@ impl Input {
             }
         } else if self.over_app(p) && p[1] < self.handle_top {
             self.client_events.extend([
-                ClientPointer::Motion(p),
-                ClientPointer::Button(ButtonState::Pressed),
+                ClientEvent::Motion(p),
+                ClientEvent::Button(ButtonState::Pressed),
             ]);
             Contact::Client
         } else {
             // Keep bottom-edge drags for navigation, including those starting
             // beside the handle. A stationary tap there belongs to the client.
             let tap_at = (self.over_app(p) && !self.on_handle(p)).then_some(p);
-            self.client_events.push(ClientPointer::Leave);
+            self.client_events.push(ClientEvent::Leave);
             self.lift.down(p[0], p[1], now);
             Contact::Navigation { tap_at }
         });
@@ -163,7 +199,7 @@ impl Input {
                 start
             }
             Some(Contact::Client) => {
-                self.client_events.push(ClientPointer::Motion(p));
+                self.client_events.push(ClientEvent::Motion(p));
                 return;
             }
             Some(Contact::Navigation { tap_at }) => {
@@ -177,9 +213,9 @@ impl Input {
             None => {
                 self.client_events
                     .push(if self.over_app(p) && !self.on_handle(p) {
-                        ClientPointer::Motion(p)
+                        ClientEvent::Motion(p)
                     } else {
-                        ClientPointer::Leave
+                        ClientEvent::Leave
                     });
                 return;
             }
@@ -233,65 +269,145 @@ impl Input {
                 self.lift.up(now);
                 if tap_at.is_some() && !self.moved {
                     self.client_events.extend([
-                        ClientPointer::Motion(p),
-                        ClientPointer::Button(ButtonState::Pressed),
-                        ClientPointer::Button(ButtonState::Released),
+                        ClientEvent::Motion(p),
+                        ClientEvent::Button(ButtonState::Pressed),
+                        ClientEvent::Button(ButtonState::Released),
                     ]);
                 }
             }
             Some(Contact::Client) => self
                 .client_events
-                .push(ClientPointer::Button(ButtonState::Released)),
+                .push(ClientEvent::Button(ButtonState::Released)),
             None => {}
         }
         self.redraw = true;
     }
-    fn cancel(&mut self, now: Instant) {
-        self.client_events.push(ClientPointer::Leave);
+    pub fn cancel(&mut self, now: Instant) {
+        self.client_events.push(ClientEvent::Leave);
         match self.contact.take() {
             Some(Contact::Client) => self
                 .client_events
-                .push(ClientPointer::Button(ButtonState::Released)),
+                .push(ClientEvent::Button(ButtonState::Released)),
             Some(Contact::Shade { .. }) => self.shade.cancel(now),
             Some(Contact::Launcher { .. }) => self.drawer.cancel(now),
             Some(Contact::Navigation { .. }) => self.lift.cancel(),
             _ => {}
         }
         self.touch_slot = None;
+        if !self.app_slots.is_empty() {
+            self.client_events.push(ClientEvent::TouchCancel);
+        }
+        self.app_slots.clear();
+        self.back_start = None;
         self.redraw = true;
     }
+    fn touch_input<B: InputBackend>(&mut self, event: InputEvent<B>) {
+        let now = Instant::now();
+        match event {
+            InputEvent::TouchDown { event } => {
+                self.touch_time_us = Some(event.time());
+                let slot = event.slot();
+                let p = self.content(event.x_transformed(1), event.y_transformed(1));
+                if self.locked
+                    || !self.app_slots.is_empty()
+                    || (self.contact.is_none()
+                        && self.touch_slot.is_none()
+                        && self.over_app(p)
+                        && p[1] < self.handle_top)
+                {
+                    self.back_start = (!self.locked
+                        && self.app_slots.is_empty()
+                        && (p[0] < 0.045 || p[0] > 0.955))
+                        .then_some(p);
+                    self.app_slots.push(slot);
+                    self.client_events
+                        .push(ClientEvent::TouchDown(slot, p, event.time_msec()));
+                } else if self.touch_slot.is_none() && self.contact.is_none() {
+                    self.touch_slot = Some(slot);
+                    self.pointer = p;
+                    self.down(p, now);
+                }
+            }
+            InputEvent::TouchMotion { event } => {
+                self.touch_time_us = Some(event.time());
+                let slot = event.slot();
+                let p = self.content(event.x_transformed(1), event.y_transformed(1));
+                if self.app_slots.contains(&slot) {
+                    if let Some(start) = self.back_start {
+                        let inward = (p[0] - start[0]) * if start[0] < 0.5 { 1. } else { -1. };
+                        if (p[1] - start[1]).abs() > 0.04 {
+                            self.back_start = None;
+                        } else if inward > 0.15 {
+                            self.client_events.extend([
+                                ClientEvent::TouchCancel,
+                                ClientEvent::Back(event.time_msec()),
+                            ]);
+                            self.back_start = None;
+                            self.app_slots.clear();
+                            return;
+                        }
+                    }
+                    self.client_events
+                        .push(ClientEvent::TouchMotion(slot, p, event.time_msec()));
+                } else if self.touch_slot == Some(slot) {
+                    self.pointer = p;
+                    self.motion(p, now);
+                }
+            }
+            InputEvent::TouchUp { event } => {
+                self.touch_time_us = Some(event.time());
+                let slot = event.slot();
+                if let Some(i) = self.app_slots.iter().position(|s| *s == slot) {
+                    self.app_slots.swap_remove(i);
+                    self.back_start = None;
+                    self.client_events
+                        .push(ClientEvent::TouchUp(slot, event.time_msec()));
+                } else if self.touch_slot == Some(slot) {
+                    self.touch_slot = None;
+                    self.up(now);
+                    self.client_events.push(ClientEvent::Leave);
+                }
+            }
+            InputEvent::TouchCancel { .. } => self.cancel(now),
+            InputEvent::TouchFrame { .. } => {
+                self.client_events.push(ClientEvent::TouchFrame);
+                return;
+            }
+            _ => return,
+        }
+        self.redraw = true;
+    }
+
     #[cfg(feature = "phone")]
     pub fn hardware(
         &mut self,
         event: InputEvent<smithay::backend::libinput::LibinputInputBackend>,
     ) {
-        use smithay::backend::input::Event;
-        let now = Instant::now();
-        match event {
-            InputEvent::TouchDown { event } if self.touch_slot.is_none() => {
-                self.touch_time_us = Some(event.time());
-                self.touch_slot = Some(event.slot());
-                self.pointer = self.content(event.x_transformed(1), event.y_transformed(1));
-                self.down(self.pointer, now);
+        self.activity = true;
+        if let InputEvent::Keyboard { event } = event {
+            let code = event.key_code().raw();
+            if (122..=124).contains(&code) {
+                if event.state() == KeyState::Pressed {
+                    match code {
+                        124 => self.power_toggle = !self.power_toggle,
+                        122 => self.events.push(ShellEvent::Volume(-1)),
+                        _ => self.events.push(ShellEvent::Volume(1)),
+                    }
+                }
+                return;
             }
-            InputEvent::TouchMotion { event } if self.touch_slot == Some(event.slot()) => {
-                self.touch_time_us = Some(event.time());
-                self.pointer = self.content(event.x_transformed(1), event.y_transformed(1));
-                self.motion(self.pointer, now);
-            }
-            InputEvent::TouchUp { event } if self.touch_slot == Some(event.slot()) => {
-                self.touch_time_us = Some(event.time());
-                self.touch_slot = None;
-                self.up(now);
-                self.client_events.push(ClientPointer::Leave);
-            }
-            InputEvent::TouchCancel { .. } => self.cancel(now),
-            _ => return,
+            self.client_events.push(ClientEvent::Key(
+                event.key_code(),
+                event.state(),
+                event.time_msec(),
+            ));
+        } else {
+            self.touch_input(event);
         }
-        self.redraw = true;
     }
     pub fn handle(&mut self, event: WinitEvent) {
         let now = Instant::now();
+        self.activity |= matches!(event, WinitEvent::Input(_));
         let old = (
             self.drawer.position,
             self.shade.position,
@@ -303,31 +419,13 @@ impl Input {
             WinitEvent::Focus(false) => self.cancel(now),
             WinitEvent::Resized { .. } => self.cancel(now),
             WinitEvent::Redraw => self.redraw = true,
-            WinitEvent::Input(InputEvent::TouchDown { event })
-                if self.touch_slot.is_none() && self.contact.is_none() =>
-            {
-                self.touch_slot = Some(event.slot());
-                self.pointer = self.content(event.x_transformed(1), event.y_transformed(1));
-                self.down(self.pointer, now);
-            }
-            WinitEvent::Input(InputEvent::TouchMotion { event })
-                if self.touch_slot == Some(event.slot()) =>
-            {
-                self.pointer = self.content(event.x_transformed(1), event.y_transformed(1));
-                self.motion(self.pointer, now);
-            }
-            WinitEvent::Input(InputEvent::TouchUp { event })
-                if self.touch_slot == Some(event.slot()) =>
-            {
-                self.touch_slot = None;
-                self.up(now);
-                self.client_events.push(ClientPointer::Leave);
-            }
-            WinitEvent::Input(InputEvent::TouchCancel { event })
-                if self.touch_slot == Some(event.slot()) =>
-            {
-                self.cancel(now)
-            }
+            WinitEvent::Input(
+                event @ (InputEvent::TouchDown { .. }
+                | InputEvent::TouchMotion { .. }
+                | InputEvent::TouchUp { .. }
+                | InputEvent::TouchCancel { .. }
+                | InputEvent::TouchFrame { .. }),
+            ) => self.touch_input(event),
             WinitEvent::Input(InputEvent::PointerMotionAbsolute { event })
                 if self.touch_slot.is_none() =>
             {
@@ -342,6 +440,28 @@ impl Input {
                 } else {
                     self.up(now)
                 }
+            }
+            WinitEvent::Input(InputEvent::Keyboard { event })
+                if matches!(
+                    event.logical_key,
+                    Key::Named(NamedKey::AudioVolumeDown | NamedKey::AudioVolumeUp)
+                ) =>
+            {
+                if event.state() == KeyState::Pressed {
+                    let step = if event.logical_key == Key::Named(NamedKey::AudioVolumeUp) {
+                        1
+                    } else {
+                        -1
+                    };
+                    self.events.push(ShellEvent::Volume(step));
+                }
+            }
+            WinitEvent::Input(InputEvent::Keyboard { event }) if self.over_app([0.5, 0.5]) => {
+                self.client_events.push(ClientEvent::Key(
+                    event.key_code(),
+                    event.state(),
+                    event.time_msec(),
+                ));
             }
             WinitEvent::Input(InputEvent::Keyboard { event })
                 if event.state() == KeyState::Pressed =>
@@ -402,10 +522,10 @@ mod tests {
         assert!(matches!(
             input.client_events.as_slice(),
             [
-                ClientPointer::Leave,
-                ClientPointer::Motion([0.91, 0.98]),
-                ClientPointer::Button(ButtonState::Pressed),
-                ClientPointer::Button(ButtonState::Released)
+                ClientEvent::Leave,
+                ClientEvent::Motion([0.91, 0.98]),
+                ClientEvent::Button(ButtonState::Pressed),
+                ClientEvent::Button(ButtonState::Released)
             ]
         ));
 
@@ -416,7 +536,7 @@ mod tests {
         input.up(now);
         assert!(matches!(
             input.client_events.as_slice(),
-            [ClientPointer::Leave]
+            [ClientEvent::Leave]
         ));
     }
 
@@ -432,11 +552,11 @@ mod tests {
         assert!(matches!(
             input.client_events.as_slice(),
             [
-                ClientPointer::Motion([0.9, 0.8]),
-                ClientPointer::Button(ButtonState::Pressed),
-                ClientPointer::Motion([0.8, 0.7]),
-                ClientPointer::Leave,
-                ClientPointer::Button(ButtonState::Released)
+                ClientEvent::Motion([0.9, 0.8]),
+                ClientEvent::Button(ButtonState::Pressed),
+                ClientEvent::Motion([0.8, 0.7]),
+                ClientEvent::Leave,
+                ClientEvent::Button(ButtonState::Released)
             ]
         ));
     }

@@ -1,3 +1,4 @@
+use cheetah_look::Spring;
 use std::{
     collections::VecDeque,
     time::{Duration, Instant},
@@ -27,30 +28,6 @@ struct Grab {
     card: Option<usize>,
     axis: Axis,
     held: bool,
-}
-
-#[derive(Default)]
-struct Spring {
-    target: f64,
-    velocity: f64,
-}
-
-impl Spring {
-    // Exact critically damped step. Finger velocity is in axis units per second.
-    fn step(&mut self, value: &mut f64, dt: f64) -> bool {
-        let delta = *value - self.target;
-        let rate = self.velocity + 22. * delta;
-        let decay = (-22. * dt).exp();
-        *value = self.target + (delta + rate * dt) * decay;
-        self.velocity = (self.velocity - 22. * rate * dt) * decay;
-        if (*value - self.target).abs() < 0.0005 && self.velocity.abs() < 0.01 {
-            *value = self.target;
-            self.velocity = 0.;
-            false
-        } else {
-            true
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

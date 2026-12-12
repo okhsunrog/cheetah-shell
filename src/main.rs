@@ -1,10 +1,13 @@
+mod accessibility;
 mod backend;
 mod capture;
 mod gesture;
 mod panel;
 #[cfg(feature = "phone")]
 mod phone;
+mod protocols;
 mod scene;
+mod sensor;
 mod server;
 mod shell_ui;
 mod status;
@@ -13,6 +16,8 @@ use anyhow::{Context, Result, anyhow, ensure};
 use capture::Capture;
 mod input;
 mod launcher;
+mod layers;
+mod lock;
 mod session;
 mod settings;
 mod sheet;
@@ -123,25 +128,44 @@ fn main() -> Result<()> {
     } else {
         backend::Backend::nested(attributes, &handle)?
     };
-    let layout = |size: smithay::utils::Size<i32, smithay::utils::Physical>| {
-        panel::Panel::new(
-            size,
-            forced_rotation.unwrap_or(if size.w > size.h {
-                panel::Rotation::Right
-            } else {
-                panel::Rotation::Upright
-            }),
-        )
+    if native && forced_rotation.is_none() {
+        sensor::listen(&handle)?;
+    }
+    let display_transform = |rotation: panel::Rotation| {
+        if native {
+            rotation.transform()
+        } else {
+            smithay::utils::Transform::Normal
+        }
     };
-    let initial = shell_ui::Atlas::new(&layout(backend.size()));
-    let mut bar = shell_ui::render_bar(backend.renderer(), initial)?;
+    let layout = |size: smithay::utils::Size<i32, smithay::utils::Physical>, rotation| {
+        panel::Panel::new(display_transform(rotation).transform_size(size), rotation)
+    };
+    let mut rotation = forced_rotation.unwrap_or(if backend.size().w > backend.size().h {
+        panel::Rotation::Right
+    } else {
+        panel::Rotation::Upright
+    });
+    let initial = shell_ui::Atlas::new(&layout(backend.size(), rotation));
+    let mut bar = shell_ui::render_bar(backend.renderer(), initial, &handle)?;
     let mut scene = scene::Scene::new(backend.renderer())?;
     let mut session = session::Session::default();
     let mut display = Display::<Server>::new()?;
     let mut dh = display.handle();
-    let mut server = Server::new(&dh, backend.renderer())?;
+    let mut protocol_events = EventLoop::try_new()?;
+    let scanout = match &backend {
+        #[cfg(feature = "phone")]
+        backend::Backend::Phone(phone) => Some(phone.scanout_formats()?),
+        backend::Backend::Nested(_) => None,
+    };
+    let mut server = Server::new(&dh, backend.renderer(), protocol_events.handle(), scanout)?;
     server.reload_edge_apps();
     if native {
+        server.lock_manager = Some(
+            smithay::wayland::session_lock::SessionLockManagerState::new::<Server, _>(&dh, |_| {
+                true
+            }),
+        );
         smithay::wayland::presentation::PresentationState::new::<Server>(
             &dh,
             smithay::utils::Clock::<smithay::utils::Monotonic>::new().id() as u32,
@@ -163,14 +187,14 @@ fn main() -> Result<()> {
         },
     );
     let mut output_size = backend.size();
-    let configure_output = |size, refresh| {
+    let configure_output = |size, refresh, rotation| {
         let mode = OutputMode { size, refresh };
         let old_mode = output.current_mode();
         output.change_current_state(
             Some(mode),
-            None,
+            Some(display_transform(rotation)),
             Some(smithay::output::Scale::Fractional(
-                layout(size).pixels_per_logical,
+                layout(size, rotation).pixels_per_logical,
             )),
             None,
         );
@@ -179,9 +203,29 @@ fn main() -> Result<()> {
             output.delete_mode(old);
         }
     };
-    server.configure_work_area(&layout(output_size));
-    configure_output(output_size, backend.refresh());
+    server.configure_work_area(&layout(output_size, rotation));
+    configure_output(output_size, backend.refresh(), rotation);
     output.create_global::<Server>(&dh);
+    scene.output = Some(output.clone());
+    server.output = Some(output.clone());
+    let _keyboard = Spawned(if native {
+        match Command::new("squeekboard")
+            .env("WAYLAND_DISPLAY", &socket)
+            .env_remove("WAYLAND_SOCKET")
+            .spawn()
+        {
+            Ok(child) => {
+                server.keyboard_pid = Some(child.id() as i32);
+                Some(child)
+            }
+            Err(e) => {
+                tracing::warn!(%e, "start on-screen keyboard");
+                None
+            }
+        }
+    } else {
+        None
+    });
     let _child = Spawned(if let Some((program, args)) = command.split_first() {
         Some(
             Command::new(program)
@@ -195,7 +239,7 @@ fn main() -> Result<()> {
         None
     });
 
-    for fd in [listener.as_fd(), display.as_fd()] {
+    for fd in [listener.as_fd(), display.as_fd(), protocol_events.as_fd()] {
         handle
             .insert_source(
                 Generic::new(fd.try_clone_to_owned()?, Interest::READ, Mode::Level),
@@ -240,24 +284,39 @@ fn main() -> Result<()> {
         .min();
         let wait = next_status.saturating_duration_since(Instant::now());
         events.dispatch(Some(timeout.unwrap_or(wait).min(wait)), &mut input)?;
+        if std::mem::take(&mut input.power_toggle) {
+            backend.toggle_power()?;
+            input.redraw = true;
+        }
+        protocol_events.dispatch(Duration::ZERO, &mut server)?;
+        if std::mem::take(&mut input.activity) {
+            server.notify_activity();
+        }
+        for e in input.access.drain(..) {
+            bar.access_event(e, server.lock.held());
+        }
         for event in input.client_events.drain(..) {
-            let event = match event {
-                input::ClientPointer::Motion([x, y]) => {
-                    input::ClientPointer::Motion([x, y / input.client_height])
-                }
-                other => other,
-            };
-            server.client_pointer(event, start.elapsed().as_millis() as u32);
+            server.client_event(event, start.elapsed().as_millis() as u32);
         }
         if Instant::now() >= next_status {
+            server
+                .activation
+                .retain_tokens(|_, t| t.timestamp.elapsed().as_secs() < 10);
             input.redraw |= server.reload_edge_apps();
             input.redraw |= bar.refresh(backend.renderer())?;
             next_status = Instant::now() + Duration::from_secs(5);
         }
         input.redraw |= input.drawer.tick(Instant::now());
         input.redraw |= input.shade.tick(Instant::now());
-        input.redraw |=
-            session.update(&mut bar, &mut input, &surfaces, &socket, backend.renderer())?;
+        input.redraw |= !server.lock.held()
+            && session.update(
+                &mut bar,
+                &mut input,
+                &surfaces,
+                &socket,
+                backend.renderer(),
+                &mut server.activation,
+            )?;
         input.redraw |= input.lift.animate(Instant::now());
         if let Some(index) = input.lift.close_request.take()
             && let Some(surface) = surfaces.get(index)
@@ -273,6 +332,14 @@ fn main() -> Result<()> {
         }
         server.accept(&listener, &mut dh)?;
         display.dispatch_clients(&mut server)?;
+        if input.locked != server.lock.held() {
+            scene.invalidate();
+            input.cancel(Instant::now());
+            input.events.clear();
+            input.client_events.clear();
+            input.locked = server.lock.held();
+            input.redraw = true;
+        }
         server.import_buffers(backend.renderer());
         display.flush_clients()?;
         let committed = std::mem::take(&mut server.dirty);
@@ -288,12 +355,29 @@ fn main() -> Result<()> {
         if size.w == 0 || size.h == 0 {
             continue;
         }
-        if size != output_size {
-            configure_output(size, backend.refresh());
+        let next_rotation = forced_rotation.unwrap_or(if native {
+            if input.rotation_locked {
+                rotation
+            } else {
+                input.orientation
+            }
+        } else if size.w > size.h {
+            panel::Rotation::Right
+        } else {
+            panel::Rotation::Upright
+        });
+        if size != output_size || rotation != next_rotation {
+            rotation = next_rotation;
+            configure_output(size, backend.refresh(), rotation);
+            smithay::desktop::layer_map_for_output(&output).arrange();
+
             output_size = size;
         }
         let damage = Rectangle::from_size(size);
-        let panel = layout(size);
+        let mut panel = layout(size, rotation);
+        layers::layout(&output, &mut panel, &mut input.layers);
+        input.touch_transform = display_transform(rotation);
+        let size = panel.output_size;
         bar.resize(shell_ui::Atlas::new(&panel), backend.renderer())?;
         input.shelf_fraction = bar.atlas.shelf() as f64 / panel.app.size.h as f64;
         input.pins_top = bar.atlas.pins_top() as f64 / panel.app.size.h as f64;
@@ -310,7 +394,46 @@ fn main() -> Result<()> {
             panel.app.size.h as f64 / size.h as f64,
         ];
         server.configure_work_area(&panel);
+        bar.access.update(&input, panel, bar.atlas);
+        if server.lock.held() {
+            input.events.clear();
+            let transform = display_transform(rotation).invert();
+            let mode = backend.size();
+            let (renderer, mut target, _) = backend.bind()?;
+            let sync = server.lock.draw(
+                renderer,
+                &mut target,
+                mode,
+                transform,
+                panel.pixels_per_logical,
+            )?;
+            drop(target);
+            let mut feedback = OutputPresentationFeedback::new(&output);
+            if let Some(surface) = server.lock.surface() {
+                take_presentation_feedback_surface_tree(
+                    surface,
+                    &mut feedback,
+                    |_, _| Some(output.clone()),
+                    |_, _| {
+                        smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind::empty()
+                    },
+                );
+                send_frames_surface_tree(surface, &output, start.elapsed(), None, |_, _| {
+                    Some(output.clone())
+                });
+            }
+            backend.submit(
+                &[damage],
+                sync,
+                feedback,
+                input.touch_time_us.take(),
+                server.lock.confirmation.take(),
+            )?;
+            display.flush_clients()?;
+            continue;
+        }
         let mapped = server.surfaces();
+        scene.dialogs.clone_from(&server.dialogs);
         if mapped != surfaces {
             for surface in surfaces.iter().filter(|s| !mapped.contains(s)) {
                 output.leave(surface);
@@ -334,6 +457,15 @@ fn main() -> Result<()> {
             input.lift.reconcile(mapped.len(), shift);
             surfaces = mapped;
         }
+        if let Some(surface) = server.activation_target.as_ref() {
+            if let Some(i) = surfaces.iter().position(|s| s == surface) {
+                input.lift.open_app(i, Instant::now());
+                input.drawer = Default::default();
+                server.activation_target = None;
+            } else if !smithay::reexports::wayland_server::Resource::is_alive(surface) {
+                server.activation_target = None;
+            }
+        }
         if session.focus_launch(&surfaces, &dh, &mut input, &mut bar) {
             bar.bar.set_launch_message("".into());
             bar.paint(backend.renderer())?;
@@ -348,9 +480,38 @@ fn main() -> Result<()> {
             input.lift.progress =
                 0.5 - 0.5 * (bench_frames.len() as f64 * std::f64::consts::TAU / 120.).cos();
         }
-        scene.transform = backend.transform();
-        let (renderer, mut target) = backend.bind()?;
-        let (visible, sync) = scene.draw(renderer, &mut target, &surfaces, &bar, &input, &panel)?;
+        scene.transform = if native {
+            display_transform(rotation).invert()
+        } else {
+            backend.transform()
+        };
+        let immersive = active.is_some_and(|s| server.fullscreen.contains(s))
+            && input.shade.position == 0.
+            && input.drawer.position == 0.;
+        #[cfg(feature = "phone")]
+        if immersive
+            && rotation == panel::Rotation::Upright
+            && !bench
+            && capture.is_none()
+            && input.layers.is_empty()
+            && let (Some(root), backend::Backend::Phone(phone)) = (active, &mut backend)
+            && !server.dialogs.contains_key(root)
+            && phone.try_scanout(root, &output, input.touch_time_us)
+        {
+            scene.invalidate();
+            input.touch_time_us = None;
+            server.update_inhibitors(&[root]);
+            send_frames_surface_tree(root, &output, start.elapsed(), None, |_, _| {
+                Some(output.clone())
+            });
+            display.flush_clients()?;
+            continue;
+        }
+        let scene_panel = if immersive { panel.fullscreen() } else { panel };
+        let (renderer, mut target, age) = backend.bind()?;
+        scene.age = age;
+        let (visible, sync) =
+            scene.draw(renderer, &mut target, &surfaces, &bar, &input, &scene_panel)?;
         let mapping = if capture.is_some() && committed && !visible.is_empty() {
             Some(renderer.copy_framebuffer(
                 &target,
@@ -361,10 +522,21 @@ fn main() -> Result<()> {
             None
         };
         drop(target);
+        server.update_inhibitors(&visible.iter().map(|&i| &surfaces[i]).collect::<Vec<_>>());
         let mut feedback = OutputPresentationFeedback::new(&output);
+        let mut trees = Vec::new();
         for &idx in &visible {
+            for (window, _) in server::window_stack(&surfaces[idx], &server.dialogs) {
+                trees.extend(
+                    smithay::desktop::PopupManager::popups_for_surface(&window)
+                        .map(|(p, _)| p.wl_surface().clone()),
+                );
+                trees.push(window);
+            }
+        }
+        for tree in &trees {
             take_presentation_feedback_surface_tree(
-                &surfaces[idx],
+                tree,
                 &mut feedback,
                 |_, _| Some(output.clone()),
                 |_, _| {
@@ -372,7 +544,16 @@ fn main() -> Result<()> {
                 },
             );
         }
-        backend.submit(damage, sync, feedback, input.touch_time_us.take())?;
+        for layer in smithay::desktop::layer_map_for_output(&output).layers() {
+            layer.take_presentation_feedback(&mut feedback, |_,_| Some(output.clone()), |_,_| smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind::empty());
+            layer.send_frame(&output, start.elapsed(), None, |_, _| Some(output.clone()));
+        }
+        let damage = if native && rotation != panel::Rotation::Upright {
+            std::slice::from_ref(&damage)
+        } else {
+            &scene.damage
+        };
+        backend.submit(damage, sync, feedback, input.touch_time_us.take(), None)?;
         if bench && committed && !visible.is_empty() {
             let now = Instant::now();
             if let Some(last) = previous_submit.replace(now) {
@@ -404,8 +585,8 @@ fn main() -> Result<()> {
                 input.lift.motion(0.5, 0.87, Instant::now());
             }
         }
-        for index in visible {
-            send_frames_surface_tree(&surfaces[index], &output, start.elapsed(), None, |_, _| {
+        for tree in trees {
+            send_frames_surface_tree(&tree, &output, start.elapsed(), None, |_, _| {
                 Some(output.clone())
             });
         }

@@ -22,6 +22,7 @@
           patches = [
             ./patches/smithay-winit-keyboard.patch
             ./patches/smithay-winit-touch-coordinates.patch
+            ./patches/smithay-session-lock-guard.patch
             ./patches/smithay-build-warnings.patch
           ];
         };
@@ -30,7 +31,7 @@
           src = vulkan-renderer;
           patches = [ ./patches/vulkan-renderer-c-char.patch ./patches/vulkan-renderer-poll.patch ];
         };
-        graphics = with pkgs; [ fontconfig wayland libinput seatd systemd libxkbcommon libglvnd libdrm libgbm vulkan-loader ];
+        graphics = with pkgs; [ fontconfig wayland libpulseaudio libinput seatd systemd libxkbcommon libglvnd libdrm libgbm vulkan-loader ];
       in {
         package = pkgs.rustPlatform.buildRustPackage {
           pname = "cheetah-shell";
@@ -51,7 +52,7 @@
           meta.mainProgram = "cheetah-shell";
         };
         shell = pkgs.mkShell {
-          packages = with pkgs; [ cargo rustc rustfmt clippy pkg-config jq just weston sway grim imagemagick wtype ] ++ graphics;
+          packages = with pkgs; [ cargo rustc rustfmt clippy pkg-config jq just weston sway grim imagemagick wtype dbus pulseaudio ] ++ graphics;
           LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath graphics;
           shellHook = ''
             if [ -f Cargo.toml ] && [ -f patches/slint-femtovg-framebuffer.patch ]; then

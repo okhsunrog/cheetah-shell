@@ -15,6 +15,18 @@ pub enum Rotation {
     Left,
 }
 
+impl Rotation {
+    pub fn transform(self) -> smithay::utils::Transform {
+        use smithay::utils::Transform;
+        match self {
+            Self::Upright => Transform::Normal,
+            Self::Right => Transform::_90,
+            Self::Down => Transform::_180,
+            Self::Left => Transform::_270,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub struct Panel {
     pub output_size: Size<i32, Physical>,
@@ -25,16 +37,26 @@ pub struct Panel {
     pub indicators: Rect,
     pub handle: Rect,
     pub navigation_height: i32,
+    pub layer_inset: i32,
     pub camera: Rect,
 }
 
 impl Panel {
+    pub fn fullscreen(mut self) -> Self {
+        self.app = Rectangle::from_size(self.output_size);
+        self.navigation_height = 0;
+        self.status = Rect::default();
+        self.camera = Rect::default();
+        self.handle = Rect::default();
+        self
+    }
     pub fn client_height(&self, edge_to_edge: bool) -> i32 {
-        if edge_to_edge {
-            self.app.size.h
+        let nav = if edge_to_edge {
+            0
         } else {
-            (self.app.size.h - self.navigation_height).max(1)
-        }
+            self.navigation_height
+        };
+        (self.app.size.h - nav.max(self.layer_inset)).max(1)
     }
     pub fn new(size: Size<i32, Physical>, rotation: Rotation) -> Self {
         let (w, h) = (size.w, size.h);
@@ -113,6 +135,7 @@ impl Panel {
         Self {
             output_size: size,
             navigation_height: dp(24.),
+            layer_inset: 0,
             pixels_per_logical: density,
             app: rect(
                 left,

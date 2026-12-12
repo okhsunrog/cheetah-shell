@@ -18,7 +18,8 @@ void main() {
     float lightSamples = 0.0;
     if (adaptive > 0.5) {
         for (int i = 0; i < 9; i++) {
-            vec3 rgb = texture2D(tex, vec2((float(i) + 0.5) / 9.0, 0.5)).rgb;
+            float t = (float(i) + 0.5) / 9.0;
+            vec3 rgb = texture2D(tex, adaptive > 1.5 ? vec2(0.5,t) : vec2(t,0.5)).rgb;
             lightSamples += step(0.52, dot(rgb, vec3(0.2126, 0.7152, 0.0722)));
         }
     }

@@ -40,8 +40,21 @@ use smithay::{
 };
 use std::time::Duration;
 
-type Scanout =
-    GbmBufferedSurface<GbmAllocator<DrmDeviceFd>, (OutputPresentationFeedback, Option<u64>)>;
+type Feedback = (
+    OutputPresentationFeedback,
+    Option<u64>,
+    Option<smithay::wayland::session_lock::SessionLocker>,
+);
+type Scanout = GbmBufferedSurface<GbmAllocator<DrmDeviceFd>, Feedback>;
+type ClientFrame = (
+    smithay::backend::drm::gbm::GbmFramebuffer,
+    smithay::backend::renderer::utils::Buffer,
+);
+#[derive(Default)]
+struct Direct {
+    displayed: Option<ClientFrame>,
+    pending: Option<(ClientFrame, Feedback)>,
+}
 
 pub struct Phone {
     pub renderer: GlesRenderer,
@@ -49,6 +62,9 @@ pub struct Phone {
     scanout: Rc<RefCell<Scanout>>,
     pending: Rc<Cell<bool>>,
     session: LibSeatSession,
+    gbm: GbmDevice<DrmDeviceFd>,
+    direct: Rc<RefCell<Direct>>,
+    powered: bool,
     next: Option<Dmabuf>,
 }
 
@@ -94,7 +110,10 @@ impl Phone {
         let renderer = unsafe { GlesRenderer::new(EGLContext::new(&display)?) }?;
         let formats = Bind::<Dmabuf>::supported_formats(&renderer)
             .context("no renderable DMA-BUF formats")?;
-        let allocator = GbmAllocator::new(gbm, GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT);
+        let allocator = GbmAllocator::new(
+            gbm.clone(),
+            GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
+        );
         let scanout = Rc::new(RefCell::new(Scanout::new(
             surface,
             allocator,
@@ -107,14 +126,38 @@ impl Phone {
         ));
         let trace_frames = std::env::var_os("CHEETAH_TRACE_FRAMES").is_some();
         let clock = Clock::<Monotonic>::new();
+        let direct = Rc::new(RefCell::new(Direct::default()));
+        let client_frames = direct.clone();
         let frames = scanout.clone();
         let busy = pending.clone();
         handle
             .insert_source(flips, move |event, metadata, _| match event {
                 DrmEvent::VBlank(id) if id == crtc => {
-                    match frames.borrow_mut().frame_submitted() {
-                        Ok(Some((mut feedback, touch_us))) => {
+                    let mut clients = client_frames.borrow_mut();
+                    let pending = clients.pending.take();
+                    let zero_copy = pending.is_some();
+                    let retired = if let Some((frame, feedback)) = pending {
+                        if clients.displayed.is_none() {
+                            tracing::info!("direct scanout active");
+                        }
+                        clients.displayed = Some(frame);
+                        Ok(Some(feedback))
+                    } else {
+                        let frame = frames.borrow_mut().frame_submitted();
+                        if matches!(frame, Ok(Some(_))) {
+                            clients.displayed = None;
+                        }
+                        frame
+                    };
+                    match retired {
+                        Ok(Some((mut feedback, touch_us, lock))) => {
+                            if let Some(lock) = lock {
+                                lock.lock();
+                            }
                             let mut flags = Kind::Vsync | Kind::HwCompletion;
+                            if zero_copy {
+                                flags |= Kind::ZeroCopy;
+                            }
                             let timestamp = match metadata.map(|m| m.time) {
                                 Some(DrmEventTime::Monotonic(t)) => {
                                     flags |= Kind::HwClock;
@@ -182,31 +225,151 @@ impl Phone {
             renderer,
             mode,
             session,
+            powered: true,
             scanout,
+            gbm,
+            direct,
             pending,
             next: None,
         })
     }
 
-    pub fn ready(&self) -> bool {
-        self.session.is_active() && !self.pending.get()
+    pub fn toggle_power(&mut self) -> Result<()> {
+        if self.powered {
+            self.scanout.borrow().surface().clear()?;
+        } else {
+            self.scanout.borrow_mut().reset_buffers();
+        }
+        self.powered = !self.powered;
+        tracing::info!(on = self.powered, "panel power");
+        Ok(())
     }
-    pub fn bind(&mut self) -> Result<(&mut GlesRenderer, GlesTarget<'_>)> {
-        let (buffer, _) = self.scanout.borrow_mut().next_buffer()?;
+    pub fn ready(&self) -> bool {
+        self.powered && self.session.is_active() && !self.pending.get()
+    }
+    pub fn scanout_formats(&self) -> Result<(u64, smithay::backend::allocator::format::FormatSet)> {
+        let buffers = self.scanout.borrow();
+        let surface = buffers.surface();
+        Ok((
+            surface.device_fd().dev_id()?,
+            surface.plane_info().formats.clone(),
+        ))
+    }
+    pub fn try_scanout(
+        &mut self,
+        root: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+        output: &smithay::output::Output,
+        touch_us: Option<u64>,
+    ) -> bool {
+        use smithay::backend::{
+            drm::{PlaneConfig, PlaneState, gbm::framebuffer_from_wayland_buffer},
+            renderer::{buffer_has_alpha, utils::with_renderer_surface_state},
+        };
+        use smithay::utils::{Rectangle, Transform};
+        let geometry = crate::server::window_geometry(root);
+        if !smithay::wayland::compositor::get_children(root).is_empty()
+            || smithay::desktop::PopupManager::popups_for_surface(root)
+                .next()
+                .is_some()
+        {
+            return false;
+        }
+        let dst = Rectangle::from_size(self.mode.size);
+        let candidate = with_renderer_surface_state(root, |state| {
+            let buffer = state.buffer()?;
+            let view = state.view()?;
+            let logical = Rectangle::from_size(view.dst);
+            let scale = (f64::from(dst.size.w) / f64::from(view.dst.w))
+                .min(f64::from(dst.size.h) / f64::from(view.dst.h));
+            let size: smithay::utils::Size<i32, smithay::utils::Physical> =
+                view.dst.to_physical_precise_round(scale);
+            // A fractional-scale configure rounds to whole logical pixels.
+            // Accept the panel-native source in that case as well.
+            let physical = state
+                .buffer_size()?
+                .to_buffer(state.buffer_scale(), state.buffer_transform());
+            let native_source = physical.w == dst.size.w
+                && physical.h == dst.size.h
+                && view.src == Rectangle::from_size(state.buffer_size()?).to_f64()
+                && (size.w - dst.size.w).abs().max((size.h - dst.size.h).abs())
+                    <= scale.ceil() as i32;
+            if geometry != logical
+                || (!native_source && size != dst.size)
+                || state.buffer_transform() != Transform::Normal
+                || !(buffer_has_alpha(buffer) == Some(false)
+                    || state
+                        .opaque_regions()?
+                        .iter()
+                        .any(|r| r.contains_rect(logical)))
+            {
+                return None;
+            }
+            let src = view.src.to_buffer(
+                f64::from(state.buffer_scale()),
+                Transform::Normal,
+                &state.buffer_size()?.to_f64(),
+            );
+            Some((buffer.clone(), src))
+        })
+        .flatten();
+        let Some((buffer, src)) = candidate else {
+            return false;
+        };
+        let compositor = self.scanout.borrow();
+        let surface = compositor.surface();
+        if surface.commit_pending() {
+            return false;
+        }
+        let Ok(Some(fb)) =
+            framebuffer_from_wayland_buffer(surface.device_fd(), &self.gbm, &buffer, true)
+        else {
+            return false;
+        };
+        let plane = PlaneState {
+            handle: surface.plane(),
+            config: Some(PlaneConfig {
+                src,
+                dst,
+                transform: Transform::Normal,
+                alpha: 1.,
+                damage_clips: None,
+                fb: *fb.as_ref(),
+                fence: None,
+            }),
+        };
+        if surface.test_state([plane.clone()], false).is_err()
+            || surface.page_flip([plane], true).is_err()
+        {
+            return false;
+        }
+        let mut feedback = OutputPresentationFeedback::new(output);
+        smithay::desktop::utils::take_presentation_feedback_surface_tree(
+            root,
+            &mut feedback,
+            |_, _| Some(output.clone()),
+            |_, _| Kind::ZeroCopy,
+        );
+        self.direct.borrow_mut().pending = Some(((fb, buffer), (feedback, touch_us, None)));
+        self.pending.set(true);
+        true
+    }
+    pub fn bind(&mut self) -> Result<(&mut GlesRenderer, GlesTarget<'_>, usize)> {
+        let (buffer, age) = self.scanout.borrow_mut().next_buffer()?;
         let target = self.renderer.bind(self.next.insert(buffer))?;
-        Ok((&mut self.renderer, target))
+        Ok((&mut self.renderer, target, usize::from(age)))
     }
     pub fn submit(
         &mut self,
-        damage: Rect,
+        damage: &[Rect],
         sync: SyncPoint,
         feedback: OutputPresentationFeedback,
         touch_us: Option<u64>,
+        lock: Option<smithay::wayland::session_lock::SessionLocker>,
     ) -> Result<()> {
         self.scanout.borrow_mut().queue_buffer(
             Some(sync),
-            Some(vec![damage]),
-            (feedback, touch_us),
+            Some(damage.to_vec()),
+            (feedback, touch_us, lock),
         )?;
         self.next = None;
         self.pending.set(true);

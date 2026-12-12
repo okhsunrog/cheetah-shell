@@ -51,8 +51,10 @@ impl Sheet {
         let Some((start, from)) = self.settle else {
             return false;
         };
-        let t = (now.duration_since(start).as_secs_f64() / 0.22).min(1.);
-        self.position = self.target + (from - self.target) * (1. - t).powi(3);
+        let t = (now.duration_since(start).as_secs_f64()
+            / cheetah_look::SHEET_DURATION.as_secs_f64())
+        .min(1.);
+        self.position = self.target + (from - self.target) * cheetah_look::sheet_remaining(t);
         if t >= 1. {
             self.settle = None;
         }

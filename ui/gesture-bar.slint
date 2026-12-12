@@ -50,7 +50,8 @@ export component GestureBar inherits Window {
     in property <int> radio: -1;
     in property <int> audible: -1;
     callback search(string); callback turn(int); callback launch(int);
-    callback toggle-wifi(); callback toggle-sound(); callback close-shade();
+    in property <bool> rotation-locked;
+    callback toggle-rotation(); callback toggle-wifi(); callback toggle-sound(); callback close-shade();
     in property <[AppTile]> shortcuts;
     in property <[AppTile]> suggestions;
     in property <length> shelf-height;
@@ -100,6 +101,7 @@ export component GestureBar inherits Window {
         network:root.radio < 0 ? "Недоступно" : root.radio == 0 ? "Выключен" : root.wifi ? "Подключено" : "Нет сети";
         sound:root.audible < 0 ? "Недоступно" : root.audible == 1 ? "Включён" : "Без звука";
         message:root.settings-message;
+        rotation-locked: root.rotation-locked; toggle-rotation => {root.toggle-rotation();}
         toggle-wifi => {root.toggle-wifi();} toggle-sound => {root.toggle-sound();} close => {root.close-shade();}
     }
 }
