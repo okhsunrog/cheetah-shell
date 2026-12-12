@@ -17,8 +17,13 @@ let
 in runCommand "cargo-vendor-dir" {} ''
   mkdir -p $out/.cargo
   ln -s ${../Cargo.lock} $out/Cargo.lock
-  cat ${registry}/.cargo/config.toml | sed 's|directory = "cargo-vendor-dir"|directory = "${registry}"|' > $out/.cargo/config.toml
+  # The Nixpkgs Cargo hook copies these directory sources under the build
+  # root. Use @vendor@ so Rust diagnostic paths never retain the store paths
+  # of every crate in the phone runtime closure.
+  ln -s ${registry} $out/registry
+  ln -s ${git} $out/git
+  sed 's|directory = "cargo-vendor-dir"|directory = "@vendor@/registry"|' ${registry}/.cargo/config.toml > $out/.cargo/config.toml
   echo '[source.git-vendor]' >> $out/.cargo/config.toml
-  echo 'directory = "${git}"' >> $out/.cargo/config.toml
+  echo 'directory = "@vendor@/git"' >> $out/.cargo/config.toml
   sed -n '/^\[source\."git+/,$p' ${git}/.cargo/config.toml | sed 's/vendored-sources/git-vendor/' >> $out/.cargo/config.toml
 ''
