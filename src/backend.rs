@@ -95,19 +95,19 @@ impl Backend {
     }
     pub fn submit(
         &mut self,
+        id: crate::presentation::FrameId,
         damage: &[Rect],
         sync: SyncPoint,
         feedback: smithay::desktop::utils::OutputPresentationFeedback,
         touch_us: Option<u64>,
-        lock: Option<smithay::wayland::session_lock::SessionLocker>,
     ) -> Result<()> {
         match self {
             Self::Nested(b) => {
-                drop((sync, feedback, touch_us, lock));
+                drop((id, sync, feedback, touch_us));
                 Ok(b.submit(Some(damage))?)
             }
             #[cfg(feature = "phone")]
-            Self::Phone(b) => b.submit(damage, sync, feedback, touch_us, lock),
+            Self::Phone(b) => b.submit(id, damage, sync, feedback, touch_us),
         }
     }
 }

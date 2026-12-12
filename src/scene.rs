@@ -6,10 +6,8 @@ use anyhow::Result;
 use smithay::{
     backend::renderer::{
         Bind, Color32F, Frame, Offscreen, Renderer, Texture,
-        element::{
-            Kind,
-            surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
-            utils::{CropRenderElement, Relocate, RelocateRenderElement, RescaleRenderElement},
+        element::utils::{
+            CropRenderElement, Relocate, RelocateRenderElement, RescaleRenderElement,
         },
         gles::{
             GlesRenderer, GlesTarget, GlesTexProgram, GlesTexture, Uniform, UniformName,
@@ -17,7 +15,6 @@ use smithay::{
         },
         utils::draw_render_elements,
     },
-    reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::{Rectangle, Transform},
 };
 
@@ -32,11 +29,9 @@ struct DrawerFrame {
 pub struct Scene {
     pub transform: Transform,
     pub age: usize,
-    pub dialogs: crate::server::Dialogs,
     pub damage: Vec<Rect>,
     tracker: Option<smithay::backend::renderer::damage::OutputDamageTracker>,
     previous: Option<(Panel, u64, Transform)>,
-    pub output: Option<smithay::output::Output>,
     drawer_history: std::collections::VecDeque<DrawerFrame>,
     program: GlesTexProgram,
     opening_program: GlesTexProgram,
@@ -79,14 +74,12 @@ impl Scene {
         let samples =
             renderer.create_buffer(smithay::backend::allocator::Fourcc::Abgr8888, (1, 1).into())?;
         Ok(Self {
-            output: None,
             program,
             opening_program,
             blur_program,
             card_program,
             backdrop: None,
             age: 0,
-            dialogs: Default::default(),
             damage: vec![],
             drawer_history: Default::default(),
             tracker: None,
@@ -149,16 +142,16 @@ impl Scene {
         self.previous = None;
         self.drawer_history.clear();
     }
-    /// Draw mapped cards and shell chrome. Return the visible trees for frame callbacks.
+    /// Draw the same placements that will be published to the seat on completion.
     pub fn draw(
         &mut self,
         renderer: &mut GlesRenderer,
         target: &mut GlesTarget<'_>,
-        surfaces: &[WlSurface],
+        snapshot: &crate::snapshot::SceneSnapshot,
         ui: &ShellUi,
         input: &crate::Input,
         panel: &Panel,
-    ) -> Result<(Vec<usize>, smithay::backend::renderer::sync::SyncPoint)> {
+    ) -> Result<smithay::backend::renderer::sync::SyncPoint> {
         let size = panel.output_size;
         if input.covered {
             // Never sample client buffers, layer surfaces or Overview while covered.
@@ -183,7 +176,7 @@ impl Scene {
                 &[],
             )?;
             overlays(&mut frame, ui, input, panel, &self.damage)?;
-            return Ok((vec![], frame.finish()?));
+            return Ok(frame.finish()?);
         }
         let width = panel.handle.size.w.max(1);
         let row = crate::panel::rect(
@@ -207,88 +200,33 @@ impl Scene {
         let a = ui.atlas;
         let damage = Rectangle::from_size(size);
         let mut elements = Vec::new();
-        let mut visible = Vec::new();
-        for (index, surface) in surfaces.iter().enumerate() {
-            let zoom = lift.scale();
-            let center = lift.center_x(index);
-            if shade >= 1.
-                || input.drawer.position >= 1.
-                || zoom < 0.001
-                || center + zoom / 2. <= 0.
-                || center - zoom / 2. >= 1.
-            {
-                continue;
-            }
-            let bounds = crate::server::window_geometry(surface);
-            if !bounds.is_empty() {
-                visible.push(index);
-                let fit = crate::server::WindowFit::new(
-                    panel,
-                    crate::server::edge_to_edge(surface),
-                    bounds.size,
-                );
-                let scale = zoom * fit.scale;
-                let card = crate::recents::bounds(lift, panel, index, Some(surface));
-                let loc = (
-                    f64::from(card.loc.x) + zoom * fit.offset.0,
-                    f64::from(card.loc.y) + zoom * fit.offset.1,
-                );
-                let mut tree: Vec<WaylandSurfaceRenderElement<_>> = Vec::new();
-                for (window, origin) in crate::server::window_stack(surface, &self.dialogs) {
-                    for (popup, pos) in smithay::desktop::PopupManager::popups_for_surface(&window)
-                    {
-                        let offset = origin + crate::server::window_geometry(&window).loc + pos
-                            - popup.geometry().loc;
-                        tree.extend(render_elements_from_surface_tree::<
-                            _,
-                            WaylandSurfaceRenderElement<_>,
-                        >(
-                            renderer,
-                            popup.wl_surface(),
-                            (offset.x, offset.y),
-                            1.,
-                            1.,
-                            Kind::Unspecified,
-                        ));
-                    }
-                    tree.extend(render_elements_from_surface_tree::<
-                        _,
-                        WaylandSurfaceRenderElement<_>,
-                    >(
-                        renderer,
-                        &window,
-                        (origin.x, origin.y),
-                        1.,
-                        1.,
-                        Kind::Unspecified,
-                    ));
-                }
-                elements.extend(tree.into_iter().filter_map(|elem| {
-                    let elem = CropRenderElement::from_element(
-                        elem,
-                        1.,
-                        Rectangle::from_size(bounds.size.to_physical(1)),
-                    )?;
-                    let scaled = RescaleRenderElement::from_element(elem, (0, 0).into(), scale);
-                    Some(RelocateRenderElement::from_element(
-                        scaled,
-                        (loc.0.round() as i32, loc.1.round() as i32),
-                        Relocate::Relative,
-                    ))
-                }));
+        for window in &snapshot.windows {
+            let placement = &window.placement;
+            let clip = Rectangle::from_size(placement.clip.to_physical(1));
+            for node in &window.nodes {
+                let Some(elem) = node
+                    .element(renderer, crate::snapshot::Coordinates::unscaled())
+                    .and_then(|e| CropRenderElement::from_element(e, 1., clip))
+                else {
+                    continue;
+                };
+                let scaled =
+                    RescaleRenderElement::from_element(elem, (0, 0).into(), placement.coords.scale);
+                elements.push(RelocateRenderElement::from_element(
+                    scaled,
+                    placement.coords.origin,
+                    Relocate::Relative,
+                ));
             }
         }
-        use smithay::wayland::shell::wlr_layer::Layer;
-        let (below, above) = self
-            .output
-            .as_ref()
-            .map(|o| {
-                (
-                    crate::layers::render(renderer, o, &[Layer::Bottom, Layer::Background]),
-                    crate::layers::render(renderer, o, &[Layer::Overlay, Layer::Top]),
-                )
-            })
-            .unwrap_or_default();
+        let mut below = Vec::new();
+        let mut above = Vec::new();
+        for layer in &snapshot.below {
+            below.extend(layer.elements(renderer));
+        }
+        for layer in &snapshot.above {
+            above.extend(layer.elements(renderer));
+        }
         // A moving shell sheet, visible layer surface or changed atlas invalidates
         // the composed chrome. For an unobscured stationary app, reuse the KMS
         // buffer's preserved contents and Smithay's per-surface damage history.
@@ -521,8 +459,10 @@ impl Scene {
             && input.drawer.position < 1.
             && let Some((_, tex)) = &self.backdrop
         {
-            for index in visible.iter().copied().chain(input.settings_index) {
-                let card = crate::recents::bounds(lift, panel, index, surfaces.get(index));
+            let settings = input
+                .settings_index
+                .map(|i| crate::recents::bounds(lift, panel, i, None));
+            for card in snapshot.windows.iter().map(|w| w.card).chain(settings) {
                 let (w, h) = (card.size.w, card.size.h);
                 let (x, y) = (card.loc.x - panel.app.loc.x, card.loc.y - panel.app.loc.y);
                 let radius = px(22. * blur.sqrt()).min(w.min(h) / 3);
@@ -696,10 +636,10 @@ impl Scene {
             strip(0, 64, 32, 32, panel.camera)?;
         }
         if !panel.handle.is_empty() && self.damage.iter().any(|r| r.overlaps(panel.handle)) {
-            let adaptive = surfaces
+            let adaptive = snapshot
+                .windows
                 .iter()
-                .enumerate()
-                .any(|(i, s)| visible.contains(&i) && crate::server::edge_to_edge(s))
+                .any(|w| crate::server::edge_to_edge(&w.root))
                 && shown < panel.app.size.h
                 && shelf == 0.
                 && input.drawer.position == 0.;
@@ -758,7 +698,7 @@ impl Scene {
         }
         overlays(&mut frame, ui, input, panel, &self.damage)?;
         let sync = frame.finish()?;
-        Ok((visible, sync))
+        Ok(sync)
     }
 }
 

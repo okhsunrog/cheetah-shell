@@ -4,6 +4,8 @@ A Smithay compositor for the Pixel 7 Pro. The native session drives the DSI pane
 
 [Architecture decision](docs/0005-shell-boundaries.md) — Smithay and the built-in Slint UI share one process. The compositor owns Overview, including card headers and menus. Blocking service calls run outside the frame loop.
 
+[Frame snapshots](docs/0006-frame-snapshots.md) describe how rendering and client input share geometry across display submissions.
+
 ## Try it
 
 From a Linux Wayland desktop with graphics drivers installed, run:

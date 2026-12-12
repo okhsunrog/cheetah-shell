@@ -1,12 +1,5 @@
 use crate::server::Server;
 use smithay::{
-    backend::renderer::{
-        element::{
-            Kind,
-            surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
-        },
-        gles::GlesRenderer,
-    },
     desktop::{LayerSurface, PopupManager, WindowSurfaceType, layer_map_for_output},
     output::Output,
     reexports::wayland_server::protocol::{wl_output::WlOutput, wl_surface::WlSurface},
@@ -92,48 +85,6 @@ pub fn layout(output: &Output, panel: &mut crate::panel::Panel, regions: &mut Ve
             - (f64::from(zone.loc.y + zone.size.h) * scale).round() as i32)
             .max(0);
     }
-}
-
-pub fn render(
-    renderer: &mut GlesRenderer,
-    output: &Output,
-    planes: &[Layer],
-) -> Vec<WaylandSurfaceRenderElement<GlesRenderer>> {
-    let map = layer_map_for_output(output);
-    let scale = output.current_scale().fractional_scale();
-    let mut elements = Vec::new();
-    for &plane in planes {
-        for layer in map.layers_on(plane).rev() {
-            if let Some(geo) = map.layer_geometry(layer) {
-                elements.extend(render_elements_from_surface_tree::<
-                    _,
-                    WaylandSurfaceRenderElement<_>,
-                >(
-                    renderer,
-                    layer.wl_surface(),
-                    geo.loc.to_physical_precise_round(scale),
-                    scale,
-                    1.,
-                    Kind::Unspecified,
-                ));
-            }
-        }
-    }
-    elements
-}
-
-pub fn under(output: &Output, p: Point<f64, Logical>) -> Option<(WlSurface, Point<f64, Logical>)> {
-    let map = layer_map_for_output(output);
-    for plane in [Layer::Overlay, Layer::Top] {
-        if let Some(layer) = map.layer_under(plane, p)
-            && let Some(geo) = map.layer_geometry(layer)
-            && let Some((surface, offset)) =
-                layer.surface_under(p - geo.loc.to_f64(), WindowSurfaceType::ALL)
-        {
-            return Some((surface, (geo.loc + offset).to_f64()));
-        }
-    }
-    None
 }
 
 impl InputMethodHandler for Server {

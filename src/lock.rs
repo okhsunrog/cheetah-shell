@@ -2,10 +2,6 @@ use crate::server::Server;
 use smithay::{
     backend::renderer::{
         Color32F, Frame, Renderer,
-        element::{
-            Kind,
-            surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
-        },
         gles::{GlesRenderer, GlesTarget},
         sync::SyncPoint,
         utils::draw_render_elements,
@@ -23,7 +19,8 @@ use smithay::{
 #[derive(Default)]
 pub struct Lock {
     owner: Option<ClientId>,
-    pub confirmation: Option<SessionLocker>,
+    confirmation: Option<SessionLocker>,
+    submitted: Option<crate::presentation::FrameId>,
     surface: Option<LockSurface>,
 }
 impl Lock {
@@ -43,20 +40,36 @@ impl Lock {
             surface.send_configure();
         }
     }
+    pub fn submitted(&mut self, id: crate::presentation::FrameId) {
+        self.submitted = Some(id);
+    }
+
+    pub fn confirm_shown(&mut self, shown: Option<crate::presentation::FrameId>) {
+        if self.submitted.is_some()
+            && self.submitted == shown
+            && let Some(lock) = self.confirmation.take()
+        {
+            lock.lock();
+        }
+    }
+
     pub fn draw(
-        &self,
+        snapshot: &crate::snapshot::SceneSnapshot,
         renderer: &mut GlesRenderer,
         target: &mut GlesTarget<'_>,
         mode: Size<i32, Physical>,
         transform: Transform,
         scale: f64,
     ) -> anyhow::Result<SyncPoint> {
-        let elements: Vec<WaylandSurfaceRenderElement<_>> = self
-            .surface()
-            .map(|s| {
-                render_elements_from_surface_tree(renderer, s, (0, 0), scale, 1., Kind::Unspecified)
-            })
-            .unwrap_or_default();
+        let mut elements = Vec::new();
+        for window in &snapshot.windows {
+            elements.extend(
+                window
+                    .nodes
+                    .iter()
+                    .filter_map(|node| node.element(renderer, window.placement.coords)),
+            );
+        }
         let damage = [Rectangle::from_size(transform.transform_size(mode))];
         let mut frame = renderer.render(target, mode, transform)?;
         frame.clear(Color32F::BLACK, &damage)?;

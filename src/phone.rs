@@ -40,11 +40,9 @@ use smithay::{
 };
 use std::time::Duration;
 
-type Feedback = (
-    OutputPresentationFeedback,
-    Option<u64>,
-    Option<smithay::wayland::session_lock::SessionLocker>,
-);
+use crate::presentation::{DisplayedScene, FrameId};
+
+type Feedback = (FrameId, OutputPresentationFeedback, Option<u64>);
 type Scanout = GbmBufferedSurface<GbmAllocator<DrmDeviceFd>, Feedback>;
 type ClientFrame = (
     smithay::backend::drm::gbm::GbmFramebuffer,
@@ -67,7 +65,7 @@ pub struct Phone {
     pub depth: i32,
     pub mode: Mode,
     scanout: Rc<RefCell<Scanout>>,
-    pending: Rc<Cell<bool>>,
+    presentation: DisplayedScene,
     session: LibSeatSession,
     gbm: GbmDevice<DrmDeviceFd>,
     direct: Rc<RefCell<Direct>>,
@@ -76,7 +74,7 @@ pub struct Phone {
 }
 
 impl Phone {
-    pub fn open(handle: &LoopHandle<'_, Input>) -> Result<Self> {
+    pub fn open(handle: &LoopHandle<'_, Input>, presentation: DisplayedScene) -> Result<Self> {
         let (mut session, notifier) = LibSeatSession::new().context("open libseat session")?;
         let path = std::env::var_os("CHEETAH_DRM_DEVICE")
             .map(PathBuf::from)
@@ -134,7 +132,6 @@ impl Phone {
         let scanout = Rc::new(RefCell::new(Scanout::new(
             surface, allocator, preferred, formats,
         )?));
-        let pending = Rc::new(Cell::new(false));
         let refresh = Rc::new(Cell::new(Refresh::fixed(Duration::from_secs_f64(
             1000. / f64::from(Mode::from(mode).refresh),
         ))));
@@ -144,7 +141,7 @@ impl Phone {
         let direct = Rc::new(RefCell::new(Direct::default()));
         let client_frames = direct.clone();
         let frames = scanout.clone();
-        let busy = pending.clone();
+        let display = presentation.clone();
         handle
             .insert_source(flips, move |event, metadata, _| match event {
                 DrmEvent::VBlank(id) if id == crtc => {
@@ -165,9 +162,9 @@ impl Phone {
                         frame
                     };
                     match retired {
-                        Ok(Some((mut feedback, touch_us, lock))) => {
-                            if let Some(lock) = lock {
-                                lock.lock();
+                        Ok(Some((id, mut feedback, touch_us))) => {
+                            if !display.borrow_mut().complete(id) {
+                                return;
                             }
                             let mut flags = Kind::Vsync | Kind::HwCompletion;
                             if zero_copy {
@@ -201,7 +198,6 @@ impl Phone {
                         Ok(None) => {}
                         Err(e) => tracing::warn!(%e, "retire KMS frame"),
                     }
-                    busy.set(false);
                 }
                 DrmEvent::Error(e) => tracing::warn!(%e, "KMS event"),
                 _ => {}
@@ -221,10 +217,12 @@ impl Phone {
         let resumed = Rc::new(Cell::new(false));
         let activate = resumed.clone();
         let buffers = scanout.clone();
-        let busy = pending.clone();
+        let display = presentation.clone();
         handle
             .insert_source(notifier, move |event, _, input| match event {
                 Event::PauseSession => {
+                    display.borrow_mut().invalidate();
+                    input.cancel(std::time::Instant::now());
                     devices.suspend();
                     drm.pause();
                 }
@@ -237,7 +235,7 @@ impl Phone {
                     }
                     activate.set(true);
                     buffers.borrow_mut().reset_buffers();
-                    busy.set(false);
+                    display.borrow_mut().invalidate();
                     input.redraw = true;
                 }
             })
@@ -263,7 +261,7 @@ impl Phone {
             scanout,
             gbm,
             direct,
-            pending,
+            presentation,
             next: None,
         })
     }
@@ -327,7 +325,7 @@ impl Phone {
         Ok(())
     }
     pub fn ready(&self) -> bool {
-        self.powered && self.session.is_active() && !self.pending.get()
+        self.powered && self.session.is_active() && self.presentation.borrow().ready()
     }
     pub fn scanout_formats(&self) -> Result<(u64, smithay::backend::allocator::format::FormatSet)> {
         let buffers = self.scanout.borrow();
@@ -339,6 +337,7 @@ impl Phone {
     }
     pub fn try_scanout(
         &mut self,
+        id: FrameId,
         root: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
         output: &smithay::output::Output,
         touch_us: Option<u64>,
@@ -349,13 +348,6 @@ impl Phone {
         };
         use smithay::utils::{Rectangle, Transform};
         let geometry = crate::server::window_geometry(root);
-        if !smithay::wayland::compositor::get_children(root).is_empty()
-            || smithay::desktop::PopupManager::popups_for_surface(root)
-                .next()
-                .is_some()
-        {
-            return false;
-        }
         let dst = Rectangle::from_size(self.mode.size);
         let candidate = with_renderer_surface_state(root, |state| {
             let buffer = state.buffer()?;
@@ -431,8 +423,7 @@ impl Phone {
             |_, _| Some(output.clone()),
             |_, _| Kind::ZeroCopy,
         );
-        self.direct.borrow_mut().pending = Some(((fb, buffer), (feedback, touch_us, None)));
-        self.pending.set(true);
+        self.direct.borrow_mut().pending = Some(((fb, buffer), (id, feedback, touch_us)));
         true
     }
     pub fn bind(&mut self) -> Result<(&mut GlesRenderer, GlesTarget<'_>, usize)> {
@@ -442,19 +433,18 @@ impl Phone {
     }
     pub fn submit(
         &mut self,
+        id: FrameId,
         damage: &[Rect],
         sync: SyncPoint,
         feedback: OutputPresentationFeedback,
         touch_us: Option<u64>,
-        lock: Option<smithay::wayland::session_lock::SessionLocker>,
     ) -> Result<()> {
         self.scanout.borrow_mut().queue_buffer(
             Some(sync),
             Some(damage.to_vec()),
-            (feedback, touch_us, lock),
+            (id, feedback, touch_us),
         )?;
         self.next = None;
-        self.pending.set(true);
         Ok(())
     }
 }

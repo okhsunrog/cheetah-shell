@@ -1,4 +1,4 @@
-use crate::input::ClientEvent;
+use crate::{input::ClientEvent, snapshot::Coordinates};
 use smithay::{
     backend::{
         allocator::dmabuf::Dmabuf,
@@ -7,10 +7,7 @@ use smithay::{
     },
     delegate_compositor, delegate_fractional_scale, delegate_xdg_decoration, delegate_data_device, delegate_dmabuf, delegate_seat, delegate_shm,
     delegate_viewporter, delegate_xdg_shell,
-    desktop::{
-        WindowSurfaceType,
-        utils::{bbox_from_surface_tree, under_from_surface_tree},
-    },
+    desktop::utils::bbox_from_surface_tree,
     input::{
         Seat, SeatHandler, SeatState,
         pointer::{ButtonEvent, CursorImageStatus, MotionEvent, PointerHandle},
@@ -97,25 +94,6 @@ pub fn window_stack(
     stack
 }
 
-pub struct WindowFit {
-    pub scale: f64,
-    pub offset: (f64, f64),
-}
-impl WindowFit {
-    pub fn new(panel: &Panel, edge: bool, logical: Size<i32, Logical>) -> Self {
-        let w = f64::from(panel.app.size.w);
-        let h = f64::from(panel.client_height(edge));
-        let scale = (w / f64::from(logical.w.max(1))).min(h / f64::from(logical.h.max(1)));
-        Self {
-            scale,
-            offset: (
-                (w - scale * f64::from(logical.w)) / 2.,
-                (h - scale * f64::from(logical.h)) / 2.,
-            ),
-        }
-    }
-}
-
 fn send_scale(surface: &WlSurface, data: &SurfaceData, scale: f64) {
     send_surface_state(
         surface,
@@ -126,6 +104,14 @@ fn send_scale(surface: &WlSurface, data: &SurfaceData, scale: f64) {
     with_fractional_scale(data, |fractional| fractional.set_preferred_scale(scale));
 }
 type InputPoint = smithay::utils::Point<f64, Logical>;
+type PixelPoint = smithay::utils::Point<f64, smithay::utils::Physical>;
+type Focus = (WlSurface, InputPoint);
+
+struct TouchRoute {
+    coords: Coordinates,
+    focus: Focus,
+    slots: Vec<smithay::backend::input::TouchSlot>,
+}
 
 pub struct Server {
     pub output: Option<smithay::output::Output>,
@@ -159,6 +145,8 @@ pub struct Server {
     pub activation: smithay::wayland::xdg_activation::XdgActivationState,
     pub activation_target: Option<WlSurface>,
     pub panel: Option<Panel>,
+    frames: crate::presentation::DisplayedScene,
+    touch_route: Option<TouchRoute>,
     pub lock: crate::lock::Lock,
     pub lock_manager: Option<smithay::wayland::session_lock::SessionLockManagerState>,
     dh: DisplayHandle,
@@ -170,6 +158,7 @@ impl Server {
         renderer: &GlesRenderer,
         timers: smithay::reexports::calloop::LoopHandle<'static, Self>,
         scanout: Option<(u64, smithay::backend::allocator::format::FormatSet)>,
+        frames: crate::presentation::DisplayedScene,
     ) -> anyhow::Result<Self> {
         let mut seat = SeatState::new();
         let mut seat_handle = seat.new_wl_seat(dh, "seat0");
@@ -250,6 +239,8 @@ impl Server {
             activation: smithay::wayland::xdg_activation::XdgActivationState::new::<Self>(dh),
             activation_target: None,
             panel: None,
+            frames,
+            touch_route: None,
             lock: Default::default(),
             lock_manager: None,
             dh: dh.clone(),
@@ -310,9 +301,7 @@ impl Server {
         let keyboard = self.seat_handle.get_keyboard().unwrap();
         keyboard.unset_grab(self);
         keyboard.set_focus(self, None, serial);
-        let touch = self.seat_handle.get_touch().unwrap();
-        touch.cancel(self);
-        touch.unset_grab(self);
+        self.cancel_touch();
         self.pointer.clone().unset_grab(self, serial, 0);
         self.client_event(ClientEvent::Leave, 0);
         set_data_device_focus(&self.dh, &self.seat_handle, None);
@@ -327,10 +316,20 @@ impl Server {
     pub fn notify_activity(&mut self) {
         self.idle.notify_activity(&self.seat_handle);
     }
-    pub fn update_inhibitors(&mut self, visible: &[&WlSurface]) {
+    pub fn update_inhibitors(&mut self) {
+        if self.inhibitors.is_empty() && !self.idle.is_inhibited() {
+            return;
+        }
         self.inhibitors.retain(|s| s.is_alive());
-        self.idle
-            .set_is_inhibited(self.inhibitors.iter().any(|s| visible.contains(&s)));
+        let frames = self.frames.borrow();
+        let inhibited = !self.lock.held()
+            && frames.shown().is_some_and(|shown| {
+                shown
+                    .windows
+                    .iter()
+                    .any(|w| self.inhibitors.contains(&w.root))
+            });
+        self.idle.set_is_inhibited(inhibited);
     }
     pub fn request_close(&self, surface: &WlSurface) {
         if let Some(top) = self
@@ -342,84 +341,35 @@ impl Server {
             top.send_close();
         }
     }
-    fn input_at(&self, p: [f64; 2]) -> Option<(InputPoint, Option<(WlSurface, InputPoint)>)> {
-        // Invert the transform used by scene::draw, including an
-        // off-origin root and any input region on its subsurfaces.
-        let panel = self.panel.as_ref()?;
-        let global = smithay::utils::Point::<f64, smithay::utils::Physical>::from((
-            p[0] * f64::from(panel.app.size.w) + f64::from(panel.app.loc.x),
-            p[1] * f64::from(panel.app.size.h) + f64::from(panel.app.loc.y),
-        ))
-        .to_logical(panel.pixels_per_logical);
-        if self.lock.held() {
-            let surface = self.lock.surface()?;
-            return Some((
-                global,
-                under_from_surface_tree(surface, global, (0, 0), WindowSurfaceType::ALL)
-                    .map(|(s, p)| (s, p.to_f64())),
-            ));
-        }
-        if let Some(focus) = self
-            .output
-            .as_ref()
-            .and_then(|o| crate::layers::under(o, global))
-        {
-            return Some((global, Some(focus)));
-        }
-        let root = self.active.as_ref()?;
-        let bounds = window_geometry(root);
-        let edge = edge_to_edge(root);
-        let area = if self.fullscreen.contains(root) {
-            panel.fullscreen()
-        } else {
-            *panel
-        };
-        let fit = WindowFit::new(&area, edge, bounds.size);
-        let location = (
-            f64::from(bounds.loc.x)
-                + (p[0] * f64::from(panel.app.size.w)
-                    + f64::from(panel.app.loc.x - area.app.loc.x)
-                    - fit.offset.0)
-                    / fit.scale,
-            f64::from(bounds.loc.y)
-                + (p[1] * f64::from(panel.app.size.h)
-                    + f64::from(panel.app.loc.y - area.app.loc.y)
-                    - fit.offset.1)
-                    / fit.scale,
-        )
-            .into();
-        let focus = bounds
-            .to_f64()
-            .contains(location)
-            .then(|| {
-                window_stack(root, &self.dialogs)
-                    .into_iter()
-                    .find_map(|(window, offset)| {
-                        let origin = bounds.loc + offset;
-                        let geometry = window_geometry(&window);
-                        smithay::desktop::PopupManager::popups_for_surface(&window)
-                            .find_map(|(popup, pos)| {
-                                under_from_surface_tree(
-                                    popup.wl_surface(),
-                                    location,
-                                    origin + geometry.loc + pos - popup.geometry().loc,
-                                    WindowSurfaceType::ALL,
-                                )
-                            })
-                            .or_else(|| {
-                                under_from_surface_tree(
-                                    &window,
-                                    location,
-                                    origin,
-                                    WindowSurfaceType::ALL,
-                                )
-                            })
-                    })
-            })
-            .flatten()
-            .map(|(surface, origin)| (surface, origin.to_f64()));
-        Some((location, focus))
+    pub fn cancel_touch(&mut self) {
+        self.touch_route = None;
+        let touch = self.seat_handle.get_touch().unwrap();
+        touch.cancel(self);
+        touch.unset_grab(self);
     }
+
+    fn pixel(&self, p: [f64; 2]) -> Option<PixelPoint> {
+        let app = self.panel.as_ref()?.app;
+        Some(
+            (
+                p[0] * f64::from(app.size.w) + f64::from(app.loc.x),
+                p[1] * f64::from(app.size.h) + f64::from(app.loc.y),
+            )
+                .into(),
+        )
+    }
+
+    fn input_at(&self, pixel: PixelPoint) -> Option<(Coordinates, Option<Focus>)> {
+        let frames = self.frames.borrow();
+        let shown = frames.shown()?;
+        let root = if self.lock.held() {
+            self.lock.surface()
+        } else {
+            self.active.as_ref()
+        };
+        shown.input_at(root, self.lock.held(), pixel)
+    }
+
     fn key(
         &mut self,
         code: smithay::input::keyboard::Keycode,
@@ -441,11 +391,17 @@ impl Server {
         let serial = SERIAL_COUNTER.next_serial();
         match event {
             ClientEvent::TouchDown(slot, p, time) | ClientEvent::TouchMotion(slot, p, time) => {
-                let Some((location, focus)) = self.input_at(p) else {
-                    return;
-                };
+                let Some(pixel) = self.pixel(p) else { return };
                 let touch = self.seat_handle.get_touch().unwrap();
                 if matches!(event, ClientEvent::TouchDown(..)) {
+                    let Some((coords, focus)) = self
+                        .touch_route
+                        .as_ref()
+                        .map(|r| (r.coords, Some(r.focus.clone())))
+                        .or_else(|| self.input_at(pixel))
+                    else {
+                        return;
+                    };
                     if let Some(grab) = &self.popup_grab
                         && !grab.has_ended()
                     {
@@ -460,9 +416,17 @@ impl Server {
                             return;
                         }
                     }
+                    let Some(focus) = focus else { return };
+                    let route = self.touch_route.get_or_insert_with(|| TouchRoute {
+                        coords,
+                        focus: focus.clone(),
+                        slots: Vec::new(),
+                    });
+                    route.slots.push(slot);
+                    let location = coords.local(pixel);
                     touch.down(
                         self,
-                        focus,
+                        Some(focus),
                         &smithay::input::touch::DownEvent {
                             slot,
                             location,
@@ -470,10 +434,14 @@ impl Server {
                             serial,
                         },
                     );
-                } else {
+                } else if let Some(route) = &self.touch_route
+                    && route.slots.contains(&slot)
+                {
+                    let location = route.coords.local(pixel);
+                    let focus = route.focus.clone();
                     touch.motion(
                         self,
-                        focus,
+                        Some(focus),
                         &smithay::input::touch::MotionEvent {
                             slot,
                             location,
@@ -484,6 +452,16 @@ impl Server {
                 return;
             }
             ClientEvent::TouchUp(slot, time) => {
+                let Some(route) = &mut self.touch_route else {
+                    return;
+                };
+                let Some(index) = route.slots.iter().position(|s| *s == slot) else {
+                    return;
+                };
+                route.slots.swap_remove(index);
+                if route.slots.is_empty() {
+                    self.touch_route = None;
+                }
                 self.seat_handle
                     .get_touch()
                     .unwrap()
@@ -495,7 +473,7 @@ impl Server {
                 return;
             }
             ClientEvent::TouchCancel => {
-                self.seat_handle.get_touch().unwrap().cancel(self);
+                self.cancel_touch();
                 return;
             }
             ClientEvent::Key(code, state, time) => {
@@ -517,9 +495,13 @@ impl Server {
                 return;
             }
             ClientEvent::Motion(p) => {
-                let Some((location, focus)) = self.input_at(p) else {
-                    return;
-                };
+                let (location, focus) = self
+                    .pixel(p)
+                    .and_then(|point| {
+                        self.input_at(point)
+                            .map(|(coords, hit)| (coords.local(point), hit))
+                    })
+                    .unwrap_or_else(|| ((-1., -1.).into(), None));
                 pointer.motion(
                     self,
                     focus,
@@ -579,7 +561,7 @@ impl Server {
         }
         self.dismiss_popups();
         self.client_event(ClientEvent::Leave, time);
-        self.seat_handle.get_touch().unwrap().cancel(self);
+        self.cancel_touch();
         self.active = active.cloned();
         self.focus = focus.clone();
         self.seat_handle.get_keyboard().unwrap().set_focus(
@@ -635,6 +617,10 @@ impl Server {
     }
     pub fn configure_work_area(&mut self, panel: &crate::panel::Panel) {
         if self.panel.as_ref() != Some(panel) {
+            if self.panel.is_some_and(|p| p.app != panel.app) {
+                self.cancel_touch();
+                self.frames.borrow_mut().invalidate();
+            }
             self.panel = Some(*panel);
             self.lock
                 .configure(panel.output_size, panel.pixels_per_logical);
@@ -800,6 +786,13 @@ impl CompositorHandler for Server {
     fn destroyed(&mut self, surface: &WlSurface) {
         if self.editor_surface.as_ref() == Some(surface) {
             self.editor_surface = None;
+        }
+        if self
+            .touch_route
+            .as_ref()
+            .is_some_and(|route| &route.focus.0 == surface)
+        {
+            self.cancel_touch();
         }
         self.fullscreen.remove(surface);
         self.dirty = true;

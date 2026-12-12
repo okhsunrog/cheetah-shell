@@ -19,13 +19,13 @@ impl PrimarySelectionHandler for Server {
 impl IdleInhibitHandler for Server {
     fn inhibit(&mut self, surface: WlSurface) {
         self.inhibitors.push(surface);
-        self.dirty = true;
+        self.update_inhibitors();
     }
     fn uninhibit(&mut self, surface: WlSurface) {
         if let Some(i) = self.inhibitors.iter().position(|s| s == &surface) {
             self.inhibitors.swap_remove(i);
         }
-        self.dirty = true;
+        self.update_inhibitors();
     }
 }
 impl IdleNotifierHandler for Server {

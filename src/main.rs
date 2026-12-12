@@ -14,12 +14,14 @@ mod notifications;
 mod panel;
 #[cfg(feature = "phone")]
 mod phone;
+mod presentation;
 mod protocols;
 mod recents;
 mod scene;
 mod sensor;
 mod server;
 mod shell_ui;
+mod snapshot;
 mod status;
 
 use anyhow::{Context, Result, anyhow, ensure};
@@ -32,9 +34,9 @@ mod lock;
 mod session;
 mod settings;
 mod sheet;
-mod wifi;
 #[cfg(test)]
 mod touch_test;
+mod wifi;
 use input::Input;
 use server::Server;
 use smithay::{
@@ -132,10 +134,11 @@ fn main() -> Result<()> {
         );
     let mut events = EventLoop::try_new()?;
     let handle = events.handle();
+    let frames = presentation::DisplayedScene::default();
     let mut backend = if native {
         #[cfg(feature = "phone")]
         {
-            backend::Backend::Phone(Box::new(phone::Phone::open(&handle)?))
+            backend::Backend::Phone(Box::new(phone::Phone::open(&handle, frames.clone())?))
         }
         #[cfg(not(feature = "phone"))]
         anyhow::bail!("build with --features phone for the DRM backend");
@@ -193,7 +196,13 @@ fn main() -> Result<()> {
         backend::Backend::Phone(phone) => Some(phone.scanout_formats()?),
         backend::Backend::Nested(_) => None,
     };
-    let mut server = Server::new(&dh, backend.renderer(), protocol_events.handle(), scanout)?;
+    let mut server = Server::new(
+        &dh,
+        backend.renderer(),
+        protocol_events.handle(),
+        scanout,
+        frames.clone(),
+    )?;
     server.reload_edge_apps();
     #[cfg(feature = "phone")]
     if native {
@@ -246,7 +255,6 @@ fn main() -> Result<()> {
     server.configure_work_area(&layout(output_size, rotation, beside_camera));
     configure_output(output_size, backend.refresh(), rotation);
     output.create_global::<Server>(&dh);
-    scene.output = Some(output.clone());
     server.output = Some(output.clone());
     let _keyboard = Spawned(if native {
         match Command::new("squeekboard")
@@ -366,10 +374,17 @@ fn main() -> Result<()> {
                 input.cards = Default::default();
                 server.clear_focus();
             }
+            if server.lock.held() {
+                input.cancel(Instant::now());
+                input.client_events.clear();
+                server.cancel_touch();
+            }
             backend.toggle_power()?;
+            frames.borrow_mut().invalidate();
             input.dark = !input.dark;
             input.redraw = true;
         }
+        server.lock.confirm_shown(frames.borrow().shown_id());
         input.repeat_volume(Instant::now());
         if covered != input.covered {
             covered = input.covered;
@@ -384,6 +399,7 @@ fn main() -> Result<()> {
             input.redraw = true;
         }
         protocol_events.dispatch(Duration::ZERO, &mut server)?;
+        server.update_inhibitors();
         if std::mem::take(&mut input.activity) {
             #[cfg(feature = "phone")]
             {
@@ -549,6 +565,10 @@ fn main() -> Result<()> {
             || output.current_scale().fractional_scale()
                 != layout(size, next_rotation, session.beside_camera).pixels_per_logical
         {
+            if size != output_size || rotation != next_rotation || rescaled {
+                server.cancel_touch();
+                frames.borrow_mut().invalidate();
+            }
             rotation = next_rotation;
             configure_output(size, backend.refresh(), rotation);
             smithay::desktop::layer_map_for_output(&output).arrange();
@@ -590,7 +610,10 @@ fn main() -> Result<()> {
             let transform = display_transform(rotation).invert();
             let mode = backend.size();
             let (renderer, mut target, _) = backend.bind()?;
-            let sync = server.lock.draw(
+            let snapshot =
+                std::rc::Rc::new(snapshot::SceneSnapshot::lock(server.lock.surface(), &panel));
+            let sync = lock::Lock::draw(
+                &snapshot,
                 renderer,
                 &mut target,
                 mode,
@@ -612,13 +635,9 @@ fn main() -> Result<()> {
                     Some(output.clone())
                 });
             }
-            backend.submit(
-                &[damage],
-                sync,
-                feedback,
-                input.touch_time_us.take(),
-                server.lock.confirmation.take(),
-            )?;
+            let id = frames.borrow_mut().begin(snapshot);
+            backend.submit(id, &[damage], sync, feedback, input.touch_time_us.take())?;
+            server.lock.submitted(id);
             display.flush_clients()?;
             continue;
         }
@@ -627,7 +646,6 @@ fn main() -> Result<()> {
             .as_ref()
             .is_some_and(launcher::Opening::expanding);
         let mapped = server.surfaces();
-        scene.dialogs.clone_from(&server.dialogs);
         // Keep the source workspace under the growing tile. Continue tracking
         // removals, but delay the first automatic fullscreen activation.
         if mapped != surfaces && !(expanding && surfaces.is_empty()) {
@@ -708,32 +726,38 @@ fn main() -> Result<()> {
             && input.opening.is_none()
             && input.shade.position == 0.
             && input.drawer.position == 0.;
+        let scene_panel = if immersive { panel.fullscreen() } else { panel };
+        let snapshot = std::rc::Rc::new(snapshot::SceneSnapshot::build(
+            &input,
+            &scene_panel,
+            &surfaces,
+            &server.dialogs,
+            &output,
+        ));
+        let id = frames.borrow_mut().begin(snapshot.clone());
         #[cfg(feature = "phone")]
         if immersive
             && !input.overlays()
             && rotation == panel::Rotation::Upright
             && !bench
             && capture.is_none()
-            && input.layers.is_empty()
-            && let (Some(root), backend::Backend::Phone(phone)) = (active, &mut backend)
-            && !server.dialogs.contains_key(root)
-            && phone.try_scanout(root, &output, input.touch_time_us)
+            && let (Some(root), backend::Backend::Phone(phone)) =
+                (snapshot.scanout_candidate(), &mut backend)
+            && phone.try_scanout(id, root, &output, input.touch_time_us)
         {
             scene.invalidate();
             input.touch_time_us = None;
-            server.update_inhibitors(&[root]);
             send_frames_surface_tree(root, &output, start.elapsed(), None, |_, _| {
                 Some(output.clone())
             });
             display.flush_clients()?;
             continue;
         }
-        let scene_panel = if immersive { panel.fullscreen() } else { panel };
         let submit_start = Instant::now();
         let (renderer, mut target, age) = backend.bind()?;
         scene.age = age;
-        let (visible, sync) =
-            scene.draw(renderer, &mut target, &surfaces, &bar, &input, &scene_panel)?;
+        let visible = &snapshot.windows;
+        let sync = scene.draw(renderer, &mut target, &snapshot, &bar, &input, &scene_panel)?;
         let mapping = if capture.is_some() && committed && !visible.is_empty() {
             Some(renderer.copy_framebuffer(
                 &target,
@@ -744,19 +768,8 @@ fn main() -> Result<()> {
             None
         };
         drop(target);
-        server.update_inhibitors(&visible.iter().map(|&i| &surfaces[i]).collect::<Vec<_>>());
         let mut feedback = OutputPresentationFeedback::new(&output);
-        let mut trees = Vec::new();
-        for &idx in &visible {
-            for (window, _) in server::window_stack(&surfaces[idx], &server.dialogs) {
-                trees.extend(
-                    smithay::desktop::PopupManager::popups_for_surface(&window)
-                        .map(|(p, _)| p.wl_surface().clone()),
-                );
-                trees.push(window);
-            }
-        }
-        for tree in &trees {
+        for tree in snapshot.trees() {
             take_presentation_feedback_surface_tree(
                 tree,
                 &mut feedback,
@@ -766,16 +779,17 @@ fn main() -> Result<()> {
                 },
             );
         }
-        for layer in smithay::desktop::layer_map_for_output(&output).layers() {
-            layer.take_presentation_feedback(&mut feedback, |_,_| Some(output.clone()), |_,_| smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind::empty());
-            layer.send_frame(&output, start.elapsed(), None, |_, _| Some(output.clone()));
-        }
         let damage = if native && rotation != panel::Rotation::Upright {
             std::slice::from_ref(&damage)
         } else {
             &scene.damage
         };
-        backend.submit(damage, sync, feedback, input.touch_time_us.take(), None)?;
+        backend.submit(id, damage, sync, feedback, input.touch_time_us.take())?;
+        if !native {
+            // Nested submission is the best available estimate of host presentation.
+            assert!(frames.borrow_mut().complete(id));
+            server.update_inhibitors();
+        }
         if trace_frames {
             tracing::info!(
                 submit_us = submit_start.elapsed().as_micros() as u64,
@@ -806,7 +820,7 @@ fn main() -> Result<()> {
                 &mapping,
                 size,
                 &panel,
-                server::edge_to_edge(&surfaces[visible[0]]),
+                server::edge_to_edge(&visible[0].root),
             )?;
             if first {
                 input.lift.down(0.5, 0.98, input.height_dp, Instant::now());
@@ -816,8 +830,8 @@ fn main() -> Result<()> {
                 input.lift.motion(0.5, y, Instant::now());
             }
         }
-        for tree in trees {
-            send_frames_surface_tree(&tree, &output, start.elapsed(), None, |_, _| {
+        for tree in snapshot.trees() {
+            send_frames_surface_tree(tree, &output, start.elapsed(), None, |_, _| {
                 Some(output.clone())
             });
         }
