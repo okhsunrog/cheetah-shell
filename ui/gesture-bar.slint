@@ -121,7 +121,7 @@ export component GestureBar inherits Window {
     in property <bool> settings-open;
     out property <image> settings-icon: @image-url("icons/material/action_settings.svg");
     if root.settings-open : SettingsPage {
-        x: root.settings-x; y: root.settings-y; width: root.page-w; height: root.page-h + 2 * Preferences.overscan;
+        x: root.settings-x; y: root.settings-y; width: root.page-w; height: root.page-h + Preferences.overscan;
         radio: root.radio; audible: root.audible; capacity: root.capacity; charging: root.charging;
         auto-rotate: !root.rotation-locked; beside-camera: root.beside-camera;
         service-error: root.settings-message;

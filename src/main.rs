@@ -526,7 +526,7 @@ fn main() -> Result<()> {
         server.configure_work_area(&panel);
         if server.lock.held() {
             input.cards = Default::default();
-            bar.access.update(&input, panel, bar.atlas);
+            bar.access.update(&input, panel, bar.atlas, bar.list_inset);
             input.events.clear();
             let transform = display_transform(rotation).invert();
             let mode = backend.size();
@@ -616,7 +616,7 @@ fn main() -> Result<()> {
         if recents::update(&mut input, &mut bar, &surfaces, &panel) {
             bar.paint(backend.renderer())?;
         }
-        bar.access.update(&input, panel, bar.atlas);
+        bar.access.update(&input, panel, bar.atlas, bar.list_inset);
         let active = input.lift.active_index().and_then(|i| surfaces.get(i));
         input.client_height =
             f64::from(panel.client_height(active.is_some_and(server::edge_to_edge)))

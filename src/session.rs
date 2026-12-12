@@ -3,7 +3,7 @@ use crate::{
     settings::{self, Settings, Toggle},
     shell_ui::{Action, CardAction, LaunchNotice, OutputRow, Preferences, SettingsError, ShellUi},
 };
-use slint::ComponentHandle;
+use slint::{ComponentHandle, Model};
 use smithay::{
     backend::renderer::gles::GlesRenderer,
     reexports::wayland_server::{DisplayHandle, Resource, protocol::wl_surface::WlSurface},
@@ -104,7 +104,9 @@ impl Session {
             self.list_drag = None;
         }
         let section = ui.bar.global::<Preferences>().get_section();
-        let old_scroll = ui.scroll_px();
+        // Compare in Slint units. Near the end of a fling two different
+        // samples can round to the same physical pixel.
+        let old_scroll = ui.bar.global::<Preferences>().get_scroll_y();
         let mut dirty = !input.events.is_empty() || (input.settings_active() && ui.animating());
         slint::platform::update_timers_and_animations();
         for event in input.events.drain(..) {
@@ -118,9 +120,14 @@ impl Session {
                     }
                     ui.settings_touch(p, phase, time);
                     if let Some((start, panned)) = &mut self.list_drag {
-                        *panned |= phase == TouchPhase::Moved && ui.scroll_px() != old_scroll;
-                        let small = (p[0] - start[0]).abs() * input.light.width < 5.
-                            && (p[1] - start[1]).abs() * input.height_dp < 5.;
+                        *panned |= phase == TouchPhase::Moved
+                            && ui.bar.global::<Preferences>().get_scroll_y() != old_scroll;
+                        // Match Flickable::should_capture_mouse_direction on Linux.
+                        // A shorter guard repaints the entire atlas just before
+                        // Slint starts to move the viewport.
+                        const DRAG_THRESHOLD: f64 = 8.;
+                        let small = (p[0] - start[0]).abs() * input.light.width <= DRAG_THRESHOLD
+                            && (p[1] - start[1]).abs() * input.height_dp <= DRAG_THRESHOLD;
                         reuse = *panned
                             || (small && matches!(phase, TouchPhase::Started | TouchPhase::Moved));
                     }
@@ -145,9 +152,9 @@ impl Session {
         // Slint still owns flick physics and hit testing. Pan the cached list
         // inside its guard bands while only the viewport offset changes.
         let pan = motion
-            && (reuse || old_scroll != ui.scroll_px())
+            && (reuse || old_scroll != ui.bar.global::<Preferences>().get_scroll_y())
             && section == ui.bar.global::<Preferences>().get_section()
-            && ui.scroll_delta().abs() <= ui.atlas.overscan()
+            && (0..=ui.atlas.overscan()).contains(&ui.list_offset())
             && std::env::var_os("CHEETAH_UNCACHED_SCROLL").is_none();
         dirty &= !pan;
         let actions = std::mem::take(&mut *ui.actions.borrow_mut());
@@ -317,10 +324,14 @@ impl Session {
                 Ok(state) => {
                     self.settings = None;
                     if let Some(radio) = state.radio {
-                        ui.bar.set_radio(radio.map(i32::from).unwrap_or(-1));
+                        let radio = radio.map(i32::from).unwrap_or(-1);
+                        dirty |= radio != ui.bar.get_radio();
+                        ui.bar.set_radio(radio);
                     }
                     let prefs = ui.bar.global::<Preferences>();
                     if let Some(sound) = state.sound {
+                        dirty |= ui.bar.get_audible() != i32::from(sound.audible)
+                            || prefs.get_volume() != sound.volume;
                         ui.bar.set_audible(i32::from(sound.audible));
                         prefs.set_volume(sound.volume);
                         let outputs: Vec<_> = sound
@@ -333,17 +344,25 @@ impl Session {
                                 speakers: output.speakers,
                             })
                             .collect();
-                        prefs.set_outputs(outputs.as_slice().into());
+                        if prefs.get_outputs().iter().ne(outputs.iter().cloned()) {
+                            prefs.set_outputs(outputs.as_slice().into());
+                            dirty = true;
+                        }
                     } else {
+                        dirty |= ui.bar.get_audible() != -1;
                         ui.bar.set_audible(-1);
-                        prefs.set_outputs(Default::default());
+                        if prefs.get_outputs().row_count() != 0 {
+                            prefs.set_outputs(Default::default());
+                            dirty = true;
+                        }
                     }
-                    ui.bar.set_settings_error(if state.failed {
+                    let error = if state.failed {
                         SettingsError::Update
                     } else {
                         SettingsError::None
-                    });
-                    dirty = true;
+                    };
+                    dirty |= error != ui.bar.get_settings_error();
+                    ui.bar.set_settings_error(error);
                 }
                 Err(TryRecvError::Disconnected) => self.settings = None,
                 Err(TryRecvError::Empty) => {}

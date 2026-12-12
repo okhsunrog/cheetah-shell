@@ -454,11 +454,11 @@ impl Scene {
             let edge = |n: i32| (n as f64 * card.size.h as f64 / a.ph as f64).round() as i32;
             let header = px(66.).min(a.ph);
             let bottom = (a.ph - px(28.)).max(header);
-            let delta = ui.scroll_delta().clamp(-a.overscan(), a.overscan());
+            let offset = ui.list_offset().clamp(0, a.overscan());
             for (start, end, offset) in [
                 (0, header, 0),
-                (header, bottom, a.overscan() + delta),
-                (bottom, a.ph, a.overscan() * 2),
+                (header, bottom, offset),
+                (bottom, a.ph, a.overscan()),
             ] {
                 let src = crate::panel::rect(
                     a.settings_x,

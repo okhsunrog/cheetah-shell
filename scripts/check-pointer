@@ -286,7 +286,12 @@ done
 LC_ALL=C pactl get-sink-volume @DEFAULT_SINK@ | grep -q '29%'
 tap 32 64
 await_frame language-start wifi-icon 30,125
-tap 120 687
+# Move Shell language well past the old cache boundary. Verify both
+# the presented row and input mapping, including the subsequent page reset.
+printf '%s\n' '160 652' press '160 552' '160 352' >&3
+await_frame scrolled-settings network 30,393
+echo release >&3
+tap 120 393
 await_frame language-system output 340,125
 tap 120 202
 await_frame language-en output 340,201

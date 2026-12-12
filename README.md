@@ -40,7 +40,7 @@ On cheetah the CS40L26 input device receives one short pulse when an upward drag
 
 The shade and Display page share one brightness control. Drag it in the shade to see the underlying screen while adjusting the panel. Release to restore quick settings. With automatic brightness enabled the slider adjusts the ambient light curve. Panel writes run on the backlight worker. The shell saves the final position on release.
 
-The renderer samples a padded Slint Flickable in three bands. The header and navigation inset stay fixed. Scrolling moves the middle source rectangle until it reaches the cached margin. Slint continues to handle inertia, input and layout. The brightness control uses three separate atlas slices so thumb motion needs no new Slint rasterization.
+The renderer samples a padded Slint Flickable in three bands. The header and navigation inset stay fixed. Scrolling moves the middle source rectangle until it reaches the cached margin. Slint continues to handle inertia, input and layout. See [touch tracking, release physics and frame timings](docs/slint-scroll.md). The brightness control uses three separate atlas slices so thumb motion needs no new Slint rasterization.
 
 Set `CHEETAH_TRACE_FRAMES=1` for diagnostic logs of atlas rendering, GPU waits, scene submission and KMS presentation. `CHEETAH_UNCACHED_SCROLL=1` forces the full raster path for comparison. Reproduce the same list movement in both runs without screen recording. A touch timestamp is the latest input sample associated with a submitted frame. It excludes sensor scanning, skipped samples and the panel response.
 

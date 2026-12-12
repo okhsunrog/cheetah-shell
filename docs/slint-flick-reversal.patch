@@ -1,0 +1,58 @@
+--- a/internal/core/items/flickable/velocity_tracker/ios.rs
++++ b/internal/core/items/flickable/velocity_tracker/ios.rs
+@@ -41,8 +41,51 @@
+ impl VelocityEstimator for IOsVelocityTracker {
+     fn estimate_velocity_internal(&self) -> Option<VelocityEstimate> {
+-        Some(VelocityEstimate {
+-            velocity: weighted_recent_velocity(&self.buffer, WEIGHTS),
+-            confidence: 1.0,
+-        })
++        let mut velocity = weighted_recent_velocity(&self.buffer, WEIGHTS);
++        // The oldest segment has most of the weight. After a reversal it
++        // can still point against both newer segments. Stop that axis, but
++        // don't cancel a flick for a single noisy sample at finger lift.
++        let mut recent = self.buffer.iter().rev();
++        if let (Some((_, last)), Some((_, prev))) = (recent.next(), recent.next()) {
++            if velocity.x * last.x < 0. && velocity.x * prev.x < 0. {
++                velocity.x = 0.;
++            }
++            if velocity.y * last.y < 0. && velocity.y * prev.y < 0. {
++                velocity.y = 0.;
++            }
++        }
++        Some(VelocityEstimate { velocity, confidence: 1.0 })
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use core::time::Duration;
++
++    #[test]
++    fn reversal_stops_only_the_reversed_axis() {
++        let mut tracker = IOsVelocityTracker::default();
++        let start = Instant::default();
++        tracker.push(start, LogicalVector::default());
++        for (i, dy) in [5., -2.5, -5.].into_iter().enumerate() {
++            let time = start + Duration::from_millis((i as u64 + 1) * 10);
++            tracker.push(time, LogicalVector::new(4., dy));
++        }
++        let velocity = tracker.estimate_velocity(start + Duration::from_millis(30)).unwrap().velocity;
++        assert_eq!(velocity.y, 0.);
++        assert!((velocity.x - 400.).abs() < 0.01);
++    }
++
++    #[test]
++    fn one_noisy_sample_does_not_cancel_a_flick() {
++        let mut tracker = IOsVelocityTracker::default();
++        let start = Instant::default();
++        tracker.push(start, LogicalVector::default());
++        for (i, dx) in [-5., -5., 1.].into_iter().enumerate() {
++            let time = start + Duration::from_millis((i as u64 + 1) * 10);
++            tracker.push(time, LogicalVector::new(dx, 0.));
++        }
++        let velocity = tracker.estimate_velocity(start + Duration::from_millis(30)).unwrap().velocity;
++        assert!((velocity.x + 470.).abs() < 0.01);
+     }
+ }

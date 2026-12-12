@@ -53,6 +53,7 @@ struct View {
     cards: crate::recents::Overlay,
     panel: Panel,
     atlas: Atlas,
+    list_inset: i32,
     shelf: i32,
     shade: i32,
     home: bool,
@@ -61,13 +62,14 @@ struct View {
     locked: bool,
 }
 impl View {
-    fn from_scene(input: &Input, panel: Panel, atlas: Atlas) -> Self {
+    fn from_scene(input: &Input, panel: Panel, atlas: Atlas, list_inset: i32) -> Self {
         let workspace = input.lift.workspace_opacity();
         let shelf = f64::from(atlas.shelf()) * workspace;
         Self {
             cards: input.cards,
             panel,
             atlas,
+            list_inset,
             shelf: (shelf + (f64::from(atlas.ph) - shelf) * input.drawer.position).round() as i32
                 + atlas.raised(&input.lift, input.drawer.position),
             shade: (input.shade.position * f64::from(atlas.ph)).round() as i32,
@@ -120,8 +122,12 @@ impl View {
             && y >= f64::from(a.settings_y)
         {
             let dy = y - f64::from(a.settings_y);
-            let inset = if dy >= 66. * a.scale { a.overscan() } else { 0 };
-            if inset > 0
+            let inset = if dy >= 66. * a.scale {
+                self.list_inset
+            } else {
+                0
+            };
+            if dy >= 66. * a.scale
                 && !(66. * a.scale..f64::from(a.ph) - 28. * a.scale).contains(&(dy - inset as f64))
             {
                 return None;
@@ -211,11 +217,11 @@ impl Accessibility {
             _ => {}
         }
     }
-    pub fn update(&mut self, input: &Input, panel: Panel, atlas: Atlas) {
+    pub fn update(&mut self, input: &Input, panel: Panel, atlas: Atlas, list_inset: i32) {
         if !self.live {
             return;
         }
-        let view = View::from_scene(input, panel, atlas);
+        let view = View::from_scene(input, panel, atlas, list_inset);
         if !self.host.dirty.replace(false) && self.view == Some(view) {
             return;
         }

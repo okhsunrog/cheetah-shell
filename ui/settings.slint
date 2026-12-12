@@ -25,6 +25,7 @@ export global Preferences {
     in-out property <Section> section;
     in-out property <length> scroll-y;
     in-out property <length> overscan;
+    in-out property <length> list-inset;
     in-out property <length> light-y;
     in-out property <[NetworkRow]> networks;
     in-out property <[OutputRow]> outputs;
@@ -200,9 +201,9 @@ export component SettingsPage inherits Rectangle {
     scroll := Flickable {
         x: 0; y: header.height; width: parent.width; height: max(1px, parent.height - self.y - 28px);
         content-y <=> Preferences.scroll-y;
-        content-width: self.width; content-height: body.height + 2 * Preferences.overscan;
+        content-width: self.width; content-height: body.height + Preferences.overscan;
         body := VerticalLayout {
-            x: 14px; y: Preferences.overscan; width: scroll.width - 28px; height: self.preferred-height;
+            x: 14px; y: Preferences.list-inset; width: scroll.width - 28px; height: self.preferred-height;
             spacing: 4px; padding-bottom: 20px;
             if root.service-error != "" : Text { text: root.service-error; color: #ffbeb6; wrap: word-wrap; }
             if root.page == Section.main : VerticalLayout {

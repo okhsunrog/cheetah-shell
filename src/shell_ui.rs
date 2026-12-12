@@ -63,7 +63,7 @@ impl Atlas {
     }
     pub fn overscan(&self) -> i32 {
         if self.settings_open {
-            (176. * self.scale).round() as i32
+            self.height - self.settings_y - self.ph
         } else {
             0
         }
@@ -79,7 +79,12 @@ impl Atlas {
                 self.settings_y = self.height;
                 self.height += self.ph;
             }
-            self.height += self.overscan() * 2;
+            // Cache a whole ordinary Settings page (including fixed bars).
+            // Cap the extra allocation for short windows and large scales.
+            let extra = (1320. * self.scale - f64::from(self.ph))
+                .clamp(240. * self.scale, 620. * self.scale)
+                .round() as i32;
+            self.height += extra.min((8192 - self.height).max(0));
         }
         self
     }
@@ -306,7 +311,8 @@ pub fn render_bar(
             headers: Vec::new(),
             revision: 0,
             painted_scroll: 0,
-            list_touch: false,
+            list_inset: 0,
+            touch_inset: 0,
             trace: std::env::var_os("CHEETAH_TRACE_FRAMES").is_some(),
             memory: Default::default(),
             access,
@@ -400,7 +406,8 @@ pub struct ShellUi {
     pub headers: Vec<crate::recents::Card>,
     pub revision: u64,
     painted_scroll: i32,
-    list_touch: bool,
+    pub list_inset: i32,
+    touch_inset: i32,
     trace: bool,
     memory: (crate::status::Gauge, crate::status::Gauge),
     pub access: crate::accessibility::Accessibility,
@@ -698,14 +705,22 @@ impl ShellUi {
     pub fn scroll_px(&self) -> i32 {
         (self.bar.global::<Preferences>().get_scroll_y() as f64 * self.atlas.scale).round() as i32
     }
-    pub fn scroll_delta(&self) -> i32 {
-        self.painted_scroll - self.scroll_px()
+    pub fn list_offset(&self) -> i32 {
+        self.list_inset + self.painted_scroll - self.scroll_px()
     }
     pub fn paint(&mut self, parent: &GlesRenderer) -> Result<()> {
         self.revision = self.revision.wrapping_add(1);
         let start = std::time::Instant::now();
         self.retire(parent)?;
         let retired = start.elapsed();
+        // Keep the start of the list resident until the viewport leaves
+        // the cached page. On longer lists retain room in both directions.
+        let extra = self.atlas.overscan();
+        let top = (-self.scroll_px()).max(0);
+        self.list_inset = if top <= extra { top } else { extra / 2 };
+        self.bar
+            .global::<Preferences>()
+            .set_list_inset((f64::from(self.list_inset) / self.atlas.scale) as f32);
         self.adapter.renderer.render()?;
         self.painted_scroll = self.scroll_px();
         let issued = start.elapsed();
@@ -763,17 +778,15 @@ impl ShellUi {
         // Keep the content coordinate system for the entire contact,
         // including a drag that crosses the fixed header.
         if phase == i_slint_core::input::TouchPhase::Started {
-            self.list_touch = point[1] * a.ph as f64 >= 66. * a.scale;
+            self.touch_inset = if point[1] * a.ph as f64 >= 66. * a.scale {
+                self.list_inset
+            } else {
+                0
+            };
         }
         let position = i_slint_core::lengths::LogicalPoint::new(
             ((f64::from(a.settings_x) + point[0] * f64::from(a.pw)) / a.scale) as f32,
-            ((f64::from(a.settings_y)
-                + point[1] * f64::from(a.ph)
-                + if self.list_touch {
-                    a.overscan() as f64
-                } else {
-                    0.
-                })
+            ((f64::from(a.settings_y) + point[1] * f64::from(a.ph) + f64::from(self.touch_inset))
                 / a.scale) as f32,
         );
         // One contact owns Settings. Preserve original libinput sample timing
