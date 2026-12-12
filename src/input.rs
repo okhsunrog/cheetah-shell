@@ -21,6 +21,8 @@ pub enum ShellEvent {
     Page(i32),
     Volume(i32),
     Key(String),
+    #[cfg(feature = "phone")]
+    Edit(crate::editor::Edit),
 }
 pub enum ClientEvent {
     TouchDown(TouchSlot, [f64; 2], u32),
@@ -131,9 +133,10 @@ impl Input {
             .layers
             .iter()
             .any(|r| (r[0]..r[2]).contains(&p[0]) && (r[1]..r[3]).contains(&p[1]))
-            || (self.lift.active_index().is_some() && p[1] < self.client_height))
+            || (self.lift.active_index().is_some()
+                && p[1] < self.client_height
+                && self.drawer.position == 0.))
             && self.shade.position == 0.
-            && self.drawer.position == 0.
             && p.iter().all(|v| (0. ..=1.).contains(v))
     }
     fn on_handle(&self, p: [f64; 2]) -> bool {

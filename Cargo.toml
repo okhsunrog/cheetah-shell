@@ -20,6 +20,8 @@ smithay = { version = "0.7.0", default-features = false, features = ["backend_wi
 tempfile = "3.27.0"
 tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
+wayland-client = { version = "0.31.15", optional = true }
+wayland-protocols = { version = "0.32.13", features = ["client", "unstable"], optional = true }
 zbus = { version = "5", features = ["blocking-api"] }
 
 [dev-dependencies]
@@ -31,7 +33,7 @@ wayland-protocols-wlr = { version = "0.3.12", features = ["client"] }
 slint-build = { version = "1.20.0", path = ".deps/slint/api/rs/build" }
 
 [features]
-phone = ["smithay/backend_drm", "smithay/backend_gbm", "smithay/backend_gbm_has_fd_for_plane", "smithay/backend_gbm_has_create_with_modifiers2", "smithay/backend_libinput", "smithay/backend_session_libseat", "smithay/backend_udev"]
+phone = ["dep:wayland-client", "dep:wayland-protocols", "smithay/backend_drm", "smithay/backend_gbm", "smithay/backend_gbm_has_fd_for_plane", "smithay/backend_gbm_has_create_with_modifiers2", "smithay/backend_libinput", "smithay/backend_session_libseat", "smithay/backend_udev"]
 bench-ui = ["slint/backend-winit-wayland", "slint/renderer-femtovg-wgpu", "slint/renderer-vello"]
 bench-skia = ["slint/backend-winit-wayland", "slint/renderer-skia-opengl", "slint/renderer-skia-vulkan"]
 

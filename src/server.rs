@@ -148,6 +148,7 @@ pub struct Server {
     xdg: XdgShellState,
     pub foreign: smithay::wayland::xdg_foreign::XdgForeignState,
     pub active: Option<WlSurface>,
+    pub editor_surface: Option<WlSurface>,
     pub fullscreen: std::collections::HashSet<WlSurface>,
     pub dialogs: Dialogs,
     focus: Option<WlSurface>,
@@ -236,6 +237,7 @@ impl Server {
             imports: Vec::new(),
             pointer,
             active: None,
+            editor_surface: None,
             fullscreen: Default::default(),
             dialogs: Default::default(),
             focus: None,
@@ -268,6 +270,21 @@ impl Server {
             }
         }
     }
+    #[cfg(feature = "phone")]
+    pub fn editor_socket(
+        &self,
+        dh: &mut DisplayHandle,
+    ) -> anyhow::Result<std::os::unix::net::UnixStream> {
+        let (server, client) = std::os::unix::net::UnixStream::pair()?;
+        dh.insert_client(
+            server,
+            Arc::new(ClientState {
+                editor: true,
+                ..Default::default()
+            }),
+        )?;
+        Ok(client)
+    }
     pub fn accept(&self, listener: &ListeningSocket, dh: &mut DisplayHandle) -> anyhow::Result<()> {
         while let Some(stream) = listener.accept()? {
             let peer = smithay::reexports::rustix::net::sockopt::socket_peercred(&stream)?;
@@ -275,6 +292,7 @@ impl Server {
                 stream,
                 Arc::new(ClientState {
                     compositor: Default::default(),
+                    editor: false,
                     keyboard: self.keyboard_pid == Some(peer.pid.as_raw_nonzero().get()),
                 }),
             )?;
@@ -537,15 +555,25 @@ impl Server {
         }
         pointer.frame(self);
     }
-    pub fn activate(&mut self, dh: &DisplayHandle, active: Option<&WlSurface>, time: u32) {
-        let focus = active
-            .map(|root| {
-                self.dialogs
-                    .get(root)
-                    .and_then(|d| d.last())
-                    .unwrap_or(root)
-            })
-            .cloned();
+    pub fn activate(
+        &mut self,
+        dh: &DisplayHandle,
+        active: Option<&WlSurface>,
+        editing: bool,
+        time: u32,
+    ) {
+        let focus = if editing {
+            self.editor_surface.clone()
+        } else {
+            active
+                .map(|root| {
+                    self.dialogs
+                        .get(root)
+                        .and_then(|d| d.last())
+                        .unwrap_or(root)
+                })
+                .cloned()
+        };
         if self.lock.held() || (self.active.as_ref() == active && self.focus == focus) {
             return;
         }
@@ -740,6 +768,7 @@ impl Server {
 }
 #[derive(Default)]
 struct ClientState {
+    editor: bool,
     compositor: CompositorClientState,
     keyboard: bool,
 }
@@ -755,6 +784,13 @@ impl CompositorHandler for Server {
             .compositor
     }
     fn new_surface(&mut self, surface: &WlSurface) {
+        if surface.client().is_some_and(|c| {
+            c.get_data::<ClientState>()
+                .is_some_and(|state| state.editor)
+        }) {
+            self.editor_surface = Some(surface.clone());
+            self.dirty = true;
+        }
         if let Some(panel) = self.panel {
             with_states(surface, |data| {
                 send_scale(surface, data, panel.pixels_per_logical)
@@ -762,6 +798,9 @@ impl CompositorHandler for Server {
         }
     }
     fn destroyed(&mut self, surface: &WlSurface) {
+        if self.editor_surface.as_ref() == Some(surface) {
+            self.editor_surface = None;
+        }
         self.fullscreen.remove(surface);
         self.dirty = true;
     }

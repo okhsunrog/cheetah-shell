@@ -1,6 +1,8 @@
 mod accessibility;
 mod backend;
 mod capture;
+#[cfg(feature = "phone")]
+mod editor;
 mod gesture;
 mod panel;
 #[cfg(feature = "phone")]
@@ -160,6 +162,11 @@ fn main() -> Result<()> {
     };
     let mut server = Server::new(&dh, backend.renderer(), protocol_events.handle(), scanout)?;
     server.reload_edge_apps();
+    #[cfg(feature = "phone")]
+    if native {
+        bar.editor()
+            .connect(server.editor_socket(&mut dh)?, &handle)?;
+    }
     if native {
         server.lock_manager = Some(
             smithay::wayland::session_lock::SessionLockManagerState::new::<Server, _>(&dh, |_| {
@@ -475,7 +482,12 @@ fn main() -> Result<()> {
         input.client_height =
             f64::from(panel.client_height(active.is_some_and(server::edge_to_edge)))
                 / f64::from(panel.app.size.h);
-        server.activate(&dh, active, start.elapsed().as_millis() as u32);
+        #[cfg(feature = "phone")]
+        let editing =
+            native && bar.editing() && input.drawer.position >= 0.99 && input.shade.position == 0.;
+        #[cfg(not(feature = "phone"))]
+        let editing = false;
+        server.activate(&dh, active, editing, start.elapsed().as_millis() as u32);
         if bench && !surfaces.is_empty() {
             // Same fullscreen-to-overview trajectory on every run.
             input.lift.progress =

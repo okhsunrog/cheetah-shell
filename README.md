@@ -14,7 +14,7 @@ Run `nix develop` from the repository root on a fresh checkout. It links the pat
 
 Home shows the clock, wallpaper and your shortcuts. Pull up on the workspace or drag the suggested apps row up from below the overview cards to open All Apps. Drag the drawer down or press Escape to return to the screen you opened it from. The shelf grip also toggles the drawer.
 
-All Apps reads installed XDG desktop entries. Tap an icon to launch it on the private Wayland display. Search by name with the host keyboard, or browse pages with a sideways swipe or the page arrows. Press and hold an icon, then release to pin or unpin it. The home row holds five shortcuts and remembers them across restarts. The separate suggestions row prioritizes apps launched in this session.
+All Apps reads installed XDG desktop entries. Tap an icon to launch it on the private Wayland display. Tap Search to filter by name using Squeekboard on the phone or the host keyboard on the desktop, or browse pages with a sideways swipe or the page arrows. Press and hold an icon, then release to pin or unpin it. The home row holds five shortcuts and remembers them across restarts. The separate suggestions row prioritizes apps launched in this session.
 
 The native Google Chrome and VS Code launchers use Wayland and keep separate persistent user data under `$XDG_DATA_HOME/cheetah-shell/profiles/<socket>/` (default base `~/.local/share`). This lets them run alongside a desktop instance.
 

@@ -104,10 +104,21 @@ unsafe impl OpenGLInterface for Target {
 
 struct Adapter {
     size: Cell<PhysicalSize>,
+    #[cfg(feature = "phone")]
+    editor: crate::editor::Editor,
+    #[cfg(feature = "phone")]
+    editing: Cell<bool>,
     window: slint::Window,
     renderer: FemtoVGRenderer,
 }
 impl WindowAdapter for Adapter {
+    #[cfg(feature = "phone")]
+    fn internal(
+        &self,
+        _: i_slint_core::InternalToken,
+    ) -> Option<&dyn i_slint_core::window::WindowAdapterInternal> {
+        Some(self)
+    }
     fn window(&self) -> &slint::Window {
         &self.window
     }
@@ -116,6 +127,24 @@ impl WindowAdapter for Adapter {
     }
     fn renderer(&self) -> &dyn slint::platform::Renderer {
         &self.renderer
+    }
+}
+#[cfg(feature = "phone")]
+impl i_slint_core::window::WindowAdapterInternal for Adapter {
+    fn input_method_request(&self, request: i_slint_core::window::InputMethodRequest) {
+        use i_slint_core::window::InputMethodRequest::*;
+        match request {
+            Enable(p) | Update(p) => {
+                self.editing.set(true);
+                self.editor.update(crate::editor::Surrounding {
+                    text: p.text.to_string(),
+                    cursor: p.cursor_position as i32,
+                    anchor: p.anchor_position.unwrap_or(p.cursor_position) as i32,
+                });
+            }
+            Disable => self.editing.set(false),
+            _ => {}
+        }
     }
 }
 struct ShellPlatform(Rc<Adapter>);
@@ -155,6 +184,10 @@ pub fn render_bar(
             size: Cell::new(PhysicalSize::new(atlas.width as _, atlas.height as _)),
             window: slint::Window::new(weak.clone()),
             renderer: femto,
+            #[cfg(feature = "phone")]
+            editor: Default::default(),
+            #[cfg(feature = "phone")]
+            editing: Cell::new(false),
         });
         slint::platform::set_platform(Box::new(ShellPlatform(adapter.clone())))?;
         let bar = GestureBar::new()?;
@@ -529,6 +562,14 @@ impl ShellUi {
                 }
             }
         }
+    }
+    #[cfg(feature = "phone")]
+    pub fn editor(&self) -> &crate::editor::Editor {
+        &self.adapter.editor
+    }
+    #[cfg(feature = "phone")]
+    pub fn editing(&self) -> bool {
+        self.adapter.editing.get()
     }
     pub fn key(&self, text: String) {
         self.adapter.window.dispatch_event(WindowEvent::KeyPressed {

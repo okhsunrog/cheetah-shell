@@ -89,6 +89,13 @@ impl Session {
             match event {
                 ShellEvent::Volume(steps) => self.pending.push_back(Toggle::Volume(steps)),
                 ShellEvent::Key(text) => ui.key(text),
+                #[cfg(feature = "phone")]
+                ShellEvent::Edit(edit) => {
+                    use slint::ComponentHandle;
+                    if ui.editing() {
+                        edit.apply(ui.bar.window());
+                    }
+                }
                 ShellEvent::Tap(p, layer, held) => ui.tap(p, layer, held),
                 ShellEvent::Page(n) => ui.update_page(ui.bar.get_page() + n),
             }
