@@ -3,6 +3,30 @@ import {SettingsPage, Preferences} from "settings.slint";
 import {CardControls, Header, CardAction} from "recents.slint";
 export {Header, CardAction} from "recents.slint";
 export {ScreenPrefs, Preferences, NetworkRow, OutputRow, Section, Language, WifiNotice, NetworkState} from "settings.slint";
+component Meter inherits Rectangle {
+    in property <string> name;
+    in property <string> amount;
+    in property <float> fraction;
+    in property <color> tint;
+    Text { x: 0; y: 1px; text: root.name; font-size: 13px; font-weight: 600; color: root.tint; }
+    Text { x: 38px; y: 1px; width: parent.width - 38px; text: root.amount; font-size: 12px; color: #e0eeee; horizontal-alignment: right; overflow: elide; }
+    Rectangle {
+        y: 24px; height: 5px; border-radius: 2.5px; background: #476364;
+        Rectangle { x: 0; width: parent.width * root.fraction; border-radius: 2.5px; background: root.tint; }
+    }
+}
+
+component Rail inherits Rectangle {
+    in property <bool> lit;
+    background: #203339;
+    border-radius: 23px;
+    Rectangle {
+        x: 10px; y: 12px; height: 36px; width: parent.width - 20px; border-radius: 12px;
+        background: root.lit ? #9ce5d2 : #101e23;
+        Image { x: parent.width - 30px; width: 23px; height: 23px; source: @image-url("icons/material/device_brightness_medium.svg"); colorize: root.lit ? #153832 : #e6f5f2; }
+    }
+}
+
 export enum LaunchNotice { none, added, removed, full, pin-error, launch-error, timeout }
 export enum SettingsError { none, update, placement, language }
 export { AppTile } from "pages.slint";
@@ -71,7 +95,25 @@ export component GestureBar inherits Window {
         action(task, action) => {root.card-action(task,action);}
     }
     in property <length> page-h: 850px;
-    in property <length> page-y: 292px;
+    in property <length> page-y: 472px;
+    in property <string> ram-label;
+    in property <string> swap-label;
+    in property <float> ram-used;
+    in property <float> swap-used;
+    Rectangle {
+        y: 293px; x: 0; width: root.page-w; height: 50px; background: #204345;
+        HorizontalLayout {
+            x: 18px; width: parent.width - 36px; height: 36px; y: 0; spacing: 22px;
+            Meter { name: "RAM"; amount: root.ram-label; fraction: root.ram-used; tint: #9ce5d2; }
+            if root.swap-label != "" : Meter { name: "zram"; amount: root.swap-label; fraction: root.swap-used; tint: #bdcbff; }
+        }
+    }
+    Rail { x: 0; y: 344px; height: 60px; width: root.page-w - 28px; lit: true; }
+    Rail { x: 0; y: 406px; height: 60px; width: root.page-w - 28px; }
+    Rectangle {
+        x: root.page-w - 22px; y: 344px; height: 60px; width: 14px; background: #203339;
+        Rectangle { width: 4px; height: 48px; border-radius: 2px; background: #b7f5e4; }
+    }
     in property <length> shade-x: 411px;
     in property <length> shade-y: 292px;
     in property <length> settings-x;
@@ -79,7 +121,7 @@ export component GestureBar inherits Window {
     in property <bool> settings-open;
     out property <image> settings-icon: @image-url("icons/material/action_settings.svg");
     if root.settings-open : SettingsPage {
-        x: root.settings-x; y: root.settings-y; width: root.page-w; height: root.page-h;
+        x: root.settings-x; y: root.settings-y; width: root.page-w; height: root.page-h + 2 * Preferences.overscan;
         radio: root.radio; audible: root.audible; capacity: root.capacity; charging: root.charging;
         auto-rotate: !root.rotation-locked; beside-camera: root.beside-camera;
         service-error: root.settings-message;

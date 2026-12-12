@@ -130,14 +130,17 @@ msgstr "Введите пароль сети"
 msgid "Volume"
 msgstr "Громкость"
 
-msgid "Output device"
-msgstr "Устройство вывода"
+msgid "Audio output"
+msgstr "Вывод звука"
+
+msgid "Phone speakers"
+msgstr "Динамики телефона"
 
 msgid "Default"
 msgstr "По умолчанию"
 
-msgid "Select"
-msgstr "Выбрать"
+msgid "Set as default"
+msgstr "Использовать по умолчанию"
 
 msgid "Use device sensor"
 msgstr "По датчику"

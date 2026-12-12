@@ -35,14 +35,26 @@ use the profile object path. The password field suppresses surrounding
 text and sets the password purpose on the shell's text-input-v3 connection.
 [NetworkManager activation](https://networkmanager.dev/docs/api/latest/gdbus-org.freedesktop.NetworkManager.html)
 
+## Output selection
+
+The sound worker uses the Pulse API exposed by PipeWire. It lists both
+playback devices and the input nodes of automatic processing chains.
+WirePlumber owns routing. The picker omits a smart filter unless it
+explicitly allows direct targeting. In particular, the speaker loudness
+chain in the phone audio package processes the built-in speakers. It
+provides no second physical endpoint and requires no user selection.
+Ordinary virtual outputs remain available. Choosing a device sets the
+default output. Applications with a pinned route can keep it.
+
 ## Languages
 
 The English strings in `@tr` are the source language. Slint embeds the
 Russian PO file at build time. Rust workers return typed results. The
 Slint bindings choose the translated message, including network state
 and errors. Language changes keep the application indices stable and
-rebuild the sorted view, shortcuts and card labels. Network names, device
-names and third-party window titles are supplied by their owners.
+rebuild the sorted view, shortcuts and card labels. Network names, external device names and third-party window titles
+are supplied by their owners. The platform speaker profile gets a
+translated name.
 
 Use the bundled Slint version's extractor and GNU gettext to update the catalog.
 

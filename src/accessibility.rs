@@ -68,7 +68,8 @@ impl View {
             cards: input.cards,
             panel,
             atlas,
-            shelf: (shelf + (f64::from(atlas.ph) - shelf) * input.drawer.position).round() as i32,
+            shelf: (shelf + (f64::from(atlas.ph) - shelf) * input.drawer.position).round() as i32
+                + atlas.raised(&input.lift, input.drawer.position),
             shade: (input.shade.position * f64::from(atlas.ph)).round() as i32,
             home: input.lift.home_visible(),
             empty_overview: input.lift.in_overview() && input.lift.is_empty(),
@@ -118,7 +119,17 @@ impl View {
             && x >= f64::from(a.settings_x)
             && y >= f64::from(a.settings_y)
         {
-            xy(p.app.loc.x - a.settings_x, p.app.loc.y - a.settings_y)
+            let dy = y - f64::from(a.settings_y);
+            let inset = if dy >= 66. * a.scale { a.overscan() } else { 0 };
+            if inset > 0
+                && !(66. * a.scale..f64::from(a.ph) - 28. * a.scale).contains(&(dy - inset as f64))
+            {
+                return None;
+            }
+            xy(
+                p.app.loc.x - a.settings_x,
+                p.app.loc.y - a.settings_y - inset,
+            )
         } else if x < f64::from(a.pw) && y >= f64::from(a.top) && y < f64::from(a.top + self.shelf)
         {
             xy(p.app.loc.x, p.app.loc.y + a.ph - self.shelf - a.top)

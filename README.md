@@ -32,7 +32,17 @@ Tap the name on a card to open its menu. Pin or remove a launcher shortcut, choo
 
 The clock, battery and Wi-Fi indicators use the machine running the shell. The camera in the preview uses the Pixel 7 Pro panel profile. Resize the window to landscape to preview clockwise rotation. The binary also accepts `--rotation 0|90|180|270` before the client command. Closing the host window ends the session and its example client. The compositor prints its private socket name for other Wayland clients. Clients can submit shared-memory buffers or DMA-BUFs importable by the compositor GPU. GTK applications can bind the seat data device, and the launcher opens Chromium on the nested display with a session-specific profile.
 
-The deck centers each card in the space above suggestions. A cached, downsampled blur of the static wallpaper stays behind the live surface trees. On cheetah the CS40L26 input device receives short feedback pulses on entering the deck, stepping between cards, committing a dismissal and returning Home. Set `CHEETAH_NO_HAPTICS=1` in the session environment to disable them.
+The deck centers each card in the space above suggestions. A cached, downsampled blur of the static wallpaper stays behind the live surface trees. On tall screens the shelf rises by 48 logical pixels in Overview. Its gauges show memory in use (total minus available) and occupied slots in active zram swap devices. The zram figure is logical swap usage. Physical storage for compressed pages already counts towards RAM usage.
+
+On cheetah the CS40L26 input device receives one short pulse when an upward drag pauses with the finger still down. Set `CHEETAH_NO_HAPTICS=1` in the session environment to disable it.
+
+## Brightness and Settings
+
+The shade and Display page share one brightness control. Drag it in the shade to see the underlying screen while adjusting the panel. Release to restore quick settings. With automatic brightness enabled the slider adjusts the ambient light curve. Panel writes run on the backlight worker. The shell saves the final position on release.
+
+The renderer samples a padded Slint Flickable in three bands. The header and navigation inset stay fixed. Scrolling moves the middle source rectangle until it reaches the cached margin. Slint continues to handle inertia, input and layout. The brightness control uses three separate atlas slices so thumb motion needs no new Slint rasterization.
+
+Set `CHEETAH_TRACE_FRAMES=1` for diagnostic logs of atlas rendering, GPU waits, scene submission and KMS presentation. `CHEETAH_UNCACHED_SCROLL=1` forces the full raster path for comparison. Reproduce the same list movement in both runs without screen recording. A touch timestamp is the latest input sample associated with a submitted frame. It excludes sensor scanning, skipped samples and the panel response.
 
 ## Pixel screen capture over SSH
 

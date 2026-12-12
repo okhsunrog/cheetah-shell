@@ -29,8 +29,9 @@ pub enum Layer {
     Shade,
 }
 
+use i_slint_core::input::TouchPhase;
 pub enum ShellEvent {
-    SettingsPointer([f64; 2], Option<ButtonState>),
+    SettingsTouch([f64; 2], TouchPhase, Instant),
     SettingsBack,
     Tap([f64; 2], Layer, bool),
     Page(i32),
@@ -51,7 +52,26 @@ pub enum ClientEvent {
     Leave,
     Button(ButtonState),
 }
+#[derive(Default)]
+pub struct Light {
+    pub width: f64,
+    pub settings_y: Option<f64>,
+    pub value: f64,
+    pub pending: Option<i32>,
+}
+impl Light {
+    pub fn shade_y(height: f64) -> f64 {
+        if height < 500. { 77. } else { 111. }
+    }
+    fn slide(&mut self, x: f64) {
+        self.value = ((x * self.width - 32.) / (self.width - 64.).max(1.)).clamp(0., 1.);
+        self.pending = Some(1 + (self.value * 99.).round() as i32);
+    }
+}
 enum Contact {
+    Light {
+        preview: bool,
+    },
     HomeEdge {
         start: [f64; 2],
         shade: bool,
@@ -81,7 +101,7 @@ enum Contact {
 pub struct Input {
     pub cards: crate::recents::Overlay,
     pub reload_edges: bool,
-    pub home_from_sheet: bool,
+    pub light: Light,
     // The built-in task follows the Wayland roots in the deck.
     pub settings_index: Option<usize>,
     pub opening: Option<crate::launcher::Opening>,
@@ -121,7 +141,7 @@ impl Input {
         Self {
             cards: Default::default(),
             reload_edges: false,
-            home_from_sheet: false,
+            light: Light::default(),
             settings_index: None,
             opening: None,
             lift: Lift::default(),
@@ -198,6 +218,31 @@ impl Input {
     fn on_handle(&self, p: [f64; 2]) -> bool {
         p[1] >= self.handle_top && (self.handle_x[0]..=self.handle_x[1]).contains(&p[0])
     }
+    pub fn preview(&self) -> bool {
+        matches!(self.contact, Some(Contact::Light { preview: true }))
+    }
+    pub fn sliding(&self) -> bool {
+        matches!(self.contact, Some(Contact::Light { .. }))
+    }
+    fn hit_light(&self, p: [f64; 2]) -> bool {
+        let y = p[1] * self.height_dp;
+        let x = p[0] * self.light.width;
+        if x < 14. || x > self.light.width - 14. {
+            return false;
+        }
+        if self.shade.position >= 0.99 {
+            let top = Light::shade_y(self.height_dp);
+            return (top..top + 60.).contains(&y);
+        }
+        self.shade.position == 0.
+            && self.settings_active()
+            && self.drawer.position == 0.
+            && (66. ..self.height_dp - 28.).contains(&y)
+            && self
+                .light
+                .settings_y
+                .is_some_and(|top| (top..top + 60.).contains(&y))
+    }
     fn down(&mut self, p: [f64; 2], now: Instant) {
         if self.contact.is_some() {
             return;
@@ -220,6 +265,12 @@ impl Input {
                 self.drawer.begin(p[1], now);
             }
             Contact::HomeEdge { start: p, shade }
+        } else if self.hit_light(p) {
+            self.light.slide(p[0]);
+            self.redraw = true;
+            Contact::Light {
+                preview: self.shade.position >= 0.99,
+            }
         } else if p[1] < 0. || self.top_shade_edge(p) || self.shade.captures(p[1]) {
             let open = self.shade.position >= 0.99;
             self.client_events.push(ClientEvent::Leave);
@@ -234,13 +285,15 @@ impl Input {
                 self.lift.down(p[0], p[1], self.height_dp, now);
             }
             Contact::Card { start: p, modal }
-        } else if self.drawer.captures((1. - p[1]) / (1. - self.lift.shelf))
+        } else if self
+            .drawer
+            .captures((1. - p[1]) / (1. - self.lift.sheet_fraction()))
             || (self.lift.home_visible() && p[1] < self.handle_top)
             || (self.lift.in_overview()
                 && p[1] < self.handle_top
-                && (p[1] >= 1. - self.lift.shelf || self.lift.below_cards(p[1])))
+                && (p[1] >= 1. - self.lift.sheet_fraction() || self.lift.below_cards(p[1])))
         {
-            let travel = 1. - self.lift.shelf;
+            let travel = 1. - self.lift.sheet_fraction();
             let top = travel * (1. - self.drawer.position);
             self.drawer.begin(-p[1] / travel, now);
             Contact::Launcher {
@@ -254,7 +307,7 @@ impl Input {
                 Contact::SettingsEdge(p)
             } else {
                 self.events
-                    .push(ShellEvent::SettingsPointer(p, Some(ButtonState::Pressed)));
+                    .push(ShellEvent::SettingsTouch(p, TouchPhase::Started, now));
                 Contact::Settings
             }
         } else if self.over_app(p) && p[1] < self.handle_top {
@@ -274,6 +327,11 @@ impl Input {
     }
     fn motion(&mut self, p: [f64; 2], now: Instant) {
         let start = match self.contact {
+            Some(Contact::Light { .. }) => {
+                self.light.slide(p[0]);
+                self.redraw = true;
+                return;
+            }
             Some(Contact::HomeEdge { start, shade }) => {
                 let sheet = if shade {
                     &mut self.shade
@@ -293,7 +351,8 @@ impl Input {
                 return;
             }
             Some(Contact::Settings) => {
-                self.events.push(ShellEvent::SettingsPointer(p, None));
+                self.events
+                    .push(ShellEvent::SettingsTouch(p, TouchPhase::Moved, now));
                 self.redraw = true;
                 return;
             }
@@ -314,7 +373,8 @@ impl Input {
                     *vertical = Some(dy > dx);
                 }
                 if *vertical == Some(true) {
-                    self.drawer.motion(-p[1] / (1. - self.lift.shelf));
+                    self.drawer
+                        .motion(-p[1] / (1. - self.lift.sheet_fraction()));
                 }
                 start
             }
@@ -345,13 +405,13 @@ impl Input {
     fn up(&mut self, now: Instant) {
         let p = self.pointer;
         match self.contact.take() {
+            Some(Contact::Light { .. }) => self.light.slide(p[0]),
             Some(Contact::HomeEdge { start, shade }) => {
                 let travel = start[1] - p[1];
                 if travel * self.height_dp >= 32. && travel > (p[0] - start[0]).abs() {
                     self.shade.close(now);
                     self.drawer.close(now);
                     self.cards.selected = None;
-                    self.home_from_sheet = self.lift.home_visible();
                     self.lift.go_home(now);
                 } else if shade && !self.moved && self.on_handle(p) {
                     self.shade.close(now);
@@ -376,20 +436,19 @@ impl Input {
                     }
                 }
             }
-            Some(Contact::Settings) => self
-                .events
-                .push(ShellEvent::SettingsPointer(p, Some(ButtonState::Released))),
+            Some(Contact::Settings) => {
+                self.events
+                    .push(ShellEvent::SettingsTouch(p, TouchPhase::Ended, now))
+            }
             Some(Contact::SettingsEdge(start)) => {
                 let inward = (p[0] - start[0]) * if start[0] < 0.5 { 1. } else { -1. };
                 if inward > 0.15 && (p[1] - start[1]).abs() < 0.1 {
                     self.events.push(ShellEvent::SettingsBack);
                 } else if !self.moved {
-                    self.events.push(ShellEvent::SettingsPointer(
-                        start,
-                        Some(ButtonState::Pressed),
-                    ));
                     self.events
-                        .push(ShellEvent::SettingsPointer(p, Some(ButtonState::Released)));
+                        .push(ShellEvent::SettingsTouch(start, TouchPhase::Started, now));
+                    self.events
+                        .push(ShellEvent::SettingsTouch(p, TouchPhase::Ended, now));
                 }
             }
             Some(Contact::SideBar(start)) => {
@@ -425,14 +484,16 @@ impl Input {
                 top,
                 vertical,
             }) => {
-                let travel = 1. - self.lift.shelf;
+                let travel = 1. - self.lift.sheet_fraction();
                 if vertical == Some(true) {
                     self.drawer.end(-p[1] / travel, now);
                 } else {
                     self.drawer.cancel(now);
                     if !self.moved {
                         let held = now.duration_since(down) >= Duration::from_millis(450);
-                        if p[1] >= top {
+                        if self.lift.in_overview() && top > 0. && p[1] >= 1. - self.lift.rise {
+                            // Gauges are informational, swipes still open the catalog.
+                        } else if p[1] >= top {
                             self.events.push(ShellEvent::Tap(
                                 [p[0], p[1] - top],
                                 Layer::Drawer,
@@ -475,9 +536,10 @@ impl Input {
     pub fn cancel(&mut self, now: Instant) {
         self.client_events.push(ClientEvent::Leave);
         match self.contact.take() {
-            Some(Contact::Settings) => self.events.push(ShellEvent::SettingsPointer(
-                [-1., -1.],
-                Some(ButtonState::Released),
+            Some(Contact::Settings) => self.events.push(ShellEvent::SettingsTouch(
+                self.pointer,
+                TouchPhase::Cancelled,
+                now,
             )),
             Some(Contact::Client) => self
                 .client_events

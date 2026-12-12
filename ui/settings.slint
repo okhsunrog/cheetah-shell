@@ -7,7 +7,7 @@ export enum Language { system, english, russian }
 export struct NetworkRow {
     key: string, name: string, state: NetworkState, strength: int, connected: bool, password: bool, supported: bool,
 }
-export struct OutputRow { key: string, name: string, active: bool }
+export struct OutputRow { key: string, name: string, active: bool, speakers: bool }
 export enum Section { main, wifi, password, sound, display, battery, about, language, colors, night, motion }
 export struct ScreenPrefs {
     profile: int, kelvin: int, saturation: int, correction: int,
@@ -23,6 +23,9 @@ export global Preferences {
     in-out property <Language> language;
     callback choose-language(Language);
     in-out property <Section> section;
+    in-out property <length> scroll-y;
+    in-out property <length> overscan;
+    in-out property <length> light-y;
     in-out property <[NetworkRow]> networks;
     in-out property <[OutputRow]> outputs;
     in-out property <NetworkRow> selected;
@@ -196,9 +199,10 @@ export component SettingsPage inherits Rectangle {
     }
     scroll := Flickable {
         x: 0; y: header.height; width: parent.width; height: max(1px, parent.height - self.y - 28px);
-        content-width: self.width; content-height: body.height;
+        content-y <=> Preferences.scroll-y;
+        content-width: self.width; content-height: body.height + 2 * Preferences.overscan;
         body := VerticalLayout {
-            x: 14px; y: 0; width: scroll.width - 28px; height: self.preferred-height;
+            x: 14px; y: Preferences.overscan; width: scroll.width - 28px; height: self.preferred-height;
             spacing: 4px; padding-bottom: 20px;
             if root.service-error != "" : Text { text: root.service-error; color: #ffbeb6; wrap: word-wrap; }
             if root.page == Section.main : VerticalLayout {
@@ -289,10 +293,11 @@ export component SettingsPage inherits Rectangle {
                         released(v) => { Preferences.set-volume(v); }
                     }
                 }
-                Label { text: @tr("Output device"); }
+                Label { text: @tr("Audio output"); }
                 for output in Preferences.outputs : Row {
-                    title: output.name; selected: output.active; interactive: !output.active;
-                    subtitle: output.active ? @tr("Default") : @tr("Select");
+                    title: output.speakers ? @tr("Phone speakers") : output.name;
+                    selected: output.active; interactive: !output.active;
+                    subtitle: output.active ? (Preferences.outputs.length > 1 ? @tr("Default") : "") : @tr("Set as default");
                     glyph: @image-url("icons/material/av_volume_up.svg");
                     clicked => { Preferences.output(output.key); }
                 }
@@ -302,7 +307,16 @@ export component SettingsPage inherits Rectangle {
                 Row { title: @tr("Auto-rotate"); subtitle: root.auto-rotate ? @tr("Use device sensor") : @tr("Orientation locked"); toggle: true; checked: root.auto-rotate; clicked => {root.rotate();} }
                 Row { title: @tr("Status bar by camera"); subtitle: root.beside-camera ? @tr("On the side in landscape") : @tr("Always on top"); toggle: true; checked: root.beside-camera; clicked => {root.placement();} }
                 Label { text: @tr("Brightness"); }
-                Level { label: Preferences.screen.auto == 1 ? @tr("Adjustment") : @tr("Brightness"); low: 1; amount: Preferences.screen.brightness; apply(v) => { Preferences.screen.brightness = v; } }
+                Rectangle {
+                    height: 60px;
+                    private property <length> offset: self.absolute-position.y - body.absolute-position.y;
+                    init => { Preferences.light-y = self.offset; }
+                    changed offset => { Preferences.light-y = self.offset; }
+                    accessible-role: slider; accessible-label: Preferences.screen.auto == 1 ? @tr("Adjustment") : @tr("Brightness");
+                    accessible-value: "\{Preferences.screen.brightness}%";
+                    accessible-action-increment => { Preferences.screen.brightness = min(100, Preferences.screen.brightness + 5); }
+                    accessible-action-decrement => { Preferences.screen.brightness = max(1, Preferences.screen.brightness - 5); }
+                }
                 Row { title: @tr("Adaptive brightness"); toggle: true; checked: Preferences.screen.auto == 1;
                     clicked => { Preferences.screen.auto = 1 - Preferences.screen.auto; } }
                 if Preferences.screen.auto == 1 : Row {

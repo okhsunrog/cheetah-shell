@@ -164,7 +164,7 @@ pub fn update(input: &mut Input, ui: &mut ShellUi, windows: &[WlSurface], panel:
             let rows = 1 + i32::from(inset) + i32::from(card.app.is_some());
             let h = px(48. * f64::from(rows));
             let max_x = panel.app.loc.x + a.pw - width - px(6.);
-            let max_y = panel.app.loc.y + a.ph - a.shelf() - h - px(50.);
+            let max_y = panel.app.loc.y + a.ph - a.overview_shelf() - h - px(50.);
             left = x.min(max_x).max(panel.app.loc.x);
             top = y.min(max_y).max(panel.app.loc.y);
             overlay.sprites[3] = Some((

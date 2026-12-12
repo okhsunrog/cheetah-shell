@@ -104,7 +104,7 @@ impl Capture {
         if self.index > 0 {
             let x = size.w / 4;
             let h = panel.app.size.h as f64;
-            let shelf = f64::from(crate::shell_ui::Atlas::new(panel).shelf()) / h;
+            let shelf = f64::from(crate::shell_ui::Atlas::new(panel).overview_shelf()) / h;
             // The live content is centered above the shelf in either inset mode.
             let scale = 0.70_f64.min(0.84 * (1. - shelf));
             let height = f64::from(panel.client_height(edge_to_edge)) * scale;

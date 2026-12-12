@@ -21,10 +21,16 @@ pub enum Toggle {
     SetVolume(u32),
     Output(String),
 }
+pub struct PlaybackOutput {
+    pub key: String,
+    pub name: String,
+    pub active: bool,
+    pub speakers: bool,
+}
 pub struct Sound {
     pub audible: bool,
     pub volume: f32,
-    pub outputs: Vec<(String, String, bool)>,
+    pub outputs: Vec<PlaybackOutput>,
 }
 pub struct Settings {
     pub radio: Option<Result<bool, anyhow::Error>>,
@@ -43,6 +49,21 @@ fn wifi(toggle: bool) -> anyhow::Result<bool> {
         return Ok(nm.wireless_enabled()?);
     }
     Ok(on)
+}
+// The Pulse bridge lists the input of every WirePlumber smart filter
+// as a sink. A filter is only a direct target if explicitly enabled.
+// Virtual devices, headsets and unrelated DSP endpoints remain selectable.
+fn selectable_output(smart: Option<&str>, targetable: Option<&str>) -> bool {
+    let enabled = |s: Option<&str>| matches!(s, Some("true" | "1"));
+    !enabled(smart) || enabled(targetable)
+}
+#[test]
+fn respects_filter_targetability() {
+    assert!(!selectable_output(Some("true"), None));
+    assert!(!selectable_output(Some("1"), Some("false")));
+    assert!(selectable_output(Some("true"), Some("true")));
+    assert!(selectable_output(None, None));
+    assert!(selectable_output(Some("false"), None));
 }
 fn audio(change: Option<&Toggle>) -> anyhow::Result<Sound> {
     // PipeWire's Pulse server resolves the default sink selected by WirePlumber.
@@ -74,12 +95,22 @@ fn audio(change: Option<&Toggle>) -> anyhow::Result<Sound> {
         .list_devices()?
         .into_iter()
         .filter_map(|s| {
-            let name = s.name?;
-            Some((
-                name.clone(),
-                s.description.unwrap_or(name),
-                s.index == sink.index,
-            ))
+            if !selectable_output(
+                s.proplist.get_str("filter.smart").as_deref(),
+                s.proplist.get_str("filter.smart.targetable").as_deref(),
+            ) {
+                return None;
+            }
+            let key = s.name?;
+            let speakers = key.starts_with("alsa_output.platform-")
+                && s.proplist.get_str("device.profile.name").as_deref()
+                    == Some("HiFi: Speaker: sink");
+            Some(PlaybackOutput {
+                name: s.description.unwrap_or_else(|| key.clone()),
+                key,
+                speakers,
+                active: s.index == sink.index,
+            })
         })
         .collect();
     Ok(Sound {

@@ -150,6 +150,8 @@ fn main() -> Result<()> {
         }
     };
     let mut screen = display::load();
+    let mut saved = screen.clone();
+    let trace_frames = std::env::var_os("CHEETAH_TRACE_FRAMES").is_some();
     let density = std::cell::Cell::new(screen.density as f64 / 100.);
     let reduced = std::cell::Cell::new(screen.reduced == 1);
     let layout =
@@ -317,10 +319,11 @@ fn main() -> Result<()> {
             (native && screen.hz == 0 && backend.ready() && backend.refresh() > 90000)
                 .then(|| Duration::from_secs(2).checked_sub(last_activity.elapsed()))
                 .flatten(),
+            slint::platform::duration_until_next_timer_update(),
             input.shade.timeout(),
             input.drawer.timeout(),
             (!input.locked && input.settings_active() && bar.animating())
-                .then_some(Duration::from_millis(12)),
+                .then_some(Duration::from_millis(8)),
             input
                 .opening
                 .as_ref()
@@ -360,7 +363,7 @@ fn main() -> Result<()> {
                 .activation
                 .retain_tokens(|_, t| t.timestamp.elapsed().as_secs() < 10);
             input.redraw |= server.reload_edge_apps();
-            input.redraw |= bar.refresh(backend.renderer())?;
+            input.redraw |= bar.refresh(backend.renderer(), input.lift.in_overview())?;
             next_status = Instant::now() + Duration::from_secs(5);
         }
         input.redraw |= input.drawer.tick(Instant::now());
@@ -379,7 +382,7 @@ fn main() -> Result<()> {
         if let Some(h) = &mut feedback {
             h.update(&input);
         }
-        input.home_from_sheet = false;
+
         if std::mem::take(&mut input.reload_edges) {
             input.redraw |= server.reload_edge_apps();
         }
@@ -415,12 +418,21 @@ fn main() -> Result<()> {
         display.flush_clients()?;
         let committed = std::mem::take(&mut server.dirty);
         let prefs = bar.bar.global::<shell_ui::Preferences>();
-        let next = prefs.get_screen();
+        let mut next = prefs.get_screen();
+        if let Some(value) = input.light.pending.take() {
+            next.brightness = value;
+            prefs.set_screen(next.clone());
+        } else if !input.sliding() {
+            input.light.value = (next.brightness as f64 - 1.) / 99.;
+        }
         let rescaled = screen.density != next.density;
-        if screen != next {
+        if saved != next && !input.sliding() {
             if let Err(e) = settings::save_option("display", &display::encode(&next)) {
                 tracing::warn!(%e,"save display preferences");
             }
+            saved = next.clone();
+        }
+        if screen != next {
             screen = next;
             density.set(screen.density as f64 / 100.);
             reduced.set(screen.reduced == 1);
@@ -490,7 +502,8 @@ fn main() -> Result<()> {
             shell_ui::Atlas::new(&panel).with_settings(input.settings_index.is_some()),
             backend.renderer(),
         )?;
-        input.lift.shelf = bar.atlas.shelf() as f64 / panel.app.size.h as f64;
+        input.lift.rise = bar.atlas.rise() as f64 / panel.app.size.h as f64;
+        input.lift.shelf = bar.atlas.overview_shelf() as f64 / panel.app.size.h as f64;
         input.pins_top = bar.atlas.pins_top() as f64 / panel.app.size.h as f64;
         input.pins_height = (80. * bar.atlas.scale).round() / panel.app.size.h as f64;
         // Keep the gesture target generous independently of the visible ink.
@@ -498,6 +511,10 @@ fn main() -> Result<()> {
         input.handle_x = [size.w / 2 - half_target, size.w / 2 + half_target]
             .map(|x| f64::from(x - panel.app.loc.x) / f64::from(panel.app.size.w));
         input.height_dp = f64::from(panel.app.size.h) / panel.pixels_per_logical;
+        input.light.width = panel.app.size.w as f64 / panel.pixels_per_logical;
+        let prefs = bar.bar.global::<shell_ui::Preferences>();
+        input.light.settings_y = (prefs.get_section() == shell_ui::Section::Display)
+            .then(|| 66. + f64::from(prefs.get_light_y() + prefs.get_scroll_y()));
         input.handle_top = 1. - gesture::NAVIGATION_HEIGHT_DP / input.height_dp;
         input.side_status = panel.side_status;
         input.viewport = [
@@ -646,6 +663,7 @@ fn main() -> Result<()> {
             continue;
         }
         let scene_panel = if immersive { panel.fullscreen() } else { panel };
+        let submit_start = Instant::now();
         let (renderer, mut target, age) = backend.bind()?;
         scene.age = age;
         let (visible, sync) =
@@ -692,6 +710,12 @@ fn main() -> Result<()> {
             &scene.damage
         };
         backend.submit(damage, sync, feedback, input.touch_time_us.take(), None)?;
+        if trace_frames {
+            tracing::info!(
+                submit_us = submit_start.elapsed().as_micros() as u64,
+                "scene submitted"
+            );
+        }
         if bench && committed && !visible.is_empty() {
             let now = Instant::now();
             if let Some(last) = previous_submit.replace(now) {

@@ -43,7 +43,7 @@ impl Atlas {
     pub fn new(p: &Panel) -> Self {
         let scale = p.pixels_per_logical;
         let (pw, ph) = (p.app.size.w, p.app.size.h);
-        let top = (292. * scale).ceil() as i32;
+        let top = (472. * scale).ceil() as i32;
         let (shade_x, shade_y) = if pw < ph { (pw, top) } else { (0, top + ph) };
         Self {
             side_status: p.side_status,
@@ -61,6 +61,13 @@ impl Atlas {
             settings_open: false,
         }
     }
+    pub fn overscan(&self) -> i32 {
+        if self.settings_open {
+            (176. * self.scale).round() as i32
+        } else {
+            0
+        }
+    }
     pub fn with_settings(mut self, open: bool) -> Self {
         if open {
             self.settings_open = true;
@@ -72,11 +79,28 @@ impl Atlas {
                 self.settings_y = self.height;
                 self.height += self.ph;
             }
+            self.height += self.overscan() * 2;
         }
         self
     }
     pub fn shelf(&self) -> i32 {
         (128. * self.scale).min(f64::from(self.ph) * 0.21).round() as i32
+    }
+    pub fn rise(&self) -> i32 {
+        // Keep short landscape windows usable.
+        if self.ph as f64 >= 575. * self.scale {
+            (48. * self.scale).round() as i32
+        } else {
+            0
+        }
+    }
+    pub fn overview_shelf(&self) -> i32 {
+        self.shelf() + self.rise()
+    }
+    pub fn raised(&self, lift: &crate::gesture::Lift, drawer: f64) -> i32 {
+        let amount = (1. - (lift.progress - 1.).abs()).clamp(0., 1.);
+        (f64::from(self.rise()) * amount * amount * (3. - 2. * amount) * (1. - drawer)).round()
+            as i32
     }
     pub fn pins_top(&self) -> i32 {
         (150. * self.scale).min(f64::from(self.ph) * 0.43).round() as i32
@@ -86,7 +110,7 @@ impl Atlas {
         let src = crate::panel::rect(px(32.), px(64.), self.pw - px(32.), px(96.) - px(64.));
         let dst = crate::panel::rect(
             panel.app.loc.x + (self.pw - src.size.w) / 2,
-            panel.app.loc.y + (self.ph - self.shelf() - src.size.h) / 2,
+            panel.app.loc.y + (self.ph - self.overview_shelf() - src.size.h) / 2,
             src.size.w,
             src.size.h,
         );
@@ -281,6 +305,10 @@ pub fn render_bar(
         let mut ui = ShellUi {
             headers: Vec::new(),
             revision: 0,
+            painted_scroll: 0,
+            list_touch: false,
+            trace: std::env::var_os("CHEETAH_TRACE_FRAMES").is_some(),
+            memory: Default::default(),
             access,
             adapter,
             bar,
@@ -306,6 +334,7 @@ pub fn render_bar(
                 .unwrap_or_default(),
             recent: Vec::new(),
         };
+        ui.refresh_memory();
         ui.sort_apps();
         ui.configure();
         ui.paint(renderer)?;
@@ -370,6 +399,10 @@ fn allocate(
 pub struct ShellUi {
     pub headers: Vec<crate::recents::Card>,
     pub revision: u64,
+    painted_scroll: i32,
+    list_touch: bool,
+    trace: bool,
+    memory: (crate::status::Gauge, crate::status::Gauge),
     pub access: crate::accessibility::Accessibility,
     pub atlas: Atlas,
     framebuffer: glow::NativeFramebuffer,
@@ -444,9 +477,23 @@ impl ShellUi {
     pub fn access_event(&mut self, e: crate::accessibility::Event, locked: bool) {
         self.access.event(e, &self.adapter.window, locked);
     }
-    pub fn refresh(&mut self, renderer: &GlesRenderer) -> Result<bool> {
+    fn refresh_memory(&mut self) -> bool {
+        let memory = crate::status::read_memory();
+        if self.memory == memory {
+            return false;
+        }
+        let (ram, swap) = memory;
+        self.bar.set_ram_label(ram.label.as_str().into());
+        self.bar.set_swap_label(swap.label.as_str().into());
+        self.bar.set_ram_used(ram.fraction);
+        self.bar.set_swap_used(swap.fraction);
+        self.memory = (ram, swap);
+        true
+    }
+    pub fn refresh(&mut self, renderer: &GlesRenderer, overview: bool) -> Result<bool> {
+        let changed = overview && self.refresh_memory();
         let status = crate::status::Status::read();
-        if self.status == status {
+        if !changed && self.status == status {
             return Ok(false);
         }
         apply_status(&self.bar, &status);
@@ -472,6 +519,9 @@ impl ShellUi {
         self.bar.set_page_w(logical(a.pw));
         self.bar.set_page_h(logical(a.ph));
         self.bar.set_page_y(logical(a.top));
+        self.bar
+            .global::<Preferences>()
+            .set_overscan(logical(a.overscan()));
         self.bar.set_shade_x(logical(a.shade_x));
         self.bar.set_shade_y(logical(a.shade_y));
         self.bar.set_settings_x(logical(a.settings_x));
@@ -645,12 +695,30 @@ impl ShellUi {
         }
         Ok(())
     }
+    pub fn scroll_px(&self) -> i32 {
+        (self.bar.global::<Preferences>().get_scroll_y() as f64 * self.atlas.scale).round() as i32
+    }
+    pub fn scroll_delta(&self) -> i32 {
+        self.painted_scroll - self.scroll_px()
+    }
     pub fn paint(&mut self, parent: &GlesRenderer) -> Result<()> {
         self.revision = self.revision.wrapping_add(1);
+        let start = std::time::Instant::now();
         self.retire(parent)?;
+        let retired = start.elapsed();
         self.adapter.renderer.render()?;
+        self.painted_scroll = self.scroll_px();
+        let issued = start.elapsed();
         unsafe {
             self.gl.finish();
+        }
+        if self.trace {
+            tracing::info!(
+                retire_us = retired.as_micros() as u64,
+                render_us = (issued - retired).as_micros() as u64,
+                wait_us = (start.elapsed() - issued).as_micros() as u64,
+                "Slint atlas"
+            );
         }
         Ok(())
     }
@@ -682,26 +750,44 @@ impl ShellUi {
             }
         }
     }
-    pub fn settings_pointer(
-        &self,
+    pub fn settings_touch(
+        &mut self,
         point: [f64; 2],
-        state: Option<smithay::backend::input::ButtonState>,
+        phase: i_slint_core::input::TouchPhase,
+        time: std::time::Instant,
     ) {
         let a = self.atlas;
         if !a.settings_open {
             return;
         }
-        let position = slint::LogicalPosition::new(
+        // Keep the content coordinate system for the entire contact,
+        // including a drag that crosses the fixed header.
+        if phase == i_slint_core::input::TouchPhase::Started {
+            self.list_touch = point[1] * a.ph as f64 >= 66. * a.scale;
+        }
+        let position = i_slint_core::lengths::LogicalPoint::new(
             ((f64::from(a.settings_x) + point[0] * f64::from(a.pw)) / a.scale) as f32,
-            ((f64::from(a.settings_y) + point[1] * f64::from(a.ph)) / a.scale) as f32,
+            ((f64::from(a.settings_y)
+                + point[1] * f64::from(a.ph)
+                + if self.list_touch {
+                    a.overscan() as f64
+                } else {
+                    0.
+                })
+                / a.scale) as f32,
         );
-        let button = slint::platform::PointerEventButton::Left;
-        use smithay::backend::input::ButtonState;
-        self.adapter.window.dispatch_event(match state {
-            Some(ButtonState::Pressed) => WindowEvent::PointerPressed { position, button },
-            Some(ButtonState::Released) => WindowEvent::PointerReleased { position, button },
-            None => WindowEvent::PointerMoved { position },
-        });
+        // One contact owns Settings. Preserve original libinput sample timing
+        // when a slow frame has batched several events in the event loop.
+        let event_time = Some(i_slint_core::animations::current_tick() - time.elapsed());
+        self.adapter.window.dispatch_event(WindowEvent::internal(
+            i_slint_core::platform::InternalEvent::Touch {
+                id: 0,
+                position,
+                phase,
+                event_time,
+                history: Default::default(),
+            },
+        ));
     }
     #[cfg(feature = "phone")]
     pub fn editor(&self) -> &crate::editor::Editor {

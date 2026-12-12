@@ -174,7 +174,11 @@ impl Scene {
                 .create_buffer(smithay::backend::allocator::Fourcc::Abgr8888, sample_size)?;
         }
         let lift = &input.lift;
-        let shade = input.shade.position;
+        let shade = if input.preview() {
+            0.
+        } else {
+            input.shade.position
+        };
         let a = ui.atlas;
         let damage = Rectangle::from_size(size);
         let mut elements = Vec::new();
@@ -263,7 +267,8 @@ impl Scene {
         // A moving shell sheet, visible layer surface or changed atlas invalidates
         // the composed chrome. For an unobscured stationary app, reuse the KMS
         // buffer's preserved contents and Smithay's per-surface damage history.
-        let stationary = !input.settings_active()
+        let stationary = !input.sliding()
+            && !input.settings_active()
             && input.opening.is_none()
             && lift.active_index().is_some()
             && lift.progress == 0.
@@ -298,14 +303,20 @@ impl Scene {
         } else {
             vec![damage]
         };
-        let drawer_only = input.opening.is_none()
+        let drawer_only = !input.sliding()
+            && input.opening.is_none()
             && lift.is_empty()
             && home == 1.
             && below.is_empty()
             && above.is_empty()
             && shade == 0.;
-        let sheet =
-            crate::panel::rect(panel.app.loc.x, panel.app.loc.y + a.ph - shown, a.pw, shown);
+        let raised = a.raised(lift, input.drawer.position);
+        let sheet = crate::panel::rect(
+            panel.app.loc.x,
+            panel.app.loc.y + a.ph - shown - raised,
+            a.pw,
+            shown,
+        );
         if drawer_only {
             if let Some(old) = self
                 .age
@@ -439,9 +450,42 @@ impl Scene {
             && shade < 1.
             && input.drawer.position < 1.
         {
-            let source = crate::panel::rect(a.settings_x, a.settings_y, a.pw, a.ph);
             let card = crate::recents::bounds(lift, panel, index, None);
-            blit(&mut frame, ui, source, card, 1., &card_damage, &[])?;
+            let edge = |n: i32| (n as f64 * card.size.h as f64 / a.ph as f64).round() as i32;
+            let header = px(66.).min(a.ph);
+            let bottom = (a.ph - px(28.)).max(header);
+            let delta = ui.scroll_delta().clamp(-a.overscan(), a.overscan());
+            for (start, end, offset) in [
+                (0, header, 0),
+                (header, bottom, a.overscan() + delta),
+                (bottom, a.ph, a.overscan() * 2),
+            ] {
+                let src = crate::panel::rect(
+                    a.settings_x,
+                    a.settings_y + start + offset,
+                    a.pw,
+                    end - start,
+                );
+                let dst = crate::panel::rect(
+                    card.loc.x,
+                    card.loc.y + edge(start),
+                    card.size.w,
+                    edge(end) - edge(start),
+                );
+                blit(&mut frame, ui, src, dst, 1., &card_damage, &[])?;
+            }
+            if let Some(y) = input.light.settings_y {
+                let y = px(y);
+                light_rail(
+                    &mut frame,
+                    ui,
+                    card,
+                    y,
+                    input.light.value,
+                    (header, bottom),
+                    &card_damage,
+                )?;
+            }
         }
         // Mask just the perimeter of each live tree. Sampling the stationary
         // backdrop here avoids an intermediate framebuffer per client.
@@ -510,6 +554,11 @@ impl Scene {
             let src = crate::panel::rect(0, a.top, a.pw, shown);
             let opaque = crate::panel::rect(0, corner, a.pw, (a.ph - 2 * corner).max(0));
             blit(&mut frame, ui, src, sheet, 1., &self.damage, &[opaque])?;
+            if raised > 0 {
+                let src = crate::panel::rect(0, px(294.), a.pw, raised);
+                let dst = crate::panel::rect(sheet.loc.x, sheet.loc.y + shown, a.pw, raised);
+                blit(&mut frame, ui, src, dst, 1., &self.damage, &[])?;
+            }
         }
         draw_render_elements(&mut frame, panel.pixels_per_logical, &above, &[damage])?;
         if let Some(opening) = &input.opening {
@@ -578,6 +627,18 @@ impl Scene {
                 1.,
                 &self.damage,
                 &[Rectangle::from_size(dst.size)],
+            )?;
+        }
+        if shown > 0 || input.preview() {
+            let y = px(crate::input::Light::shade_y(input.height_dp));
+            light_rail(
+                &mut frame,
+                ui,
+                panel.app,
+                y,
+                input.light.value,
+                (0, if input.preview() { a.ph } else { shown }),
+                &self.damage,
             )?;
         }
         if self
@@ -673,6 +734,38 @@ impl Scene {
     }
 }
 
+// Slint draws the two ends of the control and the divider once. Moving
+// these three clips requires neither a context switch nor a CPU readback.
+fn light_rail(
+    frame: &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
+    ui: &ShellUi,
+    card: Rect,
+    y: i32,
+    value: f64,
+    clip: (i32, i32),
+    damage: &[Rect],
+) -> Result<()> {
+    let a = ui.atlas;
+    let px = |dp: f64| (dp * a.scale).round() as i32;
+    let (top, bottom) = (y.max(clip.0), (y + px(60.)).min(clip.1));
+    if bottom <= top {
+        return Ok(());
+    }
+    let x = |n: i32| card.loc.x + (n as f64 * card.size.w as f64 / a.pw as f64).round() as i32;
+    let v = |n: i32| card.loc.y + (n as f64 * card.size.h as f64 / a.ph as f64).round() as i32;
+    let mid = px(32.) + ((a.pw - 2 * px(32.)) as f64 * value).round() as i32;
+    let half = px(7.);
+    for (l, r, sx, sy) in [
+        (px(14.), mid - half, 0, 344.),
+        (mid + half, a.pw - px(14.), mid + half - px(14.), 406.),
+        (mid - half, mid + half, a.pw - px(22.), 344.),
+    ] {
+        let src = crate::panel::rect(sx, px(sy) + top - y, r - l, bottom - top);
+        let dst = crate::panel::rect(x(l), v(top), x(r) - x(l), v(bottom) - v(top));
+        blit(frame, ui, src, dst, 1., damage, &[])?;
+    }
+    Ok(())
+}
 fn blit(
     frame: &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
     ui: &ShellUi,

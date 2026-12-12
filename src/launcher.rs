@@ -25,12 +25,13 @@ impl Opening {
         pid: u32,
         ui: &crate::shell_ui::ShellUi,
         drawer: f64,
+        raised: i32,
     ) -> Self {
         let a = ui.atlas;
         let [x, y, size_dp] = tile.map(f64::from);
         let y = y * a.scale;
         let screen_y = if y >= f64::from(a.top) {
-            y - f64::from(a.top) + f64::from(a.ph - a.shelf()) * (1. - drawer)
+            y - f64::from(a.top) + f64::from(a.ph - a.shelf()) * (1. - drawer) - f64::from(raised)
         } else {
             y - 208. * a.scale + f64::from(a.pins_top())
         };

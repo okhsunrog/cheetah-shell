@@ -36,6 +36,7 @@ pub struct Session {
     wifi: crate::wifi::Controller,
     pending: VecDeque<Toggle>,
     shade_visible: bool,
+    list_drag: Option<([f64; 2], bool)>,
     last_read: Option<Instant>,
     message_until: Option<Instant>,
 }
@@ -96,11 +97,37 @@ impl Session {
         activation: &mut smithay::wayland::xdg_activation::XdgActivationState,
     ) -> anyhow::Result<bool> {
         let now = Instant::now();
+        use i_slint_core::input::TouchPhase;
+        let mut motion = input.settings_active();
+        let mut reuse = false;
+        if !motion {
+            self.list_drag = None;
+        }
+        let section = ui.bar.global::<Preferences>().get_section();
+        let old_scroll = ui.scroll_px();
         let mut dirty = !input.events.is_empty() || (input.settings_active() && ui.animating());
         slint::platform::update_timers_and_animations();
         for event in input.events.drain(..) {
+            motion &= matches!(event, ShellEvent::SettingsTouch(..));
             match event {
-                ShellEvent::SettingsPointer(p, state) => ui.settings_pointer(p, state),
+                ShellEvent::SettingsTouch(p, phase, time) => {
+                    // A Flickable delays forwarding a press to its child. Avoid
+                    // rasterizing a still list before the first few samples.
+                    if phase == TouchPhase::Started {
+                        self.list_drag = (p[1] * input.height_dp >= 66.).then_some((p, false));
+                    }
+                    ui.settings_touch(p, phase, time);
+                    if let Some((start, panned)) = &mut self.list_drag {
+                        *panned |= phase == TouchPhase::Moved && ui.scroll_px() != old_scroll;
+                        let small = (p[0] - start[0]).abs() * input.light.width < 5.
+                            && (p[1] - start[1]).abs() * input.height_dp < 5.;
+                        reuse = *panned
+                            || (small && matches!(phase, TouchPhase::Started | TouchPhase::Moved));
+                    }
+                    if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+                        self.list_drag = None;
+                    }
+                }
                 ShellEvent::SettingsBack => ui.bar.global::<Preferences>().invoke_back(),
                 ShellEvent::Volume(steps) => self.pending.push_back(Toggle::Volume(steps)),
                 ShellEvent::Key(text) => ui.key(text),
@@ -115,6 +142,14 @@ impl Session {
                 ShellEvent::Page(n) => ui.update_page(ui.bar.get_page() + n),
             }
         }
+        // Slint still owns flick physics and hit testing. Pan the cached list
+        // inside its guard bands while only the viewport offset changes.
+        let pan = motion
+            && (reuse || old_scroll != ui.scroll_px())
+            && section == ui.bar.global::<Preferences>().get_section()
+            && ui.scroll_delta().abs() <= ui.atlas.overscan()
+            && std::env::var_os("CHEETAH_UNCACHED_SCROLL").is_none();
+        dirty &= !pan;
         let actions = std::mem::take(&mut *ui.actions.borrow_mut());
         for action in actions {
             dirty = true;
@@ -217,6 +252,7 @@ impl Session {
                                     child.id(),
                                     ui,
                                     input.drawer.position,
+                                    ui.atlas.raised(&input.lift, input.drawer.position),
                                 ));
                                 ui.bar.set_launch_tile(tile);
                                 ui.bar.set_launch_notice(LaunchNotice::None);
@@ -290,10 +326,11 @@ impl Session {
                         let outputs: Vec<_> = sound
                             .outputs
                             .into_iter()
-                            .map(|(key, name, active)| OutputRow {
-                                key: key.into(),
-                                name: name.into(),
-                                active,
+                            .map(|output| OutputRow {
+                                key: output.key.into(),
+                                name: output.name.into(),
+                                active: output.active,
+                                speakers: output.speakers,
                             })
                             .collect();
                         prefs.set_outputs(outputs.as_slice().into());
@@ -326,6 +363,6 @@ impl Session {
         if dirty {
             ui.paint(renderer)?;
         }
-        Ok(dirty)
+        Ok(dirty || pan)
     }
 }

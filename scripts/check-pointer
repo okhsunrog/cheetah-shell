@@ -98,7 +98,7 @@ await_frame() {
             [[ $pixel == "$wallpaper" ]] && return 0
         fi
         case "$state:${pixel:0:6}" in
-            row:213137|wifi-icon:8CDAFF|network:9CE5D2|primary:ADC6FF|password:243940|output:214A43|pill:233739) return 0 ;;
+            dark:101E23|row:213137|wifi-icon:8CDAFF|network:9CE5D2|primary:ADC6FF|password:243940|output:214A43|pill:233739) return 0 ;;
             drawer:193438|shelf:204345|shade:15252C|home:102B30|tile:B7EBD8|inactive:293C43|blue:254956|blue:2B5261|gap:0D171F|status:0F1921|purple:45794E|purple:4B6279) return 0 ;;
         esac
         sleep 0.04
@@ -122,18 +122,33 @@ await_frame switched blue 14,96
 echo 'Hold, live neighbour, carousel, tap-to-open and bottom-bar switch verified.'
 
 printf '%s\n' '160 12' press '160 377' >&3
-await_frame shade-half shade 350,315
+await_frame shade-half shade 350,110
 printf '%s\n' '160 704' release >&3
 await_frame shade-open shade 350,798
-await_frame settings-ready tile 85,155
-printf '%s\n' '95 182' press release >&3
-await_frame wifi-off inactive 85,155
+await_frame settings-ready tile 120,218
+# Press, drag outside the rail vertically and keep the client visible until release.
+printf '%s\n' '99 165' press '292 335' >&3
+await_frame light-preview blue 14,96
+await_frame light-up network 220,165
+printf '%s\n' '105 165' >&3
+await_frame light-down dark 220,165
+echo release >&3
+await_frame light-restored shade 350,798
+await_frame light-restored dark 220,165
+printf '%s\n' '95 248' press release >&3
+await_frame wifi-off inactive 120,218
 busctl --address="$DBUS_SYSTEM_BUS_ADDRESS" get-property org.freedesktop.NetworkManager /org/freedesktop/NetworkManager org.freedesktop.NetworkManager WirelessEnabled | grep -qx 'b false'
-printf '%s\n' '294 182' press release >&3
-await_frame muted inactive 295,155
+printf '%s\n' '294 248' press release >&3
+await_frame muted inactive 315,219
 LC_ALL=C pactl get-sink-mute @DEFAULT_SINK@ | grep -qx "Mute: yes"
 printf '%s\n' '160 706' press '160 68' release >&3
 await_frame shade-closed blue 14,42
+# Two deliberate gestures avoid classifying a scheduler stall in the
+# nested backend as either a fast flick or an intentional hold.
+printf '%s\n' '200 787' press '200 514' >&3
+sleep .35
+echo release >&3
+await_frame raised shelf 18,656
 printf '%s\n' '200 787' press '200 514' release >&3
 await_frame home shelf 18,696
 sleep 0.55
@@ -194,7 +209,7 @@ await_frame rotated blue 14,96
 # Wait for the side status bar of the rotated shell, not a stretched old frame.
 await_frame camera-side status 782,180
 printf '%s\n' '160 5' press '160 734' release >&3
-await_frame shade-landscape shade 350,315
+await_frame shade-landscape shade 350,46
 echo 'Shade drag, Wi-Fi, mute, search and launch verified.'
 
 # Restart with the same private configuration. The workspace must show its
@@ -210,6 +225,10 @@ rm "$runtime/launched-on"
 printf '%s\n' '49 198' press release >&3
 await_frame shortcut-launched blue 14,96
 grep -q '^cheetah-shell-' "$runtime/launched-on"
+printf '%s\n' '200 787' press '200 514' >&3
+sleep .35
+echo release >&3
+await_frame raised-again shelf 18,656
 printf '%s\n' '200 787' press '200 514' release >&3
 await_frame home-again shelf 18,696
 sleep 0.55
@@ -248,6 +267,15 @@ await_frame new-return network 57,242
 grep -qx 'new saved' "$artifacts/radio.log"
 tap 32 64
 await_frame settings-return row 338,107
+tap 119 380
+await_frame display row 338,107
+sleep .35
+grim -o HEADLESS-1 "$artifacts/display.png"
+printf '%s\n' '80 302' press '310 302' >&3
+await_frame settings-brightness network 221,302
+echo release >&3
+tap 32 64
+await_frame after-display wifi-icon 30,125
 tap 135 285
 await_frame sound output 350,350
 tap 130 245
@@ -277,8 +305,8 @@ echo release >&3
 sleep .45
 await_frame settings-card pill 189,115
 tap 160 116
-await_frame settings-menu pill 158,150
-tap 160 168
+await_frame settings-menu pill 227,150
+tap 160 154
 for ((i=0;i<80;i++)); do
     grep -qx org.cheetah.Settings "$XDG_CONFIG_HOME/cheetah-shell/home-apps" && break
     sleep .04

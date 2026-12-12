@@ -84,9 +84,10 @@ component Setting inherits Rectangle {
     callback toggle();
     background: active ? Theme.primary-container : Theme.surface-container; border-radius: 19px;
     accessible-role: button; accessible-label: title + " " + detail; accessible-action-default => {root.toggle();}
-    Image { x: 14px; y: 12px; width: 21px; height: 21px; source: root.glyph; colorize: root.active ? #123c32 : #e1efec; }
-    Text { x: 14px; y: 40px; text: root.title; color: root.active ? Theme.on-primary-container : white; font-size: 15px; font-weight: 600; }
-    Text { x: 14px; y: 60px; text: root.detail; color: root.active ? #365f53 : #b8c6c7; font-size: 12px; }
+    private property <bool> compact: self.height < 80px;
+    Image { x: 14px; y: root.compact ? (root.height - self.height)/2 : 12px; width: 21px; height: 21px; source: root.glyph; colorize: root.active ? #123c32 : #e1efec; }
+    Text { x: root.compact ? 48px : 14px; y: root.compact ? 12px : 40px; text: root.title; color: root.active ? Theme.on-primary-container : white; font-size: 15px; font-weight: 600; }
+    Text { x: root.compact ? 48px : 14px; y: root.compact ? 34px : 60px; text: root.detail; color: root.active ? #365f53 : #b8c6c7; font-size: 12px; }
     TouchArea { clicked => {root.toggle();} }
 }
 export component ShadePage inherits Rectangle {
@@ -110,8 +111,9 @@ export component ShadePage inherits Rectangle {
         Image { width: 25px; height: 25px; source: @image-url("icons/material/action_settings.svg"); colorize: Theme.on-surface; }
         TouchArea { clicked => {root.settings();} }
     }
+    // The hardware compositor supplies the shared brightness rail above the tiles.
     tiles := HorizontalLayout {
-        x: root.pad; y: root.compact ? 83px : 119px; width: parent.width - 2*root.pad; height: 84px; spacing: 10px;
+        x: root.pad; y: root.compact ? 142px : 185px; width: parent.width - 2*root.pad; height: root.compact ? 66px : 84px; spacing: 10px;
         Setting { title: "Wi-Fi"; detail: root.network; active: root.radio; glyph: @image-url("icons/wifi.svg"); toggle => {root.toggle-wifi();} }
         Setting { title: @tr("Sound"); detail: root.sound; active: root.audible; glyph: @image-url("icons/speaker.svg"); toggle => {root.toggle-sound();} }
     }

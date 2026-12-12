@@ -10,7 +10,7 @@ const OVERVIEW_TRAVEL_DP: f64 = 36.;
 const OVERVIEW_CANCEL_DP: f64 = 27.;
 const HOME_FLING_DP_PER_SECOND: f64 = 1100.;
 const VELOCITY_WINDOW: Duration = Duration::from_millis(60);
-const HOLD: Duration = Duration::from_millis(175);
+const HOLD: Duration = Duration::from_millis(110);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Axis {
@@ -88,6 +88,7 @@ pub struct Lift {
     pub row: f64,
     count: usize,
     pub shelf: f64,
+    pub rise: f64,
     dismissal: Option<Dismissal>,
     pub close_request: Option<usize>,
     grab: Option<Grab>,
@@ -106,6 +107,7 @@ impl Default for Lift {
             row: 0.,
             count: 0,
             shelf: 0.16,
+            rise: 0.,
             dismissal: None,
             close_request: None,
             grab: None,
@@ -121,6 +123,7 @@ impl Lift {
         if self.count != count && (count == 0 || self.count == 0) {
             *self = Self {
                 shelf: self.shelf,
+                rise: self.rise,
                 ..Self::default()
             };
             if count > 0 {
@@ -146,6 +149,13 @@ impl Lift {
         }
     }
 
+    pub fn sheet_fraction(&self) -> f64 {
+        self.shelf - if self.in_overview() { 0. } else { self.rise }
+    }
+    #[cfg(any(feature = "phone", test))]
+    pub fn paused(&self) -> bool {
+        self.grab.as_ref().is_some_and(|g| g.held)
+    }
     // The shelf occupies the bottom of the work area. The remaining
     // rectangle is shared by hit testing, live surfaces and atlas sprites.
     pub fn card_scale(&self) -> f64 {
@@ -428,7 +438,7 @@ impl Lift {
         if let Some(g) = &mut self.grab
             && g.axis == Axis::Vertical
             && !g.held
-            && self.mode == Destination::App
+            && self.mode != Destination::Overview
             && g.overview_armed
             && now.duration_since(g.still) >= HOLD
         {
@@ -484,7 +494,10 @@ impl Lift {
             return Some(Duration::from_millis(8));
         }
         let g = self.grab.as_ref()?;
-        (self.mode == Destination::App && g.axis == Axis::Vertical && !g.held && g.overview_armed)
+        (self.mode != Destination::Overview
+            && g.axis == Axis::Vertical
+            && !g.held
+            && g.overview_armed)
             .then(|| (g.still + HOLD).saturating_duration_since(now))
     }
     pub fn cancel(&mut self) {
@@ -532,6 +545,20 @@ mod tests {
             d.animate(t + Duration::from_secs(4));
             assert!(d.dismissal.is_none());
             assert!(d.close_request.is_none());
+        }
+    }
+    #[test]
+    fn only_a_pause_with_the_finger_down_triggers_feedback() {
+        let start = Instant::now();
+        for mut d in [deck(), Lift::default()] {
+            d.down(0.5, 0.98, 850., start);
+            d.motion(0.5, 0.76, start);
+            assert!(!d.paused());
+            d.animate(start + HOLD);
+            assert!(d.paused());
+            assert!(d.in_overview());
+            d.up(start + HOLD);
+            assert!(!d.paused());
         }
     }
     #[test]

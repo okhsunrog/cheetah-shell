@@ -136,6 +136,8 @@ pub fn backlight() -> std::sync::mpsc::Sender<crate::shell_ui::ScreenPrefs> {
                 } else {
                     rx.recv().ok()
                 };
+                // A panel write can block until vblank. Skip obsolete positions.
+                let next = rx.try_iter().last().or(next);
                 match next {
                     Some(new) if new.auto == prefs.auto => prefs = new,
                     other => {
