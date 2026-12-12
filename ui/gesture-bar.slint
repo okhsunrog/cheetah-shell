@@ -2,7 +2,9 @@ import {AppDrawer, AppButton, ShadePage, AppTile} from "pages.slint";
 import {SettingsPage, Preferences} from "settings.slint";
 import {CardControls, Header, CardAction} from "recents.slint";
 export {Header, CardAction} from "recents.slint";
-export {Preferences, NetworkRow, OutputRow, Section} from "settings.slint";
+export {Preferences, NetworkRow, OutputRow, Section, Language, WifiNotice, NetworkState} from "settings.slint";
+export enum LaunchNotice { none, added, removed, full, pin-error, launch-error, timeout }
+export enum SettingsError { none, update, placement, language }
 export { AppTile } from "pages.slint";
 // A texture atlas. Smithay places each strip in the output's safe area.
 export component GestureBar inherits Window {
@@ -26,7 +28,7 @@ export component GestureBar inherits Window {
     Image {
         x: root.side-status ? 100.5px : 92px; y: root.side-status ? 0px : 6px; width: 19px; height: 19px;
         source: root.wifi ? @image-url("icons/wifi.svg") : @image-url("icons/wifi-off.svg");
-        accessible-label: root.wifi ? "Wi-Fi connected" : "Wi-Fi disconnected";
+        accessible-label: root.wifi ? @tr("Wi-Fi connected") : @tr("Wi-Fi disconnected");
     }
     Rectangle {
         x: root.side-status ? 98px : 118px; y: root.side-status ? 26px : 10px; width: 22px; height: 12px; border-radius: 3px;
@@ -47,7 +49,7 @@ export component GestureBar inherits Window {
     Rectangle { x: 0px; y: 64px; width: 32px; height: 32px; border-radius: 16px; background: black; }
     Text {
         x: 32px; y: 64px; width: root.page-w - 32px; height: 32px;
-        text: "Нет открытых приложений"; font-size: 16px; color: #f3faed;
+        text: @tr("No open apps"); font-size: 16px; color: #f3faed;
         horizontal-alignment: center; vertical-alignment: center;
     }
 
@@ -90,8 +92,22 @@ export component GestureBar inherits Window {
     in property <int> page;
     in property <int> pages;
     in-out property <string> query;
-    in property <string> launch-message;
-    in property <string> settings-message;
+    out property <string> settings-title: @tr("Settings");
+    out property <string> window-title: @tr("Window");
+    in property <LaunchNotice> launch-notice;
+    in property <string> failed-app;
+    private property <string> launch-message:
+        root.launch-notice == LaunchNotice.added ? @tr("Shortcut added to Home screen") :
+        root.launch-notice == LaunchNotice.removed ? @tr("Shortcut removed from Home screen") :
+        root.launch-notice == LaunchNotice.full ? @tr("Home screen already has five shortcuts") :
+        root.launch-notice == LaunchNotice.pin-error ? @tr("Could not save shortcut") :
+        root.launch-notice == LaunchNotice.launch-error ? @tr("Could not open {}", root.failed-app) :
+        root.launch-notice == LaunchNotice.timeout ? @tr("The app did not open a window") : "";
+    in property <SettingsError> settings-error;
+    private property <string> settings-message:
+        root.settings-error == SettingsError.update ? @tr("Could not change setting") :
+        root.settings-error == SettingsError.placement ? @tr("Could not save status bar position") :
+        root.settings-error == SettingsError.language ? @tr("Could not save language") : "";
     in property <int> radio: -1;
     in property <int> audible: -1;
     callback search(string); callback turn(int); callback launch(AppTile, length, length, length);
@@ -148,10 +164,10 @@ export component GestureBar inherits Window {
     ShadePage {
         settings => { Preferences.show(); }
         x:root.shade-x; y:root.shade-y; width:root.page-w; height:root.page-h;
-        clock:root.clock; date:root.date; battery:root.capacity < 0 ? "" : (root.charging ? "Зарядка · " : "Батарея · ") + root.capacity + "%";
+        clock:root.clock; date:root.date; battery:root.capacity < 0 ? "" : root.charging ? @tr("Charging · {}%", root.capacity) : @tr("Battery · {}%", root.capacity);
         radio:root.radio == 1; audible:root.audible == 1;
-        network:root.radio < 0 ? "Недоступно" : root.radio == 0 ? "Выключен" : root.wifi ? "Подключено" : "Нет сети";
-        sound:root.audible < 0 ? "Недоступно" : root.audible == 1 ? "Включён" : "Без звука";
+        network:root.radio < 0 ? @tr("Unavailable") : root.radio == 0 ? @tr("Off") : root.wifi ? @tr("Connected") : @tr("Disconnected");
+        sound:root.audible < 0 ? @tr("Unavailable") : root.audible == 1 ? @tr("On") : @tr("Muted");
         message:root.settings-message;
         beside-camera: root.beside-camera; toggle-bar => {root.toggle-bar();}
         rotation-locked: root.rotation-locked; toggle-rotation => {root.toggle-rotation();}

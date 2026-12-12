@@ -32,9 +32,11 @@ The clock, battery and Wi-Fi indicators use the machine running the shell. The c
 
 ## Settings
 
-Open Настройки from All Apps or the gear in the shade. It has a single card in recents. The icon can be pinned like any other launcher entry. Swipe in from a side or use the back arrow to return to the previous section. On the desktop, Escape also goes back.
+Open Settings from All Apps or the gear in the shade. It has a single card in recents. The icon can be pinned like any other launcher entry. Swipe in from a side or use the back arrow to return to the previous section. On the desktop, Escape also goes back.
 
-Wi-Fi lists nearby networks and saved connections through NetworkManager. Select a network and confirm to connect. New networks support open, WPA/WPA2 Personal and SAE connections. Sound controls mute, the volume of the default output and the default output selection. Display controls automatic rotation and landscape status bar placement. Battery and device details are read-only. Rows marked «В разработке» are placeholders.
+Wi-Fi lists nearby networks and saved connections through NetworkManager. Select a network and confirm to connect. New networks support open, WPA/WPA2 Personal and SAE connections. Sound controls mute, the volume of the default output and the default output selection. Display controls automatic rotation and landscape status bar placement. Battery and device details are read-only. Rows marked “In development” are placeholders.
+
+Settings → System → Shell language switches between the system default, English and Russian. The selection applies immediately and persists in `$XDG_CONFIG_HOME/cheetah-shell/language` (default `~/.config/cheetah-shell/language`). It affects the shell and launcher names. Applications inherit the session environment.
 
 The [Settings design](docs/0004-system-settings.md) covers task lifetime, service access and the Material library. Run `nix develop` to initialize the local Material library path for the Slint compiler.
 

@@ -1,7 +1,7 @@
 # System settings as an in-process task
 
 The Settings icon and the gear in the shade open one Slint task. It uses
-the compositor's EGL context for shell UI and shares its theme, input
+the shared Slint renderer in a second EGL context and shares its theme, input
 method and accessibility bridge. Closing the shade reveals the current
 task. Opening Settings from the shade activates the Settings card. The
 shade can also be pulled down over that card.
@@ -34,6 +34,23 @@ New profiles start volatile and are saved after activation. Saved networks
 use the profile object path. The password field suppresses surrounding
 text and sets the password purpose on the shell's text-input-v3 connection.
 [NetworkManager activation](https://networkmanager.dev/docs/api/latest/gdbus-org.freedesktop.NetworkManager.html)
+
+## Languages
+
+The English strings in `@tr` are the source language. Slint embeds the
+Russian PO file at build time. Rust workers return typed results. The
+Slint bindings choose the translated message, including network state
+and errors. Language changes keep the application indices stable and
+rebuild the sorted view, shortcuts and card labels. Network names, device
+names and third-party window titles are supplied by their owners.
+
+Use the bundled Slint version's extractor and GNU gettext to update the catalog.
+
+```sh
+slint-tr-extractor --no-default-translation-context -o "$TMPDIR/cheetah-shell.pot" ui/*.slint
+msgmerge --update --backup=none translations/ru/LC_MESSAGES/cheetah-shell.po "$TMPDIR/cheetah-shell.pot"
+msgfmt --check --statistics -o /dev/null translations/ru/LC_MESSAGES/cheetah-shell.po
+```
 
 ## Material components
 

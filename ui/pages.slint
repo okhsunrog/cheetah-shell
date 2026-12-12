@@ -39,7 +39,7 @@ export component AppDrawer inherits Rectangle {
         Rectangle { y: 9px; width: 35px; height: 4px; border-radius: 2px; background: #acd0c5; }
         TouchArea {
             x: 0; y: 0; width: parent.width; height: 22px;
-            accessible-role: button; accessible-label: "Все приложения"; accessible-action-default => {root.expand();}
+            accessible-role: button; accessible-label: @tr("All apps"); accessible-action-default => {root.expand();}
             clicked => { root.expand(); }
         }
         for app[i] in root.suggestions : AppButton {
@@ -49,15 +49,15 @@ export component AppDrawer inherits Rectangle {
             app: app; activated(x,y,size) => {root.launch(app,x,y,size);}
         }
     }
-    Text { x: root.margin; y: shelf.height + 8px; text: "Все приложения"; color: #eef6ee; font-size: 22px; font-weight: 600; }
+    Text { x: root.margin; y: shelf.height + 8px; text: @tr("All apps"); color: #eef6ee; font-size: 22px; font-weight: 600; }
     search-box := Rectangle {
         x: root.margin; y: shelf.height + 48px; width: parent.width - 2*root.margin; height: 44px;
         border-radius: 22px; background: #102b30; border-width: 1px; border-color: #95cec24d;
         Text { x: 15px; text: "⌕"; color: #ddf5ea; font-size: 25px; }
         input := TextInput { x: 44px; width: parent.width - 58px; height: parent.height;
             vertical-alignment: center; color: white; font-size: 15px; text <=> root.query;
-            accessible-label: "Поиск приложений"; edited => {root.search(self.text);} }
-        if input.text == "" : Text {x: 44px; text: "Поиск приложений"; color: #a4bdba; font-size: 15px; }
+            accessible-label: @tr("Search apps"); edited => {root.search(self.text);} }
+        if input.text == "" : Text {x: 44px; text: @tr("Search apps"); color: #a4bdba; font-size: 15px; }
     }
     grid := Rectangle {
         x: root.margin - 6px; y: search-box.y + search-box.height + 22px;
@@ -67,7 +67,7 @@ export component AppDrawer inherits Rectangle {
             width: parent.width / root.columns; height: 80px; app: app;
             activated(x,y,size) => {root.launch(app,x,y,size);}
         }
-        if root.apps.length == 0 : Text { y: 10px; text: root.query == "" ? "Нет доступных приложений" : "Ничего не найдено"; color: #e2eee8; }
+        if root.apps.length == 0 : Text { y: 10px; text: root.query == "" ? @tr("No apps available") : @tr("No results"); color: #e2eee8; }
     }
     if root.pages > 1 : HorizontalLayout {
         x: (parent.width - self.width)/2; y: parent.height - 76px; width: 160px; height: 40px;
@@ -106,20 +106,20 @@ export component ShadePage inherits Rectangle {
     Text { x: parent.width - self.width - root.pad - 45px; y: 27px; text: root.battery; color: Theme.on-surface-variant; font-size: 14px; }
     Rectangle {
         x: parent.width - root.pad - 38px; y: 12px; width: 48px; height: 48px;
-        accessible-role: button; accessible-label: "Настройки"; accessible-action-default => {root.settings();}
+        accessible-role: button; accessible-label: @tr("Settings"); accessible-action-default => {root.settings();}
         Image { width: 25px; height: 25px; source: @image-url("icons/material/action_settings.svg"); colorize: Theme.on-surface; }
         TouchArea { clicked => {root.settings();} }
     }
     tiles := HorizontalLayout {
         x: root.pad; y: root.compact ? 83px : 119px; width: parent.width - 2*root.pad; height: 84px; spacing: 10px;
         Setting { title: "Wi-Fi"; detail: root.network; active: root.radio; glyph: @image-url("icons/wifi.svg"); toggle => {root.toggle-wifi();} }
-        Setting { title: "Звук"; detail: root.sound; active: root.audible; glyph: @image-url("icons/speaker.svg"); toggle => {root.toggle-sound();} }
+        Setting { title: @tr("Sound"); detail: root.sound; active: root.audible; glyph: @image-url("icons/speaker.svg"); toggle => {root.toggle-sound();} }
     }
     rotate := Rectangle {
-        accessible-role: button; accessible-label: "Автоповорот"; accessible-action-default => {root.toggle-rotation();}
+        accessible-role: button; accessible-label: @tr("Auto-rotate"); accessible-action-default => {root.toggle-rotation();}
         x: root.pad; y: tiles.y + tiles.height + 10px; height: 44px; width: tiles.width; border-radius: Theme.corner-medium;
         background: root.rotation-locked ? Theme.surface-container : Theme.primary-container;
-        Text { text: root.rotation-locked ? "Автоповорот выключен" : "Автоповорот включён"; horizontal-alignment: center; vertical-alignment: center; color: root.rotation-locked ? Theme.on-surface : #102b30; }
+        Text { text: root.rotation-locked ? @tr("Auto-rotate off") : @tr("Auto-rotate on"); horizontal-alignment: center; vertical-alignment: center; color: root.rotation-locked ? Theme.on-surface : #102b30; }
         TouchArea { clicked => { root.toggle-rotation(); } }
     }
     placement := Rectangle {
@@ -127,12 +127,12 @@ export component ShadePage inherits Rectangle {
         background: Theme.surface-container; border-radius: Theme.corner-medium;
         accessible-role: button; accessible-label: label.text; accessible-action-default => {root.toggle-bar();}
         label := Text {
-            text: "Панель в альбомном режиме · " + (root.beside-camera ? "У камеры" : "Сверху");
+            text: root.beside-camera ? @tr("Landscape bar · By camera") : @tr("Landscape bar · Top");
             horizontal-alignment: center; vertical-alignment: center; color: Theme.on-surface;
         }
         TouchArea { clicked => {root.toggle-bar();} }
     }
-    Text { x: root.pad; y: placement.y + placement.height + 12px; text: "Уведомления"; color: #e4efe9; font-size: 18px; font-weight: 600; }
-    Text { x: root.pad; y: placement.y + placement.height + 36px; text: root.message == "" ? "Уведомлений пока нет" : root.message; color: #a3bab9; font-size: 14px; }
+    Text { x: root.pad; y: placement.y + placement.height + 12px; text: @tr("Notifications"); color: #e4efe9; font-size: 18px; font-weight: 600; }
+    Text { x: root.pad; y: placement.y + placement.height + 36px; text: root.message == "" ? @tr("No notifications") : root.message; color: #a3bab9; font-size: 14px; }
     TouchArea { x: (parent.width - 100px)/2; y: parent.height - 50px; width: 100px; height: 50px; clicked => { root.close(); } }
 }

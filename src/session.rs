@@ -1,7 +1,7 @@
 use crate::{
     input::{Input, ShellEvent},
     settings::{self, Settings, Toggle},
-    shell_ui::{Action, CardAction, OutputRow, Preferences, ShellUi},
+    shell_ui::{Action, CardAction, LaunchNotice, OutputRow, Preferences, SettingsError, ShellUi},
 };
 use slint::ComponentHandle;
 use smithay::{
@@ -165,6 +165,12 @@ impl Session {
                     }
                 }
                 Action::LeaveSettings => input.lift.go_home(now),
+                Action::Language(language) => {
+                    if let Err(e) = ui.change_language(language) {
+                        tracing::warn!(%e, "switch shell language");
+                        ui.bar.set_settings_error(SettingsError::Language);
+                    }
+                }
                 Action::Scan => self.wifi.scan(&ui.bar.global::<Preferences>()),
                 Action::Connect(key, password) => {
                     self.wifi
@@ -184,8 +190,7 @@ impl Session {
                     self.message_until = None;
                     if let Err(e) = ui.toggle_pin(i) {
                         tracing::warn!("save home shortcut: {e}");
-                        ui.bar
-                            .set_launch_message("Не удалось сохранить ярлык".into());
+                        ui.bar.set_launch_notice(LaunchNotice::PinError);
                     }
                 }
                 Action::Launch(tile, origin) => {
@@ -201,7 +206,7 @@ impl Session {
                         ui.launched(i);
                         input.drawer = Default::default();
                         input.lift.open_app(index, now);
-                        ui.bar.set_launch_message("".into());
+                        ui.bar.set_launch_notice(LaunchNotice::None);
                     } else if input.opening.is_none() {
                         let token = activation.create_external_token(None).0;
                         match app.launch(socket, token.as_str()) {
@@ -214,14 +219,13 @@ impl Session {
                                     input.drawer.position,
                                 ));
                                 ui.bar.set_launch_tile(tile);
-                                ui.bar.set_launch_message("".into());
+                                ui.bar.set_launch_notice(LaunchNotice::None);
                                 self.children.push(child);
                             }
                             Err(e) => {
                                 tracing::warn!("{e:#}");
-                                ui.bar.set_launch_message(
-                                    format!("Не удалось открыть {}", app.name).into(),
-                                );
+                                ui.bar.set_failed_app(tile.title);
+                                ui.bar.set_launch_notice(LaunchNotice::LaunchError);
                             }
                         }
                     }
@@ -235,9 +239,7 @@ impl Session {
                         }
                         Err(e) => {
                             tracing::warn!(%e, "saving landscape status bar position");
-                            ui.bar.set_settings_message(
-                                "Не удалось сохранить положение панели".into(),
-                            );
+                            ui.bar.set_settings_error(SettingsError::Placement);
                         }
                     }
                 }
@@ -258,19 +260,18 @@ impl Session {
                 }
             } else if opening.start.elapsed() > Duration::from_secs(8) {
                 input.opening = None;
-                ui.bar
-                    .set_launch_message("Приложение не открыло окно".into());
+                ui.bar.set_launch_notice(LaunchNotice::Timeout);
                 dirty = true;
             }
         }
-        if ui.bar.get_launch_message().is_empty() {
+        if ui.bar.get_launch_notice() == LaunchNotice::None {
             self.message_until = None;
         } else if now
             >= *self
                 .message_until
                 .get_or_insert(now + Duration::from_secs(3))
         {
-            ui.bar.set_launch_message("".into());
+            ui.bar.set_launch_notice(LaunchNotice::None);
             self.message_until = None;
             dirty = true;
         }
@@ -300,7 +301,11 @@ impl Session {
                         ui.bar.set_audible(-1);
                         prefs.set_outputs(Default::default());
                     }
-                    ui.bar.set_settings_message(state.error.into());
+                    ui.bar.set_settings_error(if state.failed {
+                        SettingsError::Update
+                    } else {
+                        SettingsError::None
+                    });
                     dirty = true;
                 }
                 Err(TryRecvError::Disconnected) => self.settings = None,

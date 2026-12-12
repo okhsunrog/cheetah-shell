@@ -18,6 +18,7 @@ mod status;
 use anyhow::{Context, Result, anyhow, ensure};
 use capture::Capture;
 mod input;
+mod language;
 mod launcher;
 mod layers;
 mod lock;
@@ -521,7 +522,7 @@ fn main() -> Result<()> {
             }
         }
         if session.focus_launch(&surfaces, &dh, &mut input, &mut bar) {
-            bar.bar.set_launch_message("".into());
+            bar.bar.set_launch_notice(shell_ui::LaunchNotice::None);
             bar.paint(backend.renderer())?;
         }
         if recents::update(&mut input, &mut bar, &surfaces, &panel) {

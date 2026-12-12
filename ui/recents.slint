@@ -39,7 +39,7 @@ export component CardControls inherits Rectangle {
         x: 0px; y: i * 44px + 1px; width: header.expanded ? root.width : root.pill-width;
         height: 40px; border-radius: 20px; background: #233739;
         border-width: 1px; border-color: #ffffff19;
-        accessible-role: button; accessible-label: "Действия · " + header.tile.title;
+        accessible-role: button; accessible-label: @tr("Actions for {}", header.tile.title);
         accessible-action-default => {root.action(header.task, CardAction.menu);}
         Rectangle {
             x: 6px; width: 28px; height: 28px; border-radius: 14px; background: #d3ebe4;
@@ -62,18 +62,18 @@ export component CardControls inherits Rectangle {
         background: #233739; border-radius: 18px;
         VerticalLayout {
             if root.pinnable : MenuItem {
-                label: root.pinned ? "Убрать ярлык" : root.full ? "Нет места для ярлыка" : "На главный экран";
+                label: root.pinned ? @tr("Remove shortcut") : root.full ? @tr("Home screen full") : @tr("Add to Home screen");
                 available: root.pinned || !root.full;
                 glyph: @image-url("icons/material/action_home.svg");
                 activated => {root.action(root.selected, CardAction.pin);}
             }
             if root.has-inset : MenuItem {
-                label: root.edge ? "Вернуть отступ" : "Под панель жестов";
+                label: root.edge ? @tr("Restore inset") : @tr("Under gesture bar");
                 glyph: root.edge ? @image-url("icons/material/navigation_fullscreen_exit.svg") : @image-url("icons/material/navigation_fullscreen.svg");
                 activated => {root.action(root.selected, CardAction.inset);}
             }
             MenuItem {
-                label: "Закрыть окно"; glyph: @image-url("icons/material/navigation_close.svg");
+                label: @tr("Close window"); glyph: @image-url("icons/material/navigation_close.svg");
                 activated => {root.action(root.selected, CardAction.close);}
             }
         }

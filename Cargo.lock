@@ -741,6 +741,7 @@ dependencies = [
  "slint",
  "slint-build",
  "smithay",
+ "sys-locale",
  "tempfile",
  "tracing",
  "tracing-subscriber",

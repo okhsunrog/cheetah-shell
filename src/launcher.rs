@@ -55,6 +55,7 @@ impl Opening {
 pub const SETTINGS_ID: &str = "org.cheetah.Settings";
 pub struct App {
     pub name: String,
+    russian_name: Option<String>,
     pub id: String,
     pub icon: Option<String>,
     argv: Vec<String>,
@@ -72,12 +73,21 @@ fn executable(name: &str) -> bool {
         .is_some_and(|paths| std::env::split_paths(&paths).any(|p| check(&p.join(name))))
 }
 impl App {
-    pub fn installed() -> Vec<Self> {
-        let locales = desktop::get_languages_from_env();
+    pub fn title(&self, language: crate::shell_ui::Language) -> &str {
+        if language == crate::shell_ui::Language::Russian {
+            self.russian_name.as_deref().unwrap_or(&self.name)
+        } else {
+            &self.name
+        }
+    }
+
+    pub fn installed(settings: String) -> Vec<Self> {
+        let locales = ["en".into(), "ru".into(), "ru_RU".into()];
         let mut seen = HashSet::new();
         let mut apps = vec![Self {
             id: SETTINGS_ID.to_string(),
-            name: "Настройки".into(),
+            name: settings,
+            russian_name: None,
             icon: None,
             argv: vec![],
             directory: None,
@@ -96,10 +106,10 @@ impl App {
             {
                 continue;
             }
-            let Some(name) = entry.name(&locales) else {
+            let Some(name) = entry.name(&["en"]) else {
                 continue;
             };
-            let Ok(mut argv) = entry.parse_exec_with_uris(&[], &locales) else {
+            let Ok(mut argv) = entry.parse_exec_with_uris(&[], &["en"]) else {
                 continue;
             };
             if argv.is_empty() {
@@ -113,6 +123,10 @@ impl App {
             }
             apps.push(Self {
                 id: entry.id().to_owned(),
+                russian_name: entry
+                    .name(&["ru_RU", "ru"])
+                    .filter(|n| n != &name)
+                    .map(|n| n.into_owned()),
                 name: name.into_owned(),
                 icon: entry.icon().map(str::to_owned),
                 argv,
@@ -122,7 +136,6 @@ impl App {
                     .map(PathBuf::from),
             });
         }
-        apps.sort_by_cached_key(|a| a.name.to_lowercase());
         apps
     }
     pub fn launch(&self, socket: &OsStr, token: &str) -> Result<Child> {

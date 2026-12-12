@@ -29,7 +29,7 @@ pub struct Sound {
 pub struct Settings {
     pub radio: Option<Result<bool, anyhow::Error>>,
     pub sound: Option<Sound>,
-    pub error: String,
+    pub failed: bool,
 }
 
 fn wifi(toggle: bool) -> anyhow::Result<bool> {
@@ -99,16 +99,14 @@ pub fn request(change: Option<Toggle>) -> Receiver<Settings> {
             Some(_) => audible.as_ref().err(),
             None => None,
         };
-        let error = failure
-            .map(|e| {
-                tracing::warn!(%e,"change setting");
-                "Не удалось изменить настройку".to_string()
-            })
-            .unwrap_or_default();
+        let failed = failure.is_some();
+        if let Some(e) = failure {
+            tracing::warn!(%e,"change setting");
+        }
         let _ = tx.send(Settings {
             radio,
             sound: audible.ok(),
-            error,
+            failed,
         });
     });
     rx
@@ -121,13 +119,20 @@ pub fn load_side_bar() -> bool {
 }
 
 pub fn save_side_bar(beside_camera: bool) -> anyhow::Result<()> {
+    save_option(
+        "landscape-status-bar",
+        if beside_camera { "camera" } else { "top" },
+    )
+}
+
+pub fn save_option(name: &str, value: &str) -> anyhow::Result<()> {
     use std::io::Write;
-    let path = crate::shell_ui::config_file("landscape-status-bar")
+    let path = crate::shell_ui::config_file(name)
         .ok_or_else(|| anyhow::anyhow!("missing configuration directory"))?;
     let dir = path.parent().unwrap();
     std::fs::create_dir_all(dir)?;
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-    writeln!(tmp, "{}", if beside_camera { "camera" } else { "top" })?;
+    writeln!(tmp, "{value}")?;
     tmp.persist(path)?;
     Ok(())
 }

@@ -91,7 +91,7 @@ await_frame() {
             [[ $pixel == "$wallpaper" ]] && return 0
         fi
         case "$state:${pixel:0:6}" in
-            row:213137|network:9CE5D2|primary:ADC6FF|password:243940|output:214A43|pill:233739) return 0 ;;
+            row:213137|wifi-icon:8CDAFF|network:9CE5D2|primary:ADC6FF|password:243940|output:214A43|pill:233739) return 0 ;;
             drawer:193438|shelf:204345|shade:15252C|home:102B30|tile:B7EBD8|inactive:293C43|blue:254956|blue:2B5261|gap:0D171F|purple:45794E|purple:4B6279) return 0 ;;
         esac
         sleep 0.04
@@ -239,6 +239,21 @@ for ((i=0;i<80;i++)); do
     sleep .04
 done
 LC_ALL=C pactl get-sink-volume @DEFAULT_SINK@ | grep -q '29%'
+tap 32 64
+await_frame language-start wifi-icon 30,125
+tap 120 687
+await_frame language-system output 340,125
+tap 120 202
+await_frame language-en output 340,201
+grep -qx en "$XDG_CONFIG_HOME/cheetah-shell/language"
+tap 120 270
+await_frame language-ru output 340,270
+grep -qx ru "$XDG_CONFIG_HOME/cheetah-shell/language"
+# Compare only the translated heading, excluding the clock and selection.
+heading() { magick "$artifacts/$1.png" -crop 315x46+57+44 +repage -format '%#' info:; }
+[[ $(heading language-en) != "$(heading language-ru)" ]]
+tap 32 64
+await_frame russian-settings wifi-icon 30,125
 printf '%s\n' '200 787' press '200 545' >&3
 sleep .4
 echo release >&3
@@ -254,4 +269,24 @@ done
 grep -qx org.cheetah.Settings "$XDG_CONFIG_HOME/cheetah-shell/home-apps"
 printf '%s\n' '160 792' press '160 540' release >&3
 await_frame recents-home background 200,550
+kill "$shell_pid"
+wait "$shell_pid" || true
+LANGUAGE=en "$target/debug/cheetah-shell" >"$artifacts/language-restart.log" 2>&1 &
+shell_pid=$!
+await_frame language-home shelf 18,696
+printf '%s\n' '160 12' press '160 755' release >&3
+await_frame language-shade shade 350,798
+tap 355 68
+await_frame language-restored row 13,130
+# During the final fraction of the zoom the background matches while
+# antialiased glyphs still move. Wait for the settled header.
+expected=$(heading russian-settings)
+for ((i=0;i<60;i++)); do
+    [[ $(heading language-restored) == "$expected" ]] && break
+    sleep .04
+    timeout 4s grim -o HEADLESS-1 "$artifacts/language-restored.png"
+done
+[[ $(heading language-restored) == "$expected" ]]
+grep -q 'language="ru" locale="ru"' "$artifacts/language-restart.log"
+echo 'Live English/Russian switch and persistent shell language verified.'
 echo 'Settings, saved and new Wi-Fi profiles, volume, card menu and recents navigation verified.'

@@ -50,11 +50,12 @@ impl Card {
         if let Some(i) = self.app {
             return ui.tile(i);
         }
+        let fallback = ui.bar.get_window_title();
         let name = self
             .id
             .as_deref()
             .and_then(|id| id.rsplit('.').next())
-            .unwrap_or("Окно");
+            .unwrap_or(&fallback);
         AppTile {
             app_index: -1,
             title: name.into(),

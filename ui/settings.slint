@@ -1,18 +1,36 @@
 import { FilledButton, TonalButton, Slider, Switch, MaterialWindowAdapter } from "@material";
 import { Palette } from "std-widgets.slint";
 
+export enum NetworkState { connected, saved, open, psk, sae, other }
+export enum WifiNotice { none, scanning, missing, connecting, failed, unavailable }
+export enum Language { system, english, russian }
 export struct NetworkRow {
-    key: string, name: string, detail: string, connected: bool, password: bool, supported: bool,
+    key: string, name: string, state: NetworkState, strength: int, connected: bool, password: bool, supported: bool,
 }
 export struct OutputRow { key: string, name: string, active: bool }
-export enum Section { main, wifi, password, sound, display, battery, about }
+export enum Section { main, wifi, password, sound, display, battery, about, language }
 export global Preferences {
+    in-out property <Language> language;
+    callback choose-language(Language);
     in-out property <Section> section;
     in-out property <[NetworkRow]> networks;
     in-out property <[OutputRow]> outputs;
     in-out property <NetworkRow> selected;
     in-out property <bool> working;
-    in-out property <string> message;
+    in-out property <WifiNotice> notice;
+    out property <string> message:
+        self.notice == WifiNotice.scanning ? @tr("Scanning for networks…") :
+        self.notice == WifiNotice.missing ? @tr("Network no longer in range") :
+        self.notice == WifiNotice.connecting ? @tr("Connecting…") :
+        self.notice == WifiNotice.failed ? @tr("Could not connect. Check the password and network availability.") :
+        self.notice == WifiNotice.unavailable ? @tr("Could not list networks") : "";
+    public pure function detail(net: NetworkRow) -> string {
+        return @tr("{} · {}%", net.state == NetworkState.connected ? @tr("Connected") :
+            net.state == NetworkState.saved ? @tr("Saved") :
+            net.state == NetworkState.open ? @tr("Open") :
+            net.state == NetworkState.psk ? "WPA / WPA2" :
+            net.state == NetworkState.sae ? "WPA3" : @tr("Other security type"), net.strength);
+    }
     in-out property <float> volume;
     in-out property <string> resolution;
     in-out property <string> secret;
@@ -88,7 +106,7 @@ component Label inherits Text {
     height: 42px; vertical-alignment: center;
 }
 component Pending inherits Row {
-    interactive: false; subtitle: "В разработке"; accent: #a8b8c5;
+    interactive: false; subtitle: @tr("In development"); accent: #a8b8c5;
 }
 
 export component SettingsPage inherits Rectangle {
@@ -111,21 +129,24 @@ export component SettingsPage inherits Rectangle {
     background: #101e23;
     clip: true;
     private property <Section> page: Preferences.section;
-    private property <string> battery: root.capacity < 0 ? "Недоступно" : "\{root.capacity}%" + (root.charging ? " · Заряжается" : "");
-    private property <string> wifi: root.radio < 0 ? "Недоступно" : root.radio == 0 ? "Выключен" :
-        Preferences.networks.length > 0 && Preferences.networks[0].connected ? Preferences.networks[0].name : "Включён";
-    private property <string> audio: root.audible < 0 ? "Недоступно" : root.audible == 0 ? "Без звука" : "Громкость · \{round(Preferences.volume)}%";
-    private property <string> heading: root.page == Section.main ? "Настройки" :
+    private property <string> battery: root.capacity < 0 ? @tr("Unavailable") : root.charging ? @tr("{}% · Charging", root.capacity) : "\{root.capacity}%";
+    private property <string> wifi: root.radio < 0 ? @tr("Unavailable") : root.radio == 0 ? @tr("Off") :
+        Preferences.networks.length > 0 && Preferences.networks[0].connected ? Preferences.networks[0].name : @tr("On");
+    private property <string> audio: root.audible < 0 ? @tr("Unavailable") : root.audible == 0 ? @tr("Muted") : @tr("Volume · {}%", round(Preferences.volume));
+    private property <string> language-name: Preferences.language == Language.system ? @tr("System default") :
+        Preferences.language == Language.english ? @tr("English") : @tr("Russian");
+    private property <string> heading: root.page == Section.main ? @tr("Settings") :
+        root.page == Section.language ? @tr("Shell language") :
         root.page == Section.wifi ? "Wi-Fi" : root.page == Section.password ? Preferences.selected.name :
-        root.page == Section.display ? "Экран" : root.page == Section.sound ? "Звук" :
-        root.page == Section.battery ? "Батарея" : "Об устройстве";
+        root.page == Section.display ? @tr("Display") : root.page == Section.sound ? @tr("Sound") :
+        root.page == Section.battery ? @tr("Battery") : @tr("About device");
     changed page => { scroll.content-y = 0px; }
     header := Rectangle {
         x: 0; y: 0; width: parent.width; height: 66px;
         Rectangle {
             x: 8px; width: 48px; height: 48px; border-radius: 24px;
             background: back.pressed ? #33484d : transparent;
-            accessible-role: button; accessible-label: "Назад";
+            accessible-role: button; accessible-label: @tr("Back");
             accessible-action-default => {Preferences.back();}
             Image { source: @image-url("icons/material/navigation_arrow_back.svg"); colorize: #ddf3ee; width: 25px; height: 25px; }
             back := TouchArea { clicked => {Preferences.back();} }
@@ -146,36 +167,46 @@ export component SettingsPage inherits Rectangle {
                 spacing: 4px;
                 Row { title: "Wi-Fi"; subtitle: root.wifi; glyph: @image-url("icons/material/notification_wifi.svg"); accent: #8cdaff; clicked => {Preferences.section = Section.wifi;} }
                 Pending { title: "Bluetooth"; glyph: @image-url("icons/material/device_bluetooth.svg"); accent: #92c8ff; }
-                Row { title: "Звук"; subtitle: root.audio; glyph: @image-url("icons/material/av_volume_up.svg"); accent: #ffbddd; clicked => {Preferences.section = Section.sound;} }
-                Label { text: "Устройство"; }
-                Row { title: "Экран"; subtitle: "Автоповорот, строка состояния"; glyph: @image-url("icons/material/device_brightness_medium.svg"); accent: #ffc294; clicked => {Preferences.section = Section.display;} }
-                Row { title: "Батарея"; subtitle: root.battery; glyph: @image-url("icons/material/device_battery_full.svg"); clicked => {Preferences.section = Section.battery;} }
-                Pending { title: "Обои и стиль"; glyph: @image-url("icons/material/image_palette.svg"); accent: #ffc294; }
-                Pending { title: "Хранилище"; glyph: @image-url("icons/material/device_storage.svg"); }
-                Label { text: "Система"; }
-                Pending { title: "Приложения"; glyph: @image-url("icons/material/navigation_apps.svg"); }
-                Pending { title: "Уведомления"; glyph: @image-url("icons/material/social_notifications.svg"); }
-                Pending { title: "Безопасность"; glyph: @image-url("icons/material/action_lock.svg"); }
-                Pending { title: "Язык и регион"; glyph: @image-url("icons/material/action_language.svg"); }
-                Pending { title: "Клавиатура"; glyph: @image-url("icons/material/hardware_keyboard.svg"); }
-                Pending { title: "Специальные возможности"; glyph: @image-url("icons/material/action_accessibility.svg"); }
-                Row { title: "Об устройстве"; subtitle: "Cheetah Shell"; glyph: @image-url("icons/material/action_info.svg"); clicked => {Preferences.section = Section.about;} }
+                Row { title: @tr("Sound"); subtitle: root.audio; glyph: @image-url("icons/material/av_volume_up.svg"); accent: #ffbddd; clicked => {Preferences.section = Section.sound;} }
+                Label { text: @tr("Device"); }
+                Row { title: @tr("Display"); subtitle: @tr("Auto-rotate, status bar"); glyph: @image-url("icons/material/device_brightness_medium.svg"); accent: #ffc294; clicked => {Preferences.section = Section.display;} }
+                Row { title: @tr("Battery"); subtitle: root.battery; glyph: @image-url("icons/material/device_battery_full.svg"); clicked => {Preferences.section = Section.battery;} }
+                Pending { title: @tr("Wallpaper & style"); glyph: @image-url("icons/material/image_palette.svg"); accent: #ffc294; }
+                Pending { title: @tr("Storage"); glyph: @image-url("icons/material/device_storage.svg"); }
+                Label { text: @tr("System"); }
+                Row { title: @tr("Shell language"); subtitle: root.language-name; glyph: @image-url("icons/material/action_language.svg"); clicked => {Preferences.section = Section.language;} }
+                Pending { title: @tr("Apps"); glyph: @image-url("icons/material/navigation_apps.svg"); }
+                Pending { title: @tr("Notifications"); glyph: @image-url("icons/material/social_notifications.svg"); }
+                Pending { title: @tr("Security"); glyph: @image-url("icons/material/action_lock.svg"); }
+                Pending { title: @tr("Keyboard"); glyph: @image-url("icons/material/hardware_keyboard.svg"); }
+                Pending { title: @tr("Accessibility"); glyph: @image-url("icons/material/action_accessibility.svg"); }
+                Row { title: @tr("About device"); subtitle: "Cheetah Shell"; glyph: @image-url("icons/material/action_info.svg"); clicked => {Preferences.section = Section.about;} }
+            }
+            if root.page == Section.language : VerticalLayout {
+                spacing: 5px;
+                for option in [Language.system, Language.english, Language.russian] : Row {
+                    title: option == Language.system ? @tr("System default") : option == Language.english ? @tr("English") : @tr("Russian");
+                    selected: option == Preferences.language;
+                    subtitle: self.selected ? @tr("Selected") : "";
+                    interactive: !self.selected;
+                    clicked => { Preferences.choose-language(option); }
+                }
             }
             if root.page == Section.wifi : VerticalLayout {
                 spacing: 5px;
                 Row {
-                    title: "Использовать Wi-Fi"; subtitle: root.wifi; interactive: root.radio >= 0 && !Preferences.working;
+                    title: @tr("Use Wi-Fi"); subtitle: root.wifi; interactive: root.radio >= 0 && !Preferences.working;
                     toggle: true; checked: root.radio == 1; clicked => {root.toggle-wifi();}
                 }
                 if root.radio == 1 : HorizontalLayout {
-                    Label { text: "Доступные сети"; }
-                    TonalButton { text: "Обновить"; enabled: !Preferences.working; clicked => {Preferences.scan();} }
+                    Label { text: @tr("Available networks"); }
+                    TonalButton { text: @tr("Refresh"); enabled: !Preferences.working; clicked => {Preferences.scan();} }
                 }
                 if Preferences.message != "" : Text { text: Preferences.message; color: #c3ded9; wrap: word-wrap; font-size: 15px; }
-                if root.radio == 1 && Preferences.networks.length == 0 && Preferences.message == "" : Label { text: "Сети не найдены"; }
+                if root.radio == 1 && Preferences.networks.length == 0 && Preferences.message == "" : Label { text: @tr("No networks found"); }
                 for net in Preferences.networks : Row {
                     visible: root.radio == 1;
-                    title: net.name; subtitle: net.detail; selected: net.connected;
+                    title: net.name; subtitle: Preferences.detail(net); selected: net.connected;
                     glyph: @image-url("icons/material/notification_wifi.svg");
                     interactive: !net.connected && net.supported && !Preferences.working;
                     clicked => {
@@ -186,66 +217,66 @@ export component SettingsPage inherits Rectangle {
             }
             if root.page == Section.password : VerticalLayout {
                 spacing: 12px;
-                Label { text: Preferences.selected.detail; }
+                Label { text: Preferences.detail(Preferences.selected); }
                 if Preferences.selected.password : Rectangle {
                     height: 58px; border-radius: 12px; background: #243940; clip: true;
                     border-color: pass.has-focus ? #ade9d9 : #50676d; border-width: 1px;
-                    if pass.text == "" : Text { x: 16px; text: "Пароль сети"; color: #b3c7c7; }
+                    if pass.text == "" : Text { x: 16px; text: @tr("Network password"); color: #b3c7c7; }
                     pass := TextInput {
                         x: 16px; width: parent.width - 32px; height: parent.height;
                         input-type: password; vertical-alignment: center;
                         text <=> Preferences.secret; color: white; font-size: 18px;
-                        accessible-label: "Пароль сети"; accessible-value: "";
+                        accessible-label: @tr("Network password"); accessible-value: "";
                         accepted => { Preferences.join(); }
                     }
                 }
                 FilledButton {
-                    text: "Подключиться"; enabled: Preferences.valid;
+                    text: @tr("Connect"); enabled: Preferences.valid;
                     clicked => { Preferences.join(); }
                 }
-                if !Preferences.valid : Text { text: "Введите пароль сети"; color: #c3ded9; }
+                if !Preferences.valid : Text { text: @tr("Enter the network password"); color: #c3ded9; }
             }
             if root.page == Section.sound : VerticalLayout {
                 spacing: 8px;
                 Row {
-                    title: "Звук"; subtitle: root.audio; toggle: true; checked: root.audible == 1;
+                    title: @tr("Sound"); subtitle: root.audio; toggle: true; checked: root.audible == 1;
                     interactive: root.audible >= 0; clicked => {root.toggle-sound();}
                 }
                 Rectangle {
                     height: 102px; border-radius: 18px; background: #213137;
-                    Label { x: 18px; y: 5px; text: "Громкость · \{round(Preferences.volume)}%"; }
+                    Label { x: 18px; y: 5px; text: @tr("Volume · {}%", round(Preferences.volume)); }
                     Slider {
                         x: 24px; y: 45px; width: parent.width - 48px; height: 46px; enabled: root.audible >= 0;
-                        value <=> Preferences.volume; accessible-label: "Громкость";
+                        value <=> Preferences.volume; accessible-label: @tr("Volume");
                         released(v) => { Preferences.set-volume(v); }
                     }
                 }
-                Label { text: "Устройство вывода"; }
+                Label { text: @tr("Output device"); }
                 for output in Preferences.outputs : Row {
                     title: output.name; selected: output.active; interactive: !output.active;
-                    subtitle: output.active ? "По умолчанию" : "Выбрать";
+                    subtitle: output.active ? @tr("Default") : @tr("Select");
                     glyph: @image-url("icons/material/av_volume_up.svg");
                     clicked => { Preferences.output(output.key); }
                 }
             }
             if root.page == Section.display : VerticalLayout {
                 spacing: 5px;
-                Row { title: "Автоповорот"; subtitle: root.auto-rotate ? "По датчику" : "Ориентация зафиксирована"; toggle: true; checked: root.auto-rotate; clicked => {root.rotate();} }
-                Row { title: "Панель у камеры"; subtitle: root.beside-camera ? "Сбоку в альбомном режиме" : "Всегда сверху"; toggle: true; checked: root.beside-camera; clicked => {root.placement();} }
-                Pending { title: "Яркость"; }
-                Pending { title: "Масштаб интерфейса"; }
+                Row { title: @tr("Auto-rotate"); subtitle: root.auto-rotate ? @tr("Use device sensor") : @tr("Orientation locked"); toggle: true; checked: root.auto-rotate; clicked => {root.rotate();} }
+                Row { title: @tr("Status bar by camera"); subtitle: root.beside-camera ? @tr("On the side in landscape") : @tr("Always on top"); toggle: true; checked: root.beside-camera; clicked => {root.placement();} }
+                Pending { title: @tr("Brightness"); }
+                Pending { title: @tr("Display scale"); }
             }
             if root.page == Section.battery : VerticalLayout {
                 spacing: 5px;
-                Row { title: "Уровень заряда"; subtitle: root.battery; interactive: false; glyph: @image-url("icons/material/device_battery_full.svg"); }
-                Pending { title: "Ограничение заряда"; }
-                Pending { title: "Энергосбережение"; }
+                Row { title: @tr("Battery level"); subtitle: root.battery; interactive: false; glyph: @image-url("icons/material/device_battery_full.svg"); }
+                Pending { title: @tr("Charging limit"); }
+                Pending { title: @tr("Battery saver"); }
             }
             if root.page == Section.about : VerticalLayout {
                 spacing: 5px;
-                Row { title: "Оболочка"; subtitle: "Cheetah Shell"; interactive: false; }
-                Row { title: "Рабочая область"; subtitle: Preferences.resolution; interactive: false; }
-                Row { title: "Графика"; subtitle: "Smithay · Slint · OpenGL ES"; interactive: false; }
+                Row { title: @tr("Shell"); subtitle: "Cheetah Shell"; interactive: false; }
+                Row { title: @tr("Work area"); subtitle: Preferences.resolution; interactive: false; }
+                Row { title: @tr("Graphics"); subtitle: "Smithay · Slint · OpenGL ES"; interactive: false; }
             }
         }
     }

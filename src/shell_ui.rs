@@ -97,6 +97,7 @@ pub enum Action {
     Card(usize, CardAction),
     Settings,
     LeaveSettings,
+    Language(Language),
     Scan,
     Connect(String, String),
     Search,
@@ -239,6 +240,7 @@ pub fn render_bar(
         });
         slint::platform::set_platform(Box::new(ShellPlatform(adapter.clone())))?;
         let bar = GestureBar::new()?;
+        let locale = crate::language::load().apply(&bar)?;
         bar.show()?;
         let status = crate::status::Status::read();
         apply_status(&bar, &status);
@@ -268,12 +270,14 @@ pub fn render_bar(
         }
         setting!(on_show() => Action::Settings);
         setting!(on_leave() => Action::LeaveSettings);
+        setting!(on_choose_language(language) => Action::Language(language));
         setting!(on_scan() => Action::Scan);
         setting!(on_connect(key,password) => Action::Connect(key.to_string(), password.to_string()));
         setting!(on_set_volume(v) => Action::Toggle(Toggle::SetVolume(v.round() as u32)));
         setting!(on_output(key) => Action::Toggle(Toggle::Output(key.to_string())));
         let window: Rc<dyn WindowAdapter> = adapter.clone();
         let access = crate::accessibility::Accessibility::new(Rc::downgrade(&window), handle)?;
+        let apps = App::installed(bar.get_settings_title().to_string());
         let mut ui = ShellUi {
             headers: Vec::new(),
             revision: 0,
@@ -287,7 +291,9 @@ pub fn render_bar(
             framebuffer,
             stencil,
             actions,
-            apps: App::installed(),
+            order: (0..apps.len()).collect(),
+            locale,
+            apps,
             icons: HashMap::new(),
             pins: config_file("home-apps")
                 .and_then(|p| {
@@ -300,6 +306,7 @@ pub fn render_bar(
                 .unwrap_or_default(),
             recent: Vec::new(),
         };
+        ui.sort_apps();
         ui.configure();
         ui.paint(renderer)?;
         Ok(ui)
@@ -369,6 +376,8 @@ pub struct ShellUi {
     stencil: glow::NativeRenderbuffer,
     pub actions: Rc<RefCell<Vec<Action>>>,
     pub apps: Vec<App>,
+    order: Vec<usize>,
+    locale: Language,
     icons: HashMap<String, slint::Image>,
     pub pins: Vec<String>,
     recent: Vec<usize>,
@@ -401,6 +410,28 @@ fn apply_status(bar: &GestureBar, status: &crate::status::Status) {
     bar.set_wifi(status.wifi);
 }
 impl ShellUi {
+    // Keep task indices stable when the translated app names change order.
+    fn sort_apps(&mut self) {
+        self.order
+            .sort_by_cached_key(|&i| self.apps[i].title(self.locale).to_lowercase());
+    }
+    pub fn change_language(&mut self, choice: Language) -> Result<()> {
+        crate::settings::save_option("language", choice.code())?;
+        self.locale = choice.apply(&self.bar)?;
+        self.bar.set_settings_error(SettingsError::None);
+        if let Some(app) = self
+            .apps
+            .iter_mut()
+            .find(|app| app.id == crate::launcher::SETTINGS_ID)
+        {
+            app.name = self.bar.get_settings_title().to_string();
+        }
+        self.headers.clear();
+        self.sort_apps();
+        self.update_rows();
+        self.update_page(0);
+        Ok(())
+    }
     pub fn animating(&self) -> bool {
         self.bar.window().has_active_animations()
     }
@@ -462,11 +493,10 @@ impl ShellUi {
         let count = columns * rows;
         let q = self.bar.get_query().to_lowercase();
         let found: Vec<_> = self
-            .apps
+            .order
             .iter()
-            .enumerate()
-            .filter(|(_, a)| a.name.to_lowercase().contains(&q))
-            .map(|(i, _)| i)
+            .copied()
+            .filter(|&i| self.apps[i].title(self.locale).to_lowercase().contains(&q))
             .collect();
         let pages = found.len().div_ceil(count).max(1);
         let page = page.clamp(0, pages as i32 - 1);
@@ -509,8 +539,13 @@ impl ShellUi {
         };
         AppTile {
             app_index: i as i32,
-            title: app.name.as_str().into(),
-            initial: app.name.chars().take(1).collect::<String>().into(),
+            title: app.title(self.locale).into(),
+            initial: app
+                .title(self.locale)
+                .chars()
+                .take(1)
+                .collect::<String>()
+                .into(),
             has_icon: icon.size().width > 0,
             icon,
         }
@@ -540,7 +575,7 @@ impl ShellUi {
         for i in defaults
             .iter()
             .filter_map(|id| self.apps.iter().position(|a| a.id == *id))
-            .chain(0..self.apps.len())
+            .chain(self.order.iter().copied())
         {
             if suggestions.len() >= 5 {
                 break;
@@ -562,7 +597,8 @@ impl ShellUi {
     }
     pub fn toggle_pin(&mut self, index: usize) -> Result<()> {
         let id = &self.apps[index].id;
-        let path = config_file("home-apps").ok_or_else(|| anyhow!("нет каталога конфигурации"))?;
+        let path =
+            config_file("home-apps").ok_or_else(|| anyhow!("missing configuration directory"))?;
         let dir = path.parent().unwrap();
         std::fs::create_dir_all(dir)?;
         // Serialize edits across concurrently running nested sessions.
@@ -572,22 +608,21 @@ impl ShellUi {
         pins.retain(|id| self.apps.iter().any(|a| a.id == *id));
         let message = if pins.contains(id) {
             pins.retain(|p| p != id);
-            "Ярлык убран с домашнего экрана"
+            LaunchNotice::Removed
         } else {
             if pins.len() >= 5 {
-                self.bar
-                    .set_launch_message("На домашнем экране уже пять ярлыков".into());
+                self.bar.set_launch_notice(LaunchNotice::Full);
                 return Ok(());
             }
             pins.push(id.clone());
-            "Ярлык добавлен на домашний экран"
+            LaunchNotice::Added
         };
         let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
         tmp.write_all(pins.join("\n").as_bytes())?;
         tmp.persist(path)?;
         self.pins = pins;
         self.update_rows();
-        self.bar.set_launch_message(message.into());
+        self.bar.set_launch_notice(message);
         Ok(())
     }
     pub fn resize(&mut self, a: Atlas, parent: &GlesRenderer) -> Result<()> {

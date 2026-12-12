@@ -136,23 +136,24 @@ pub struct Network {
 
 impl Network {
     pub fn row(&self) -> crate::shell_ui::NetworkRow {
-        let security = match self.auth {
-            Auth::Open => "Открытая",
-            Auth::Psk => "WPA / WPA2",
-            Auth::Sae => "WPA3",
-            Auth::Other => "Другой тип защиты",
-        };
-        let status = if self.connected {
-            "Подключено"
+        use crate::shell_ui::NetworkState;
+        let state = if self.connected {
+            NetworkState::Connected
         } else if self.saved.is_some() {
-            "Сохранена"
+            NetworkState::Saved
         } else {
-            security
+            match self.auth {
+                Auth::Open => NetworkState::Open,
+                Auth::Psk => NetworkState::Psk,
+                Auth::Sae => NetworkState::Sae,
+                Auth::Other => NetworkState::Other,
+            }
         };
         crate::shell_ui::NetworkRow {
             key: self.ap.as_str().into(),
             name: String::from_utf8_lossy(&self.ssid).as_ref().into(),
-            detail: format!("{status} · {}%", self.strength).into(),
+            state,
+            strength: self.strength.into(),
             connected: self.connected,
             password: self.saved.is_none() && matches!(self.auth, Auth::Psk | Auth::Sae),
             supported: self.auth != Auth::Other || self.saved.is_some(),
@@ -353,10 +354,12 @@ pub struct Controller {
     visible: bool,
 }
 
+use crate::shell_ui::WifiNotice;
+
 impl Controller {
     pub fn scan(&mut self, prefs: &crate::shell_ui::Preferences<'_>) {
         if self.result.is_none() {
-            prefs.set_message("Ищем сети…".into());
+            prefs.set_notice(WifiNotice::Scanning);
             self.result = Some(request(Request::Scan));
             self.refresh = Some(Instant::now() + Duration::from_secs(3));
         }
@@ -372,10 +375,10 @@ impl Controller {
             return;
         }
         let Some(network) = self.available.iter().find(|n| n.ap.as_str() == key) else {
-            prefs.set_message("Сеть больше не видна".into());
+            prefs.set_notice(WifiNotice::Missing);
             return;
         };
-        prefs.set_message("Подключаемся…".into());
+        prefs.set_notice(WifiNotice::Connecting);
         prefs.set_working(true);
         self.connecting = true;
         self.result = Some(request(Request::Connect(network.clone(), password)));
@@ -423,17 +426,14 @@ impl Controller {
                 self.available = networks;
                 let rows: Vec<_> = self.available.iter().map(Network::row).collect();
                 prefs.set_networks(rows.as_slice().into());
-                prefs.set_message("".into());
+                prefs.set_notice(WifiNotice::None);
             }
             Err(_) => {
-                prefs.set_message(
-                    if self.connecting {
-                        "Не удалось подключиться. Проверьте пароль и доступность сети."
-                    } else {
-                        "Не удалось получить список сетей"
-                    }
-                    .into(),
-                );
+                prefs.set_notice(if self.connecting {
+                    WifiNotice::Failed
+                } else {
+                    WifiNotice::Unavailable
+                });
             }
         }
         if self.connecting {

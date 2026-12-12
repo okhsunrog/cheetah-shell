@@ -46,7 +46,7 @@
           src = nixpkgs.lib.fileset.toSource {
             root = ./.;
             fileset = nixpkgs.lib.fileset.unions [
-              ./Cargo.toml ./Cargo.lock ./build.rs ./slint-project.json ./src ./ui ./look ./examples
+              ./Cargo.toml ./Cargo.lock ./build.rs ./slint-project.json ./src ./ui ./look ./examples ./translations
             ];
           };
           cargoDeps = buildPkgs.callPackage ./nixos/vendor.nix {};
