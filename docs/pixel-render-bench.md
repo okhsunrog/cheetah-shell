@@ -97,3 +97,9 @@ times voltage; ± denotes the sample standard deviation.
 
 This is one short sequential run including the different launcher images
 on an OLED panel. It cannot isolate compositor overhead from display load.
+
+## Native fullscreen and input checks
+
+On DSI-1 the fullscreen test client allocated a 1440×3120 XRGB8888 linear GBM buffer with two colour bands. The primary-plane page flip completed and the KMS capture contained RGB (233, 134, 56) at the top and (40, 81, 175) at the bottom. Pulling down quick settings switched to composition. Closing it restored both bands and a second direct page flip.
+
+With the physical phone turned on its side, SensorProxy reported `left-up`. The rotated GNOME Console accepted `pwd` and Return from Squeekboard through native touch and printed its working directory. Firefox accepted text-input-v3 commits. The power key switched the CRTC active flag from 1 to 0 and back. Volume down/up changed the PipeWire sink from 0.82 to 0.77 and back. On the accessibility bus the All Apps button returned true to DoAction and opened the drawer. Stopping a connected swaylock left a black KMS frame.

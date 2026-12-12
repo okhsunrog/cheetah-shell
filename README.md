@@ -1,6 +1,6 @@
 # Cheetah Shell
 
-A desktop experiment for the Pixel 7 Pro phone shell. The nested compositor displays live Wayland windows, a Slint home screen, pull-down shade, status bar and gesture handle in one window.
+A Smithay compositor for the Pixel 7 Pro. The native session drives the DSI panel and libinput devices through libseat. The same Slint home screen, shade, status bar and live Wayland cards run inside a desktop window for development.
 
 ## Try it
 
@@ -18,7 +18,7 @@ All Apps reads installed XDG desktop entries. Tap an icon to launch it on the pr
 
 The native Google Chrome and VS Code launchers use Wayland and keep separate persistent user data under `$XDG_DATA_HOME/cheetah-shell/profiles/<socket>/` (default base `~/.local/share`). This lets them run alongside a desktop instance.
 
-Drag down from the status bar to open quick settings over an app, recents or home. Release midway to settle, or flick to open or close. Swipe up, tap the bottom handle or press Escape to dismiss. The Wi-Fi tile controls NetworkManager via `nmcli`. The sound tile toggles the default PipeWire sink via `wpctl`. Both report availability from the machine running the shell. The notification area is a placeholder for this phase.
+Drag down from the status bar to open quick settings over an app, recents or home. Release midway to settle, or flick to open or close. Swipe up, tap the bottom handle or press Escape to dismiss. The Wi-Fi tile controls NetworkManager over D-Bus. The sound tile toggles the default PipeWire sink through its PulseAudio-compatible API. Both report availability from the machine running the shell. The notification area is a placeholder for this phase.
 
 `nix develop -c just demo` opens two Wayland toplevels with distinct colours. Drag up from the bottom and pause for 220 ms to enter recents. Drag sideways across the cards, catch a moving row with a new press, then tap a card to open it. Swipe a card upward in recents to request that window close. A short drag springs back. The application handles the close request and can prompt to save changes. A horizontal drag on the bottom handle switches directly to an adjacent app. A quick upward release goes home. Drag up from its handle to return to recents.
 
@@ -58,4 +58,22 @@ nix develop -c cargo clippy --locked --all-targets -- -D warnings
 
 The nested output advertises its scale through wl_output and fractional-scale-v1. Windows with a minimum size wider than the phone receive a larger logical work area with the same aspect ratio and a corresponding surface scale. Window placement and hit testing use the xdg window geometry.
 
-The prototype fits client buffers to the panel work area and grants frame callbacks to visible cards. [Panel geometry and gesture behaviour](docs/0002-app-deck-and-panel.md) describe the source measurements and desktop test assumptions. The sample client uses SHM. The active app receives mouse motion and left-button presses, releases and drags via `wl_pointer`. A single touch in app content drives the same pointer. Keyboard input for clients, native multi-touch, full popup handling, DRM/KMS presentation and device latency measurements belong to subsequent experiments.
+App content receives native Wayland touch and keyboard events. A desktop mouse uses the same shell gestures. The shell starts Squeekboard on its own socket for text-input-v3 clients. Swipe inward from either edge for Back. The default key is Escape. Set `CHEETAH_BACK_KEY=Alt+Left` for browser-style navigation. The quick-settings rotation tile freezes the current orientation. The power button toggles the CRTC and the volume buttons change the default sink.
+
+## Native phone session
+
+Build `packages.aarch64-linux.default` or import `nixosModules.default` and configure the local seat user:
+
+```nix
+services.cheetah-shell = {
+  enable = true;
+  user = "okhsunrog";
+  startAtBoot = true;
+};
+```
+
+With Phosh also installed, `systemctl start phosh.service` switches to Phosh. Start `cheetah-shell.service` to return. Switching compositor sessions closes their Wayland connections. The native backend selects the connected DSI panel on `/dev/dri/card2`; `CHEETAH_DRM_DEVICE` overrides the card path. Run `cargo run --features phone -- --drm` from an available seat for development.
+
+A maximized window reserves the status bar and navigation inset. An explicitly fullscreen client can use the entire panel. With a native-size opaque linear DMA-BUF, the upright phone can put the client directly on the primary KMS plane. Showing the shade, recents, a dialog or a keyboard restores GPU composition. To exercise that route, build the `frame-client` example with the `phone` feature and pass `--scanout` to it. Native KMS flip completion supplies presentation feedback.
+
+Slint exposes the shell's controls and actions on the user's AT-SPI bus when accessibility is enabled. The native session supports ext-session-lock. If the locker exits, the compositor retains the lock and blanks the output. The first-party theme and motion primitives live in [cheetah-look](look).
