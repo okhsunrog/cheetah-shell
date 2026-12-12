@@ -34,9 +34,14 @@ slint-build = { version = "1.20.0", path = ".deps/slint/api/rs/build" }
 
 [features]
 phone = ["dep:wayland-client", "dep:wayland-protocols", "smithay/backend_drm", "smithay/backend_gbm", "smithay/backend_gbm_has_fd_for_plane", "smithay/backend_gbm_has_create_with_modifiers2", "smithay/backend_libinput", "smithay/backend_session_libseat", "smithay/backend_udev"]
+bench-settings = ["slint/backend-winit-wayland"]
 bench-ui = ["slint/backend-winit-wayland", "slint/renderer-femtovg-wgpu", "slint/renderer-vello"]
 bench-skia = ["slint/backend-winit-wayland", "slint/renderer-skia-opengl", "slint/renderer-skia-vulkan"]
 
 [[example]]
 name = "drawer-bench"
 required-features = ["bench-ui"]
+
+[[example]]
+name = "settings-bench"
+required-features = ["bench-settings"]
