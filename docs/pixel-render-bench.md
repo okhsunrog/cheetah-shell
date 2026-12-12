@@ -129,3 +129,17 @@ on an OLED panel. It cannot isolate compositor overhead from display load.
 On DSI-1 the fullscreen test client allocated a 1440×3120 XRGB8888 linear GBM buffer with two colour bands. The primary-plane page flip completed and the KMS capture contained RGB (233, 134, 56) at the top and (40, 81, 175) at the bottom. Pulling down quick settings switched to composition. Closing it restored both bands and a second direct page flip.
 
 With the physical phone turned on its side, SensorProxy reported `left-up`. The rotated GNOME Console accepted `pwd` and Return from Squeekboard through native touch and printed its working directory. Firefox accepted text-input-v3 commits. The power key switched the CRTC active flag from 1 to 0 and back. Volume down/up changed the PipeWire sink from 0.82 to 0.77 and back. On the accessibility bus the All Apps button returned true to DoAction and opened the drawer. Stopping a connected swaylock left a black KMS frame.
+
+The Pixel rebooted into NixOS generation 50. The booted and current system
+paths matched. The enabled shell service acquired card2 at 1440×3120@120
+with zero restarts. Phosh was inactive. Tapping the Console icon and typing
+`pwd` on Squeekboard returned `/home/okhsunrog`.
+
+A separate Firefox profile with three disposable tabs and close warnings
+enabled exercised both answers to a close request. Flicking the card sent
+`xdg_toplevel.close`. Firefox painted “Close 3 tabs?” inside its existing
+window. The card returned to the overview with the question visible.
+Tapping it reopened Firefox at full size. Cancel preserved all three tabs.
+After a second flick, choosing Close tabs destroyed the original toplevel
+and Firefox exited successfully. The extra tap to interact with a prompt
+in the overview is a usability limitation.
