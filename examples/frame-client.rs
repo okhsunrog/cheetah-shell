@@ -132,6 +132,53 @@ impl Dispatch<xdg_toplevel::XdgToplevel, usize> for Client {
         }
     }
 }
+#[cfg(feature = "phone")]
+mod scanout {
+    use super::*;
+    use smithay::reexports::gbm::{BufferObjectFlags, Device, Format, Modifier};
+    use wayland_protocols::wp::linux_dmabuf::zv1::client::{
+        zwp_linux_buffer_params_v1::{Flags, ZwpLinuxBufferParamsV1},
+        zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
+    };
+    delegate_noop!(Client: ignore ZwpLinuxDmabufV1);
+    delegate_noop!(Client: ignore ZwpLinuxBufferParamsV1);
+
+    pub(super) fn buffer(
+        globals: &wayland_client::globals::GlobalList,
+        q: &QueueHandle<Client>,
+    ) -> anyhow::Result<wl_buffer::WlBuffer> {
+        let api: ZwpLinuxDmabufV1 = globals.bind(q, 3..=4, ())?;
+        let path =
+            std::env::var_os("CHEETAH_DRM_DEVICE").unwrap_or_else(|| "/dev/dri/card2".into());
+        let gpu = Device::new(File::options().read(true).write(true).open(path)?)?;
+        let mut bo = gpu.create_buffer_object_with_modifiers2::<()>(
+            1440,
+            3120,
+            Format::Xrgb8888,
+            [Modifier::Linear].into_iter(),
+            BufferObjectFlags::RENDERING | BufferObjectFlags::SCANOUT,
+        )?;
+        bo.map_mut(0, 0, 1440, 3120, |m| {
+            let stride = m.stride() as usize;
+            for (y, row) in m.buffer_mut().chunks_mut(stride).enumerate() {
+                for pixel in row.as_chunks_mut::<4>().0 {
+                    pixel.copy_from_slice(if y < 1560 {
+                        &[0x38, 0x86, 0xe9, 0xff]
+                    } else {
+                        &[0xaf, 0x51, 0x28, 0xff]
+                    });
+                }
+            }
+        })?;
+        let params = api.create_params(q, ());
+        let fd = bo.fd()?;
+        params.add(fd.as_fd(), 0, bo.offset(0), bo.stride(), 0, 0);
+        let wl = params.create_immed(1440, 3120, Format::Xrgb8888 as u32, Flags::empty(), q, ());
+        params.destroy();
+        Ok(wl)
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     let conn = Connection::connect_to_env()?;
     let (globals, mut queue) = registry_queue_init::<Client>(&conn)?;
@@ -156,47 +203,63 @@ fn main() -> anyhow::Result<()> {
         let top = xdg.get_toplevel(&q, index);
         top.set_app_id("org.cheetah.FrameProbe".into());
         top.set_title("Frame callback probe".into());
-        let mut file: File = tempfile::tempfile()?;
-        let length = 200 * 400 * 4;
-        const PHASES: i32 = 48;
-        for phase in 0..PHASES {
-            let level = phase.min(PHASES - phase) as u32;
-            let accent = 0xff297aa0_u32 + (level << 8);
-            let pixels: Vec<_> = (0..400)
-                .flat_map(|y| {
-                    (0..200).flat_map(move |x| {
-                        let color = if y >= 376 {
-                            0xffeeeeee
-                        } else if x > 18 && x < 182 && (72..175).contains(&y) {
-                            if (x - 22 - phase * 3).abs() < 3 {
-                                0xff9ed5de
+        let direct = std::env::args().any(|a| a == "--scanout");
+        if direct {
+            top.set_fullscreen(None);
+        }
+        let buffers = if direct {
+            #[cfg(feature = "phone")]
+            {
+                vec![scanout::buffer(&globals, &q)?]
+            }
+            #[cfg(not(feature = "phone"))]
+            {
+                anyhow::bail!("--scanout requires the phone feature")
+            }
+        } else {
+            let mut file: File = tempfile::tempfile()?;
+            let length = 200 * 400 * 4;
+            const PHASES: i32 = 48;
+            for phase in 0..PHASES {
+                let level = phase.min(PHASES - phase) as u32;
+                let accent = 0xff297aa0_u32 + (level << 8);
+                let pixels: Vec<_> = (0..400)
+                    .flat_map(|y| {
+                        (0..200).flat_map(move |x| {
+                            let color = if y >= 376 {
+                                0xffeeeeee
+                            } else if x > 18 && x < 182 && (72..175).contains(&y) {
+                                if (x - 22 - phase * 3).abs() < 3 {
+                                    0xff9ed5de
+                                } else {
+                                    accent
+                                }
+                            } else if (y / 38 + x / 50) % 2 == 0 {
+                                0xff254956
                             } else {
-                                accent
-                            }
-                        } else if (y / 38 + x / 50) % 2 == 0 {
-                            0xff254956
-                        } else {
-                            0xff2b5261
-                        };
-                        let color = if index == 1 {
-                            color ^ 0x00603018
-                        } else {
-                            color
-                        };
-                        color.to_ne_bytes()
+                                0xff2b5261
+                            };
+                            let color = if index == 1 {
+                                color ^ 0x00603018
+                            } else {
+                                color
+                            };
+                            color.to_ne_bytes()
+                        })
                     })
+                    .collect();
+                file.write_all(&pixels)?;
+            }
+            let pool = shm.create_pool(file.as_fd(), length * PHASES, &q, ());
+            let buffers = (0..PHASES)
+                .map(|phase| length * phase)
+                .map(|offset| {
+                    pool.create_buffer(offset, 200, 400, 800, wl_shm::Format::Xrgb8888, &q, ())
                 })
                 .collect();
-            file.write_all(&pixels)?;
-        }
-        let pool = shm.create_pool(file.as_fd(), length * PHASES, &q, ());
-        let buffers = (0..PHASES)
-            .map(|phase| length * phase)
-            .map(|offset| {
-                pool.create_buffer(offset, 200, 400, 800, wl_shm::Format::Xrgb8888, &q, ())
-            })
-            .collect();
-        pool.destroy();
+            pool.destroy();
+            buffers
+        };
         surface.commit();
         s.windows.push(Some(Window {
             viewport: viewporter.get_viewport(&surface, &q, ()),
