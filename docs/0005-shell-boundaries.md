@@ -1,9 +1,39 @@
-# How much UI belongs in the compositor?
+# Keep the compositor and built-in shell UI in one process
 
-Discussion draft. Phase 1 still runs one process. No process split, new
-protocol or supervisor is enabled by this document.
+**Accepted on 2026-12-12.** Keep one modular Rust executable on desktop
+and phone. Smithay and Slint share the process and GPU resources.
+Use Rust modules or crates to separate responsibilities as the shell grows.
 
-## Decide what has to survive
+## Ownership and frame timing
+
+* The compositor owns the Wayland session, input routing, focus, display
+  geometry, lock enforcement, gesture progress and final composition.
+* Overview stays entirely in process, including the carousel, live windows,
+  icons, titles and dropdown menus. Slint paints the controls. Smithay
+  places each window and its controls from the same frame's gesture state
+  and maps input back to those controls. A swipe must never wait for an
+  IPC reply or a fresh client buffer to advance the animation.
+* Home, the drawer, status bar, shade and [Settings](0004-system-settings.md)
+  use the embedded Slint UI. Settings remains a task with its own card.
+  Existing layer-shell support stays available to Wayland clients.
+* Keep blocking I/O off the frame loop. Use asynchronous service calls
+  or workers. Isolate individual high-risk workloads such as media
+  decoding in helper processes when warranted.
+
+At 120 Hz a frame lasts 8.33 ms. Keeping one owner of motion avoids
+coordinating two animation loops during a drag. A split could also reuse
+cached textures, but would add buffer lifetime, input routing and restart
+logic. We have no measurement showing that a split necessarily adds lag.
+
+## Trade-off and reasons to revisit
+
+A fatal UI fault can end the Wayland session and disconnect applications.
+We accept that risk for now. Revisit the boundary if preserving clients
+across a full UI restart becomes a requirement, or if repeated failures
+or measured stalls persist after isolating the responsible subsystem.
+The two-process design and experiment below are deferred alternatives.
+
+## Failure scenarios
 
 * For a responsive prototype, separate the rendering loop from blocking
   services, and keep the gesture path local.
@@ -57,7 +87,7 @@ A process boundary isolates crashes. Access to sensitive services still
 requires its own authorization policy. Modules can be independently
 tested and built as crates under any deployment.
 
-## Candidate boundary for two processes
+## Deferred alternative — two processes
 
 Keep the display socket, client objects, DRM/KMS, seat, focus, touch
 arbitration, display transforms, hardware cutout, scene, presentation
@@ -113,7 +143,7 @@ No synchronous IPC belongs between touch motion and KMS submission.
    Restore the selected Settings page where safe. Never persist Wi-Fi
    passwords or replay a pending connection request during recovery.
 
-## Experiment before migration
+## How to evaluate a future split
 
 First separate task identity, scene placement and shell actions in Rust.
 A local implementation can exchange typed state without serialization.

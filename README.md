@@ -2,6 +2,8 @@
 
 A Smithay compositor for the Pixel 7 Pro. The native session drives the DSI panel and libinput devices through libseat. The same Slint home screen, shade, status bar and live Wayland cards run inside a desktop window for development.
 
+[Architecture decision](docs/0005-shell-boundaries.md) — Smithay and the built-in Slint UI share one process. The compositor owns Overview, including card headers and menus. Blocking service calls run outside the frame loop.
+
 ## Try it
 
 From a Linux Wayland desktop with graphics drivers installed, run:
