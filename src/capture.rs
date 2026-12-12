@@ -89,21 +89,33 @@ impl Capture {
             "{name}: wrong handle ink: {pill:?}, expected {ink:?}"
         );
         let edge = sample(panel.handle.loc.x - 3, handle_y);
-        let expected = if over_client { [238; 3] } else { background };
+        let expected = if over_client {
+            [238; 3]
+        } else if self.index == 0 {
+            background
+        } else {
+            // The navigation handle now sits on the recents shelf.
+            [32, 67, 69]
+        };
         ensure!(
             near(edge, expected),
             "{name}: unexpected handle surround: {edge:?}, expected {expected:?}"
         );
         if self.index > 0 {
             let x = size.w / 4;
-            let margin = (panel.app.size.h as f64 * 0.11).round() as i32;
-            let top = panel.app.loc.y + margin;
-            let bottom = top + (f64::from(panel.client_height(edge_to_edge)) * 0.78).round() as i32;
+            let h = panel.app.size.h as f64;
+            let shelf = f64::from(crate::shell_ui::Atlas::new(panel).shelf()) / h;
+            // The live content is centered above the shelf in either inset mode.
+            let scale = 0.70_f64.min(0.84 * (1. - shelf));
+            let height = f64::from(panel.client_height(edge_to_edge)) * scale;
+            let top = panel.app.loc.y + ((h * (1. - shelf) - height) / 2.).round() as i32;
+            let bottom = top + height.round() as i32;
+            let tile = |rgb| near(rgb, [37, 73, 86]) || near(rgb, [43, 82, 97]);
             ensure!(
-                near(sample(x, top - 2), background)
-                    && !near(sample(x, top + 2), background)
-                    && !near(sample(x, bottom - 2), background)
-                    && near(sample(x, bottom + 2), background),
+                !tile(sample(x, top - 4))
+                    && tile(sample(x, top + 4))
+                    && near(sample(x, bottom - 4), [238; 3])
+                    && !near(sample(x, bottom + 4), [238; 3]),
                 "{name}: card edges did not hold their expected positions"
             );
         }

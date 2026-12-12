@@ -4,14 +4,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const CARD: f64 = 0.56;
+const CARD: f64 = 0.70;
 pub const NAVIGATION_HEIGHT_DP: f64 = 34.;
-const LIFT: f64 = (1. - CARD) / 2.;
 const OVERVIEW_TRAVEL_DP: f64 = 36.;
 const OVERVIEW_CANCEL_DP: f64 = 27.;
 const HOME_FLING_DP_PER_SECOND: f64 = 1100.;
 const VELOCITY_WINDOW: Duration = Duration::from_millis(60);
-const HOLD: Duration = Duration::from_millis(220);
+const HOLD: Duration = Duration::from_millis(175);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Axis {
@@ -88,6 +87,7 @@ pub struct Lift {
     pub progress: f64,
     pub row: f64,
     count: usize,
+    pub shelf: f64,
     dismissal: Option<Dismissal>,
     pub close_request: Option<usize>,
     grab: Option<Grab>,
@@ -105,6 +105,7 @@ impl Default for Lift {
             progress: Destination::Home.progress(),
             row: 0.,
             count: 0,
+            shelf: 0.16,
             dismissal: None,
             close_request: None,
             grab: None,
@@ -118,7 +119,10 @@ impl Default for Lift {
 impl Lift {
     pub fn reconcile(&mut self, count: usize, shift: f64) {
         if self.count != count && (count == 0 || self.count == 0) {
-            *self = Self::default();
+            *self = Self {
+                shelf: self.shelf,
+                ..Self::default()
+            };
             if count > 0 {
                 self.count = count;
                 self.mode = Destination::App;
@@ -142,11 +146,26 @@ impl Lift {
         }
     }
 
+    // The shelf occupies the bottom of the work area. The remaining
+    // rectangle is shared by hit testing, live surfaces and atlas sprites.
+    pub fn card_scale(&self) -> f64 {
+        CARD.min((1. - self.shelf) * 0.84)
+    }
+    fn travel(&self) -> f64 {
+        (1. - self.card_scale() + self.shelf) / 2.
+    }
+    pub fn center_y(&self) -> f64 {
+        0.5 - self.shelf * 0.5 * self.progress.min(1.)
+    }
+    pub fn card_top(&self, index: usize) -> f64 {
+        self.center_y() - self.scale() / 2. + self.card_offset(index)
+    }
     pub fn scale(&self) -> f64 {
-        (1. - (1. - CARD) * self.progress.min(1.)) * (2. - self.progress).clamp(0., 1.)
+        let home = (self.progress - 1.).clamp(0., 1.);
+        (1. - (1. - self.card_scale()) * self.progress.min(1.)) * (1. - home * home)
     }
     fn stride(&self) -> f64 {
-        self.scale().max(CARD) + 0.04
+        self.scale().max(self.card_scale()) + 0.044
     }
     pub fn center_x(&self, index: usize) -> f64 {
         0.5 + (index as f64 - self.row) * self.stride()
@@ -168,7 +187,7 @@ impl Lift {
         self.settle(Destination::Overview, index as f64, [0.; 2], now);
     }
     pub fn below_cards(&self, y: f64) -> bool {
-        y >= (1. + self.scale()) / 2.
+        y >= self.center_y() + self.scale() / 2.
     }
     pub fn home_visible(&self) -> bool {
         self.mode == Destination::Home && self.progress > 1.5
@@ -178,7 +197,8 @@ impl Lift {
         self.settle(Destination::Home, self.row.round(), [0.; 2], now);
     }
     pub fn workspace_opacity(&self) -> f64 {
-        ((self.progress - 0.55) / 0.45).clamp(0., 1.)
+        let t = (self.progress / 0.85).clamp(0., 1.);
+        t * t * (3. - 2. * t)
     }
     pub fn open_app(&mut self, index: usize, now: Instant) {
         self.row = index as f64;
@@ -195,7 +215,7 @@ impl Lift {
         (index >= 0.
             && index < self.count as f64
             && (x - self.center_x(index as usize)).abs() <= self.scale() / 2.
-            && (y - 0.5).abs() <= self.scale() / 2.)
+            && (y - self.center_y()).abs() <= self.scale() / 2.)
             .then_some(index as usize)
     }
     pub fn card_offset(&self, index: usize) -> f64 {
@@ -205,7 +225,7 @@ impl Lift {
             .map_or(0., |d| d.offset)
     }
     pub fn down(&mut self, x: f64, y: f64, height_dp: f64, now: Instant) {
-        let bottom = (1. + self.scale()) / 2.;
+        let bottom = self.center_y() + self.scale() / 2.;
         if self.grab.is_some()
             || self.dismissal.is_some()
             || !(0. ..=1.).contains(&x)
@@ -238,6 +258,7 @@ impl Lift {
     }
     pub fn motion(&mut self, x: f64, y: f64, now: Instant) {
         let stride = self.stride();
+        let travel = self.travel();
         let Some(g) = &mut self.grab else { return };
         let dx = x - g.origin[0];
         let dy = y - g.origin[1];
@@ -280,11 +301,11 @@ impl Lift {
                 };
                 g.overview_armed = -dy * g.height_dp >= threshold;
                 self.progress = if self.mode == Destination::Home && g.open >= 1. {
-                    (g.open + dy / LIFT).clamp(1., 2.)
+                    (g.open + dy / travel).clamp(1., 2.)
                 } else if g.overview_edge {
-                    (g.open - dy / LIFT).clamp(1., 2.)
+                    (g.open - dy / travel).clamp(1., 2.)
                 } else {
-                    (g.open - dy / LIFT).clamp(0., 1.)
+                    (g.open - dy / travel).clamp(0., 1.)
                 };
             }
             Axis::Horizontal => {
@@ -378,9 +399,9 @@ impl Lift {
             [
                 -vx / self.stride(),
                 if self.mode == Destination::Home {
-                    vy / LIFT
+                    vy / self.travel()
                 } else {
-                    -vy / LIFT
+                    -vy / self.travel()
                 },
             ],
             now,
@@ -575,12 +596,31 @@ mod tests {
         }
     }
     #[test]
+    fn deck_is_centered_above_shelf_and_tracks_the_finger() {
+        for shelf in [0.15, 0.21] {
+            let mut d = deck();
+            d.shelf = shelf;
+            let now = Instant::now();
+            d.down(0.5, 0.98, 850., now);
+            d.motion(0.5, 0.87, now);
+            assert!((d.card_top(0) + d.scale() - 0.89).abs() < 1e-8);
+            d.animate(now + Duration::from_millis(300));
+            d.animate(now + Duration::from_secs(1));
+            let top = d.card_top(0);
+            let bottom = top + d.scale();
+            assert!((top - (1. - shelf - bottom)).abs() < 1e-8);
+            assert_eq!(d.card_at(0.5, top + 0.01), Some(0));
+            assert!(d.below_cards(bottom + 0.01));
+        }
+    }
+
+    #[test]
     fn held_lift_opens_without_another_input_event() {
         let mut d = deck();
         let t = Instant::now();
         d.down(0.5, 0.98, 850., t);
         d.motion(0.5, 0.87, t + Duration::from_millis(50));
-        assert!(((1. + d.scale()) / 2. - 0.89).abs() < 1e-8);
+        assert!((d.card_top(0) + d.scale() - 0.89).abs() < 1e-8);
         d.animate(t + Duration::from_millis(280));
         d.animate(t + Duration::from_secs(1));
         assert_eq!(d.progress, 1.);

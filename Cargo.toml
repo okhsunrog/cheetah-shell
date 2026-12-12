@@ -9,6 +9,7 @@ accesskit_unix = "0.24"
 anyhow = "1.0.105"
 cheetah-look = { version = "0.1.0", path = "look" }
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
+evdev = { version = "0.13.2", optional = true }
 freedesktop-desktop-entry = "0.8.4"
 freedesktop-icons = "0.4.0"
 glow = "0.18.0"
@@ -34,7 +35,7 @@ wayland-protocols-wlr = { version = "0.3.12", features = ["client"] }
 slint-build = { version = "1.20.0", path = ".deps/slint/api/rs/build" }
 
 [features]
-phone = ["dep:wayland-client", "dep:wayland-protocols", "smithay/backend_drm", "smithay/backend_gbm", "smithay/backend_gbm_has_fd_for_plane", "smithay/backend_gbm_has_create_with_modifiers2", "smithay/backend_libinput", "smithay/backend_session_libseat", "smithay/backend_udev"]
+phone = ["dep:evdev", "dep:wayland-client", "dep:wayland-protocols", "smithay/backend_drm", "smithay/backend_gbm", "smithay/backend_gbm_has_fd_for_plane", "smithay/backend_gbm_has_create_with_modifiers2", "smithay/backend_libinput", "smithay/backend_session_libseat", "smithay/backend_udev"]
 bench-settings = ["slint/backend-winit-wayland"]
 bench-ui = ["slint/backend-winit-wayland", "slint/renderer-femtovg-wgpu", "slint/renderer-vello"]
 bench-skia = ["slint/backend-winit-wayland", "slint/renderer-skia-opengl", "slint/renderer-skia-vulkan"]

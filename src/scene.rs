@@ -5,7 +5,7 @@ use crate::{
 use anyhow::Result;
 use smithay::{
     backend::renderer::{
-        Color32F, Frame, Offscreen, Renderer, Texture,
+        Bind, Color32F, Frame, Offscreen, Renderer, Texture,
         element::{
             Kind,
             surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
@@ -40,6 +40,9 @@ pub struct Scene {
     drawer_history: std::collections::VecDeque<DrawerFrame>,
     program: GlesTexProgram,
     opening_program: GlesTexProgram,
+    blur_program: GlesTexProgram,
+    card_program: GlesTexProgram,
+    backdrop: Option<((i32, i32), GlesTexture)>,
     samples: GlesTexture,
 }
 
@@ -50,6 +53,19 @@ impl Scene {
             &[
                 UniformName::new("dimensions", UniformType::_2f),
                 UniformName::new("adaptive", UniformType::_1f),
+            ],
+        )?;
+        let blur_program = renderer.compile_custom_texture_shader(
+            include_str!("blur.frag"),
+            &["origin", "extent", "sigma"].map(|name| UniformName::new(name, UniformType::_2f)),
+        )?;
+        let card_program = renderer.compile_custom_texture_shader(
+            include_str!("card.frag"),
+            &[
+                UniformName::new("screen", UniformType::_2f),
+                UniformName::new("center", UniformType::_2f),
+                UniformName::new("half_size", UniformType::_2f),
+                UniformName::new("radius", UniformType::_1f),
             ],
         )?;
         let opening_program = renderer.compile_custom_texture_shader(
@@ -66,6 +82,9 @@ impl Scene {
             output: None,
             program,
             opening_program,
+            blur_program,
+            card_program,
+            backdrop: None,
             age: 0,
             dialogs: Default::default(),
             damage: vec![],
@@ -76,6 +95,56 @@ impl Scene {
             transform: Transform::Flipped180,
         })
     }
+    // Blur only the static wallpaper. Cache by orientation and physical size,
+    // independent of atlas refreshes (clock, task headers, settings, ...).
+    fn prepare_backdrop(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        ui: &ShellUi,
+        src: Rect,
+    ) -> Result<()> {
+        let a = ui.atlas;
+        let key = (a.pw, a.ph);
+        if self.backdrop.as_ref().is_some_and(|(k, _)| *k == key) {
+            return Ok(());
+        }
+        let size = ((a.pw / 12).max(32), (a.ph / 12).max(32));
+        let mut texture: GlesTexture =
+            renderer.create_buffer(smithay::backend::allocator::Fourcc::Abgr8888, size.into())?;
+        let mut target = renderer.bind(&mut texture)?;
+        let mut frame = renderer.render(&mut target, size.into(), Transform::Normal)?;
+        let y = a.height - src.loc.y - src.size.h;
+        let dest = Rectangle::from_size(size.into());
+        let norm = |x: i32, y: i32| (x as f32 / a.width as f32, y as f32 / a.height as f32);
+        let extent = norm(src.size.w, src.size.h);
+        let sigma = (a.pw.min(a.ph) as f32) * 0.075;
+        frame.render_texture_from_to(
+            &ui.texture,
+            Rectangle::new((src.loc.x, y).into(), (src.size.w, src.size.h).into()).to_f64(),
+            dest,
+            &[dest],
+            &[],
+            Transform::Flipped180,
+            1.,
+            Some(&self.blur_program),
+            &[
+                Uniform::new("origin", norm(src.loc.x, y)),
+                Uniform::new("extent", extent),
+                Uniform::new(
+                    "sigma",
+                    (
+                        sigma * extent.0 / a.pw as f32,
+                        sigma * extent.1 / a.ph as f32,
+                    ),
+                ),
+            ],
+        )?;
+        let _ = frame.finish()?;
+        drop(target);
+        self.backdrop = Some((key, texture));
+        Ok(())
+    }
+
     pub fn invalidate(&mut self) {
         self.previous = None;
         self.drawer_history.clear();
@@ -130,13 +199,10 @@ impl Scene {
                     bounds.size,
                 );
                 let scale = zoom * fit.scale;
+                let card = crate::recents::bounds(lift, panel, index, Some(surface));
                 let loc = (
-                    panel.app.loc.x as f64
-                        + (center - zoom / 2.) * panel.app.size.w as f64
-                        + zoom * fit.offset.0,
-                    panel.app.loc.y as f64
-                        + ((1. - zoom) / 2. + lift.card_offset(index)) * panel.app.size.h as f64
-                        + zoom * fit.offset.1,
+                    f64::from(card.loc.x) + zoom * fit.offset.0,
+                    f64::from(card.loc.y) + zoom * fit.offset.1,
                 );
                 let mut tree: Vec<WaylandSurfaceRenderElement<_>> = Vec::new();
                 for (window, origin) in crate::server::window_stack(surface, &self.dialogs) {
@@ -281,6 +347,11 @@ impl Scene {
             .iter()
             .filter_map(|r| r.intersection(panel.app))
             .collect();
+        let wallpaper = crate::panel::rect(a.pw.max(px(240.)) + 1, 1, px(286.) - 2, px(292.) - 2);
+        let blur = (lift.progress * 6.).min(1.) * (1. - home * home * (3. - 2. * home));
+        if blur > 0. {
+            self.prepare_backdrop(renderer, ui, wallpaper)?;
+        }
         let mut frame = renderer.render(
             target,
             self.transform.invert().transform_size(size),
@@ -304,15 +375,31 @@ impl Scene {
             background_damage =
                 Rectangle::subtract_rects_many_in_place(background_damage, [opaque]);
         }
-        if workspace > 0. {
+        if home > 0. && blur < 1. {
             blit(
                 &mut frame,
                 ui,
-                crate::panel::rect(a.pw.max(px(240.)) + 1, 1, px(286.) - 2, px(292.) - 2),
+                wallpaper,
                 panel.app,
                 workspace as f32,
                 &background_damage,
                 &[Rectangle::from_size(panel.app.size)],
+            )?;
+        }
+        if blur > 0.
+            && let Some((_, tex)) = &self.backdrop
+        {
+            let area = Rectangle::from_size(panel.app.size);
+            frame.render_texture_from_to(
+                tex,
+                Rectangle::from_size(tex.size()).to_f64(),
+                panel.app,
+                &[area],
+                &[],
+                Transform::Normal,
+                blur as f32,
+                None,
+                &[],
             )?;
         }
         if lift.is_empty() && home < 1. {
@@ -328,7 +415,9 @@ impl Scene {
             )?;
         }
         if home > 0. {
-            for (src_y, height, dst_y) in [(96., 112., px(18.)), (208., 84., a.pins_top())] {
+            // App buttons occupy 80 dp. Keep the remaining 4 dp above the
+            // drawer as a gutter so filtered sampling never picks up its edge.
+            for (src_y, height, dst_y) in [(96., 112., px(18.)), (208., 80., a.pins_top())] {
                 let src = crate::panel::rect(0, px(src_y), a.pw, px(src_y + height) - px(src_y));
                 let dst =
                     crate::panel::rect(panel.app.loc.x, panel.app.loc.y + dst_y, a.pw, src.size.h);
@@ -350,18 +439,59 @@ impl Scene {
             && shade < 1.
             && input.drawer.position < 1.
         {
-            let zoom = lift.scale();
             let source = crate::panel::rect(a.settings_x, a.settings_y, a.pw, a.ph);
-            let card = crate::panel::rect(
-                panel.app.loc.x
-                    + ((lift.center_x(index) - zoom / 2.) * f64::from(a.pw)).round() as i32,
-                panel.app.loc.y
-                    + (((1. - zoom) / 2. + lift.card_offset(index)) * f64::from(a.ph)).round()
-                        as i32,
-                (zoom * f64::from(a.pw)).round() as i32,
-                (zoom * f64::from(a.ph)).round() as i32,
-            );
+            let card = crate::recents::bounds(lift, panel, index, None);
             blit(&mut frame, ui, source, card, 1., &card_damage, &[])?;
+        }
+        // Mask just the perimeter of each live tree. Sampling the stationary
+        // backdrop here avoids an intermediate framebuffer per client.
+        if blur > 0.
+            && shade < 1.
+            && input.drawer.position < 1.
+            && let Some((_, tex)) = &self.backdrop
+        {
+            for index in visible.iter().copied().chain(input.settings_index) {
+                let card = crate::recents::bounds(lift, panel, index, surfaces.get(index));
+                let (w, h) = (card.size.w, card.size.h);
+                let (x, y) = (card.loc.x - panel.app.loc.x, card.loc.y - panel.app.loc.y);
+                let radius = px(22. * blur.sqrt()).min(w.min(h) / 3);
+                if radius < 2 {
+                    continue;
+                }
+                let pad = radius.min((a.pw as f64 * 0.022) as i32);
+                let Some(band) = crate::panel::rect(x - pad, y - pad, w + 2 * pad, h + 2 * pad)
+                    .intersection(Rectangle::from_size(panel.app.size))
+                else {
+                    continue;
+                };
+                let inside =
+                    crate::panel::rect(x + radius, y + radius, w - 2 * radius, h - 2 * radius);
+                let strips = Rectangle::subtract_rects_many_in_place(vec![band], [inside]);
+                let screen = (a.pw as f32, a.ph as f32);
+                let half = (w as f32 * 0.5, h as f32 * 0.5);
+                frame.render_texture_from_to(
+                    tex,
+                    Rectangle::from_size(tex.size()).to_f64(),
+                    panel.app,
+                    &strips,
+                    &[],
+                    Transform::Normal,
+                    blur as f32,
+                    Some(&self.card_program),
+                    &[
+                        Uniform::new("screen", screen),
+                        Uniform::new(
+                            "center",
+                            (
+                                (x as f32 + half.0) / screen.0,
+                                (y as f32 + half.1) / screen.1,
+                            ),
+                        ),
+                        Uniform::new("half_size", half),
+                        Uniform::new("radius", radius as f32),
+                    ],
+                )?;
+            }
         }
         if input.cards.selected.is_some() {
             frame.draw_solid(

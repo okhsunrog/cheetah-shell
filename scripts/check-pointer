@@ -85,6 +85,13 @@ await_frame() {
         kill -0 "$shell_pid" || { cat "$artifacts/shell.log" >&2; return 1; }
         timeout 4s grim -o HEADLESS-1 "$artifacts/$name.png"
         pixel=$(magick "$artifacts/$name.png" -format "%[hex:p{$probe}]" info:)
+        if [[ $name == rotated && $(magick identify -format '%wx%h' "$artifacts/$name.png") != 800x400 ]]; then continue; fi
+        if [[ $state == blurred ]]; then
+            local base
+            base=$(magick "$artifacts/home.png" -format "%[hex:p{$probe}]" info:)
+            if [[ $pixel != "$base" && ${pixel:0:6} != 0D171F ]] &&
+                (( 16#${pixel:2:2} < 16#${base:2:2} && 16#${pixel:2:2} > 30 && 16#${pixel:0:2} < 60 )); then return 0; fi
+        fi
         if [[ $state == background ]]; then
             local wallpaper
             wallpaper=$(magick "$artifacts/home.png" -format "%[hex:p{$probe}]" info:)
@@ -92,7 +99,7 @@ await_frame() {
         fi
         case "$state:${pixel:0:6}" in
             row:213137|wifi-icon:8CDAFF|network:9CE5D2|primary:ADC6FF|password:243940|output:214A43|pill:233739) return 0 ;;
-            drawer:193438|shelf:204345|shade:15252C|home:102B30|tile:B7EBD8|inactive:293C43|blue:254956|blue:2B5261|gap:0D171F|purple:45794E|purple:4B6279) return 0 ;;
+            drawer:193438|shelf:204345|shade:15252C|home:102B30|tile:B7EBD8|inactive:293C43|blue:254956|blue:2B5261|gap:0D171F|status:0F1921|purple:45794E|purple:4B6279) return 0 ;;
         esac
         sleep 0.04
     done
@@ -102,7 +109,7 @@ await_frame() {
 await_frame fullscreen blue 14,96
 printf '%s\n' 790 press 675 >&3
 # The neighbouring live tree enters at the right side before release.
-await_frame overview purple 330,495
+await_frame overview purple 375,495
 # Move sideways with the same contact that lifted the first window.
 echo '10 675' >&3
 await_frame held-scroll purple 200,500
@@ -138,6 +145,12 @@ printf '%s\n' '135 100' release >&3
 await_frame catalog home 280,218
 sleep 0.25
 grim -o HEADLESS-1 "$artifacts/catalog.png"
+printf '%s\n' '180 795' press '180 520' release >&3
+await_frame drawer-home background 200,550
+sleep 0.3
+printf '%s\n' '135 620' press '135 100' release >&3
+await_frame reopened home 280,218
+sleep 0.25
 printf '%s\n' '135 218' press release >&3
 wtype -s 200 -d 45 zephyr
 # Wait for the second tile to disappear before tapping the unique result.
@@ -158,14 +171,16 @@ await_frame launched blue 14,96
 grep -q '^cheetah-shell-' "$runtime/launched-on"
 # Close the new client and then one of the two windows of the original client.
 printf '%s\n' 790 press 675 >&3
-await_frame before-dismiss purple 60,495
+await_frame before-dismiss purple 22,495
 echo release >&3
 printf '%s\n' '180 710' press '180 100' release >&3
 await_frame overview-catalog home 280,218
 printf '%s\n' '180 124' press '180 732' release >&3
-await_frame overview-restored purple 60,495
+await_frame overview-restored purple 22,495
 printf '%s\n' '200 469' press '200 183' >&3
-await_frame dismiss-drag background 200,550
+# The neighboring live tree must stay put. At the old card
+# position we should now see a darker, blurred version of the wallpaper.
+await_frame dismiss-drag blurred 200,550
 echo release >&3
 await_frame after-dismiss purple 216,525
 printf '%s\n' '200 469' press '200 140' release >&3
@@ -176,7 +191,9 @@ echo 'Swipe-to-close and surviving sibling verified.'
 # Exercise a live atlas resize and the cutout on the side of the panel.
 swaymsg 'output HEADLESS-1 mode --custom 800x400' >/dev/null
 await_frame rotated blue 14,96
-printf '%s\n' '160 12' press '160 734' release >&3
+# Wait for the side status bar of the rotated shell, not a stretched old frame.
+await_frame camera-side status 782,180
+printf '%s\n' '160 5' press '160 734' release >&3
 await_frame shade-landscape shade 350,315
 echo 'Shade drag, Wi-Fi, mute, search and launch verified.'
 
@@ -258,10 +275,10 @@ printf '%s\n' '200 787' press '200 545' >&3
 sleep .4
 echo release >&3
 sleep .45
-await_frame settings-card pill 201,220
-tap 160 228
-await_frame settings-menu pill 159,258
-tap 160 273
+await_frame settings-card pill 189,115
+tap 160 116
+await_frame settings-menu pill 158,150
+tap 160 168
 for ((i=0;i<80;i++)); do
     grep -qx org.cheetah.Settings "$XDG_CONFIG_HOME/cheetah-shell/home-apps" && break
     sleep .04

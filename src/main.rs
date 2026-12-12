@@ -7,6 +7,8 @@ mod dqe;
 #[cfg(feature = "phone")]
 mod editor;
 mod gesture;
+#[cfg(feature = "phone")]
+mod haptics;
 use slint::ComponentHandle as _;
 mod panel;
 #[cfg(feature = "phone")]
@@ -282,6 +284,8 @@ fn main() -> Result<()> {
             .map_err(|e| anyhow!(e.error))?;
     }
     let mut input = Input::new();
+    #[cfg(feature = "phone")]
+    let mut feedback = native.then(haptics::Haptics::connect).flatten();
     let mut surfaces = Vec::new();
     let mut bench_frames = Vec::new();
     let mut previous_submit = None;
@@ -371,6 +375,11 @@ fn main() -> Result<()> {
                 &mut server.activation,
             )?;
         input.redraw |= input.lift.animate(Instant::now());
+        #[cfg(feature = "phone")]
+        if let Some(h) = &mut feedback {
+            h.update(&input);
+        }
+        input.home_from_sheet = false;
         if std::mem::take(&mut input.reload_edges) {
             input.redraw |= server.reload_edge_apps();
         }
@@ -481,9 +490,9 @@ fn main() -> Result<()> {
             shell_ui::Atlas::new(&panel).with_settings(input.settings_index.is_some()),
             backend.renderer(),
         )?;
-        input.shelf_fraction = bar.atlas.shelf() as f64 / panel.app.size.h as f64;
+        input.lift.shelf = bar.atlas.shelf() as f64 / panel.app.size.h as f64;
         input.pins_top = bar.atlas.pins_top() as f64 / panel.app.size.h as f64;
-        input.pins_height = (84. * bar.atlas.scale).round() / panel.app.size.h as f64;
+        input.pins_height = (80. * bar.atlas.scale).round() / panel.app.size.h as f64;
         // Keep the gesture target generous independently of the visible ink.
         let half_target = (90. * panel.pixels_per_logical).round() as i32;
         input.handle_x = [size.w / 2 - half_target, size.w / 2 + half_target]
@@ -711,7 +720,10 @@ fn main() -> Result<()> {
             )?;
             if first {
                 input.lift.down(0.5, 0.98, input.height_dp, Instant::now());
-                input.lift.motion(0.5, 0.87, Instant::now());
+                // Hold at the detent. A slow PNG readback can otherwise span
+                // the hold timer and change geometry between the two frames.
+                let y = 0.98 - (1. - input.lift.card_scale() + input.lift.shelf) * 0.5;
+                input.lift.motion(0.5, y, Instant::now());
             }
         }
         for tree in trees {

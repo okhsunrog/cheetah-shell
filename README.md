@@ -14,7 +14,7 @@ nix develop -c just home
 
 Run `nix develop` from the repository root on a fresh checkout. It links the patched Slint and Smithay sources under `.deps` for Cargo. The Smithay winit patch forwards the host keyboard layout’s logical keys and text to the launcher. The runtime, UI compiler and renderer come from the same upstream `master` revision pinned in `flake.lock`. To test a newer master, run `nix flake update slint`, enter the development shell again and run the desktop checks below. Refresh `Cargo.lock` with `cargo build` if dependencies changed.
 
-Home shows the clock, wallpaper and your shortcuts. Pull up on the workspace or drag the suggested apps row up from below the overview cards to open All Apps. Drag the drawer down or press Escape to return to the screen you opened it from. The shelf grip also toggles the drawer.
+Home shows the clock, wallpaper and your shortcuts. Pull up on the workspace or drag the suggested apps row up from below the overview cards to open All Apps. Drag the drawer down or press Escape to return to the screen you opened it from. The shelf grip also toggles the drawer. An upward swipe starting in the bottom 34 logical pixels goes straight Home from the drawer or the shade, including when either was opened over recents. A tap or an interrupted swipe in the drawer leaves it open.
 
 All Apps reads installed XDG desktop entries. Tap an icon to launch it on the private Wayland display. Tap Search to filter by name using Squeekboard on the phone or the host keyboard on the desktop, or browse pages with a sideways swipe or the page arrows. Press and hold an icon, then release to pin or unpin it. The home row holds five shortcuts and remembers them across restarts. The separate suggestions row prioritizes apps launched in this session.
 
@@ -31,6 +31,21 @@ In recents, swipe up from the bottom 34 logical pixels to go home, or start high
 Tap the name on a card to open its menu. Pin or remove a launcher shortcut, choose whether the app extends under the gesture handle, or request that the window close. Pinning needs a matching desktop entry. The navigation inset applies to all windows with the same Wayland app ID. Tap outside the menu to dismiss it.
 
 The clock, battery and Wi-Fi indicators use the machine running the shell. The camera in the preview uses the Pixel 7 Pro panel profile. Resize the window to landscape to preview clockwise rotation. The binary also accepts `--rotation 0|90|180|270` before the client command. Closing the host window ends the session and its example client. The compositor prints its private socket name for other Wayland clients. Clients can submit shared-memory buffers or DMA-BUFs importable by the compositor GPU. GTK applications can bind the seat data device, and the launcher opens Chromium on the nested display with a session-specific profile.
+
+The deck centers each card in the space above suggestions. A cached, downsampled blur of the static wallpaper stays behind the live surface trees. On cheetah the CS40L26 input device receives short feedback pulses on entering the deck, stepping between cards, committing a dismissal and returning Home. Set `CHEETAH_NO_HAPTICS=1` in the session environment to disable them.
+
+## Pixel screen capture over SSH
+
+From the x86-64 development machine with Nix and the Pixel connected, run
+
+```sh
+scripts/capture-pixel home.png
+scripts/capture-pixel gestures.mp4 8
+```
+
+Set `CHEETAH_HOST=root@172.16.42.1` for USB networking. The default SSH destination is `root@cheetah.local`. The script builds a small ARM64 reader, runs it in a temporary private directory under /run and streams the encoded output back over SSH. The phone needs FFmpeg with libx264. No capture service is installed. The reader has privileged access to the primary plane, including sensitive contents. Only record intended screens.
+
+PNG captures are 1440×3120. MP4 samples the center pixel of each 3×3 block at a target of 30 frames/s, 480×1040, without audio, for 1–60 seconds. A changed framebuffer ID during a copy causes a retry. The recorder reports elapsed time and retries. The encoded frame rate is fixed even if sampling falls behind. Use KMS presentation timings to measure frame pacing. Capture uses the native panel orientation, linear XR24/AR24 or XR30/AR30 and 8-bit RGB output before DQE. It cannot show panel processing or physical touch latency.
 
 ## Settings
 

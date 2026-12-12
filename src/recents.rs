@@ -65,6 +65,27 @@ impl Card {
     }
 }
 
+/// Physical bounds shared by live clients, built-in tasks, header hit
+/// regions and the rounded mask. Ease out the client's reserved bottom
+/// inset during the lift so both types of card share the same center.
+pub fn bounds(
+    lift: &crate::gesture::Lift,
+    panel: &Panel,
+    index: usize,
+    client: Option<&WlSurface>,
+) -> Rect {
+    let area = panel.app;
+    let height = client.map_or(area.size.h, |s| panel.client_height(edge_to_edge(s)));
+    let zoom = lift.scale();
+    let inset = f64::from(area.size.h - height) * zoom * lift.progress.min(1.) * 0.5;
+    rect(
+        area.loc.x + ((lift.center_x(index) - zoom / 2.) * f64::from(area.size.w)).round() as i32,
+        area.loc.y + (lift.card_top(index) * f64::from(area.size.h) + inset).round() as i32,
+        (zoom * f64::from(area.size.w)).round() as i32,
+        (zoom * f64::from(height)).round() as i32,
+    )
+}
+
 pub fn update(input: &mut Input, ui: &mut ShellUi, windows: &[WlSurface], panel: &Panel) -> bool {
     let lift = &input.lift;
     let overlay = &mut input.cards;
@@ -103,7 +124,7 @@ pub fn update(input: &mut Input, ui: &mut ShellUi, windows: &[WlSurface], panel:
     }
     let a = ui.atlas;
     let px = |dp: f64| (dp * a.scale).round() as i32;
-    let pill_width = (f64::from(a.pw) * crate::gesture::CARD / a.scale - 16.).clamp(94., 158.);
+    let pill_width = (f64::from(a.pw) * lift.card_scale() / a.scale - 16.).clamp(94., 158.);
     let changed = cards != ui.headers || ui.bar.get_pill_width() != pill_width as f32;
     if changed {
         let headers: Vec<_> = cards
@@ -126,13 +147,9 @@ pub fn update(input: &mut Input, ui: &mut ShellUi, windows: &[WlSurface], panel:
         if overlay.selected.is_some() && !card.expanded {
             continue;
         }
-        let zoom = lift.scale();
-        let x = panel.app.loc.x
-            + ((lift.center_x(card.task) - zoom / 2.) * f64::from(a.pw)).round() as i32
-            + px(8.);
-        let y = panel.app.loc.y
-            + (((1. - zoom) / 2. + lift.card_offset(card.task)) * f64::from(a.ph)).round() as i32
-            + px(8.);
+        let bounds = bounds(lift, panel, card.task, windows.get(card.task));
+        let x = bounds.loc.x + px(8.);
+        let y = bounds.loc.y + px(8.);
         let width = px(if card.expanded { 196. } else { pill_width });
         let mut left = x;
         let mut top = y;

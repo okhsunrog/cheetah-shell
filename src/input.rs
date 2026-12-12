@@ -52,6 +52,10 @@ pub enum ClientEvent {
     Button(ButtonState),
 }
 enum Contact {
+    HomeEdge {
+        start: [f64; 2],
+        shade: bool,
+    },
     Card {
         start: [f64; 2],
         modal: bool,
@@ -77,13 +81,13 @@ enum Contact {
 pub struct Input {
     pub cards: crate::recents::Overlay,
     pub reload_edges: bool,
+    pub home_from_sheet: bool,
     // The built-in task follows the Wayland roots in the deck.
     pub settings_index: Option<usize>,
     pub opening: Option<crate::launcher::Opening>,
     pub lift: Lift,
     pub shade: Sheet,
     pub drawer: Sheet,
-    pub shelf_fraction: f64,
     pub pins_top: f64,
     pub pins_height: f64,
     pub events: Vec<ShellEvent>,
@@ -117,12 +121,12 @@ impl Input {
         Self {
             cards: Default::default(),
             reload_edges: false,
+            home_from_sheet: false,
             settings_index: None,
             opening: None,
             lift: Lift::default(),
             shade: Sheet::default(),
             drawer: Sheet::default(),
-            shelf_fraction: 0.16,
             pins_top: 0.28,
             pins_height: 0.1,
             events: vec![],
@@ -205,6 +209,17 @@ impl Input {
         self.moved = false;
         self.contact = Some(if self.side_status && !(0. ..=1.).contains(&p[0]) {
             Contact::SideBar(p)
+        } else if p[1] >= self.handle_top && (self.drawer.position > 0. || self.shade.position > 0.)
+        {
+            // Reserve the entire bottom strip before the sheet can claim it.
+            let shade = self.shade.position > 0.;
+            self.client_events.push(ClientEvent::Leave);
+            if shade {
+                self.shade.begin(p[1], now);
+            } else {
+                self.drawer.begin(p[1], now);
+            }
+            Contact::HomeEdge { start: p, shade }
         } else if p[1] < 0. || self.top_shade_edge(p) || self.shade.captures(p[1]) {
             let open = self.shade.position >= 0.99;
             self.client_events.push(ClientEvent::Leave);
@@ -219,15 +234,13 @@ impl Input {
                 self.lift.down(p[0], p[1], self.height_dp, now);
             }
             Contact::Card { start: p, modal }
-        } else if self
-            .drawer
-            .captures((1. - p[1]) / (1. - self.shelf_fraction))
+        } else if self.drawer.captures((1. - p[1]) / (1. - self.lift.shelf))
             || (self.lift.home_visible() && p[1] < self.handle_top)
             || (self.lift.in_overview()
                 && p[1] < self.handle_top
-                && (p[1] >= 1. - self.shelf_fraction || self.lift.below_cards(p[1])))
+                && (p[1] >= 1. - self.lift.shelf || self.lift.below_cards(p[1])))
         {
-            let travel = 1. - self.shelf_fraction;
+            let travel = 1. - self.lift.shelf;
             let top = travel * (1. - self.drawer.position);
             self.drawer.begin(-p[1] / travel, now);
             Contact::Launcher {
@@ -261,6 +274,16 @@ impl Input {
     }
     fn motion(&mut self, p: [f64; 2], now: Instant) {
         let start = match self.contact {
+            Some(Contact::HomeEdge { start, shade }) => {
+                let sheet = if shade {
+                    &mut self.shade
+                } else {
+                    &mut self.drawer
+                };
+                // Match the finger while lifting. Reversal returns to the original detent.
+                sheet.motion(p[1].min(start[1]));
+                start
+            }
             Some(Contact::Card { start, modal }) => {
                 self.moved |= (p[0] - start[0]).abs().max((p[1] - start[1]).abs()) > 0.012;
                 if !modal {
@@ -291,7 +314,7 @@ impl Input {
                     *vertical = Some(dy > dx);
                 }
                 if *vertical == Some(true) {
-                    self.drawer.motion(-p[1] / (1. - self.shelf_fraction));
+                    self.drawer.motion(-p[1] / (1. - self.lift.shelf));
                 }
                 start
             }
@@ -322,6 +345,22 @@ impl Input {
     fn up(&mut self, now: Instant) {
         let p = self.pointer;
         match self.contact.take() {
+            Some(Contact::HomeEdge { start, shade }) => {
+                let travel = start[1] - p[1];
+                if travel * self.height_dp >= 32. && travel > (p[0] - start[0]).abs() {
+                    self.shade.close(now);
+                    self.drawer.close(now);
+                    self.cards.selected = None;
+                    self.home_from_sheet = self.lift.home_visible();
+                    self.lift.go_home(now);
+                } else if shade && !self.moved && self.on_handle(p) {
+                    self.shade.close(now);
+                } else if shade {
+                    self.shade.cancel(now);
+                } else {
+                    self.drawer.cancel(now);
+                }
+            }
             Some(Contact::Card { start, modal }) => {
                 if self.moved && !modal {
                     self.lift.up(now);
@@ -386,7 +425,7 @@ impl Input {
                 top,
                 vertical,
             }) => {
-                let travel = 1. - self.shelf_fraction;
+                let travel = 1. - self.lift.shelf;
                 if vertical == Some(true) {
                     self.drawer.end(-p[1] / travel, now);
                 } else {
@@ -443,8 +482,12 @@ impl Input {
             Some(Contact::Client) => self
                 .client_events
                 .push(ClientEvent::Button(ButtonState::Released)),
-            Some(Contact::Shade { .. }) => self.shade.cancel(now),
-            Some(Contact::Launcher { .. }) => self.drawer.cancel(now),
+            Some(Contact::HomeEdge { shade: true, .. } | Contact::Shade { .. }) => {
+                self.shade.cancel(now)
+            }
+            Some(Contact::HomeEdge { shade: false, .. } | Contact::Launcher { .. }) => {
+                self.drawer.cancel(now)
+            }
             Some(Contact::Navigation { .. } | Contact::Card { .. }) => self.lift.cancel(),
             _ => {}
         }
@@ -703,6 +746,72 @@ mod tests {
         input.up(t + Duration::from_millis(2310));
         input.drawer.tick(t + Duration::from_secs(3));
         assert_eq!(input.drawer.position, 1.);
+    }
+
+    #[test]
+    fn bottom_strip_returns_from_sheets_to_home_even_over_overview() {
+        for height in [380., 850.] {
+            for shade in [true, false] {
+                for (dx, dy, cancel, home) in [
+                    (0., 0., false, false),
+                    (0., 20., false, false),
+                    (0., 90., true, false),
+                    (0.25, 50., false, false),
+                    (0., 90., false, true),
+                ] {
+                    let mut input = Input::new();
+                    input.height_dp = height;
+                    input.handle_top = 1. - 34. / height;
+                    input.handle_x = [0.30, 0.70];
+                    input.lift.reconcile(2, 0.);
+                    let t = Instant::now();
+                    input.lift.center_card(0, t);
+                    input.drawer.open(t);
+                    if shade {
+                        input.shade.open(t);
+                    }
+                    let t = t + Duration::from_secs(1);
+                    input.lift.animate(t);
+                    input.drawer.tick(t);
+                    input.shade.tick(t);
+                    input.down([0.1, 0.98], t);
+                    input.pointer = [0.1 + dx, 0.98 - dy / height];
+                    input.motion(input.pointer, t);
+                    if cancel {
+                        input.cancel(t);
+                    } else {
+                        input.up(t);
+                    }
+                    let t = t + Duration::from_secs(1);
+                    input.lift.animate(t);
+                    input.drawer.tick(t);
+                    input.shade.tick(t);
+                    assert_eq!(input.lift.home_visible(), home);
+                    assert_eq!(input.drawer.position, if home { 0. } else { 1. });
+                    assert_eq!(input.shade.position, if shade && !home { 1. } else { 0. });
+                    assert!(input.events.is_empty());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tapping_the_handle_dismisses_only_the_shade() {
+        let t = Instant::now();
+        let mut input = Input::new();
+        input.height_dp = 850.;
+        input.handle_top = 0.96;
+        input.handle_x = [0.3, 0.7];
+        input.lift.reconcile(1, 0.);
+        input.shade.open(t);
+        let t = t + Duration::from_secs(1);
+        input.shade.tick(t);
+        input.pointer = [0.5, 0.98];
+        input.down(input.pointer, t);
+        input.up(t);
+        input.shade.tick(t + Duration::from_secs(1));
+        assert_eq!(input.shade.position, 0.);
+        assert_eq!(input.lift.active_index(), Some(0));
     }
 
     #[test]
