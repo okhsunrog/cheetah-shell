@@ -13,6 +13,7 @@ pub struct Opening {
     pub index: usize,
     pub pid: u32,
     pub start: Instant,
+    pub expanded: bool,
     pub origin: [f64; 2],
     pub size_dp: f64,
     pub reveal: Option<Instant>,
@@ -37,6 +38,7 @@ impl Opening {
         };
         Self {
             start: Instant::now(),
+            expanded: false,
             index,
             pid,
             size_dp,
@@ -45,6 +47,9 @@ impl Opening {
         }
     }
 
+    pub fn deadline(&self) -> Instant {
+        self.start + std::time::Duration::from_secs(8)
+    }
     pub fn waiting(&self) -> bool {
         self.reveal.is_none()
     }

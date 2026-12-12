@@ -1,4 +1,4 @@
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 #[derive(Default)]
 pub struct Sheet {
@@ -60,14 +60,15 @@ impl Sheet {
         }
         true
     }
-    pub fn timeout(&self) -> Option<Duration> {
-        self.settle.map(|_| Duration::from_millis(8))
+    pub fn animating(&self) -> bool {
+        self.settle.is_some()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
     #[test]
     fn cancel_restores_the_original_detent_and_a_flick_can_open() {
         let t = Instant::now();

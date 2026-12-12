@@ -178,7 +178,7 @@ impl Accessibility {
             .insert_source(rx, |e, _, input| {
                 if let channel::Event::Msg(e) = e {
                     input.access.push(e);
-                    input.redraw = true;
+                    input.requests.request(crate::scheduler::Reason::Layout);
                 }
             })
             .map_err(|e| anyhow!("register accessibility input: {e}"))?;

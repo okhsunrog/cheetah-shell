@@ -29,7 +29,7 @@ impl WlrLayerShellHandler for Server {
         {
             tracing::warn!(%e, "map layer surface");
         }
-        self.dirty = true;
+        self.requests.request(crate::scheduler::Reason::Layout);
     }
     fn layer_destroyed(&mut self, surface: ProtocolLayer) {
         if let Some(output) = self.output.as_ref() {
@@ -41,7 +41,7 @@ impl WlrLayerShellHandler for Server {
                 map.unmap_layer(&layer);
             }
         }
-        self.dirty = true;
+        self.requests.request(crate::scheduler::Reason::Layout);
     }
 }
 pub fn commit(output: &Output, surface: &WlSurface) {
@@ -98,12 +98,12 @@ impl InputMethodHandler for Server {
         if let Some(parent) = surface.get_parent().cloned() {
             let _ = PopupManager::dismiss_popup(&parent.surface, &surface.into());
         }
-        self.dirty = true;
+        self.requests.request(crate::scheduler::Reason::Layout);
     }
     fn popup_repositioned(&mut self, surface: PopupSurface) {
         let cursor = surface.text_input_rectangle();
         surface.set_location(cursor.loc + Point::from((0, cursor.size.h)));
-        self.dirty = true;
+        self.requests.request(crate::scheduler::Reason::Layout);
     }
     fn parent_geometry(&self, parent: &WlSurface) -> Rectangle<i32, Logical> {
         crate::server::window_geometry(parent)

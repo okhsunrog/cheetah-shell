@@ -150,7 +150,7 @@ pub struct Server {
     pub lock: crate::lock::Lock,
     pub lock_manager: Option<smithay::wayland::session_lock::SessionLockManagerState>,
     dh: DisplayHandle,
-    pub dirty: bool,
+    pub requests: crate::scheduler::Requests,
 }
 impl Server {
     pub fn new(
@@ -245,7 +245,7 @@ impl Server {
             lock_manager: None,
             dh: dh.clone(),
             edge_apps: Default::default(),
-            dirty: true,
+            requests: Default::default(),
         })
     }
     pub fn import_buffers(&mut self, renderer: &mut GlesRenderer) {
@@ -412,7 +412,7 @@ impl Server {
                         }
                         if hit.is_none() {
                             self.dismiss_popups();
-                            self.dirty = true;
+                            self.requests.request(crate::scheduler::Reason::Layout);
                             return;
                         }
                     }
@@ -651,7 +651,7 @@ impl Server {
         });
         self.configure_window(top);
         top.send_configure();
-        self.dirty = true;
+        self.requests.request(crate::scheduler::Reason::Layout);
     }
     fn configure_windows(&self) {
         for top in self.xdg.toplevel_surfaces() {
@@ -775,7 +775,7 @@ impl CompositorHandler for Server {
                 .is_some_and(|state| state.editor)
         }) {
             self.editor_surface = Some(surface.clone());
-            self.dirty = true;
+            self.requests.request(crate::scheduler::Reason::Layout);
         }
         if let Some(panel) = self.panel {
             with_states(surface, |data| {
@@ -795,7 +795,7 @@ impl CompositorHandler for Server {
             self.cancel_touch();
         }
         self.fullscreen.remove(surface);
-        self.dirty = true;
+        self.requests.request(crate::scheduler::Reason::Layout);
     }
     fn commit(&mut self, surface: &WlSurface) {
         on_commit_buffer_handler::<Self>(surface);
@@ -813,7 +813,7 @@ impl CompositorHandler for Server {
             self.configure_window(top);
             top.send_pending_configure();
         }
-        self.dirty = true;
+        self.requests.request(crate::scheduler::Reason::Client);
     }
 }
 impl BufferHandler for Server {
@@ -915,15 +915,15 @@ impl XdgShellHandler for Server {
     fn parent_changed(&mut self, top: ToplevelSurface) {
         self.configure_window(&top);
         top.send_pending_configure();
-        self.dirty = true;
+        self.requests.request(crate::scheduler::Reason::Layout);
     }
     fn app_id_changed(&mut self, surface: ToplevelSurface) {
         self.configure_window(&surface);
         surface.send_pending_configure();
-        self.dirty = true;
+        self.requests.request(crate::scheduler::Reason::Layout);
     }
     fn toplevel_destroyed(&mut self, _: ToplevelSurface) {
-        self.dirty = true;
+        self.requests.request(crate::scheduler::Reason::Layout);
     }
     fn new_popup(&mut self, popup: PopupSurface, positioner: PositionerState) {
         let geometry = popup_geometry(&popup, positioner);

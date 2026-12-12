@@ -28,7 +28,7 @@ pub fn listen(handle: &LoopHandle<'_, Input>) -> Result<()> {
         .insert_source(rx, |event, _, input| {
             if let channel::Event::Msg(orientation) = event {
                 input.orientation = orientation;
-                input.redraw = true;
+                input.requests.request(crate::scheduler::Reason::Layout);
             }
         })
         .map_err(|e| anyhow!("register accelerometer: {e}"))?;

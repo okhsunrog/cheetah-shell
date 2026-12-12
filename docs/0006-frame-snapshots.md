@@ -20,7 +20,7 @@ The lock owner retains the pending protocol confirmation. Only completion of the
 
 * Nested mode publishes on successful host submission, which estimates display time. The phone associates the frame number with Smithay feedback from GBM or direct scanout. DRM events identify a CRTC. Correct attribution still requires the backend to retire the right buffer. A driver that emits the ordinary event on a failed latch needs a separate way to establish success before lock confirmation can be guaranteed.
 * The snapshot describes placement. Rendering still imports the current buffers synchronously before dispatching further Wayland requests. Moving rendering to a different thread would also require immutable buffer versions and synchronization.
-* Shell gestures, Slint controls and keyboard focus policy still live in their existing modules. Tree callbacks follow the selected roots. Full occlusion tracking, commit-specific presentation accounting, refresh scheduling and unified atomic color updates remain separate work.
+* Shell gestures, Slint controls and keyboard focus policy still live in their existing modules. [Frame scheduling](0007-frame-scheduler.md) uses the selected nodes for frame callbacks. Full occlusion tracking, commit-specific presentation accounting and unified atomic color updates remain separate work.
 
 ## Checks
 

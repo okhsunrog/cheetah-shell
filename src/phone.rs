@@ -62,6 +62,7 @@ pub struct Phone {
     resumed: Rc<Cell<bool>>,
     light: std::sync::mpsc::Sender<crate::shell_ui::ScreenPrefs>,
     light_key: Option<(i32, i32, i32)>,
+    requested_hz: Option<i32>,
     pub depth: i32,
     pub mode: Mode,
     scanout: Rc<RefCell<Scanout>>,
@@ -143,7 +144,7 @@ impl Phone {
         let frames = scanout.clone();
         let display = presentation.clone();
         handle
-            .insert_source(flips, move |event, metadata, _| match event {
+            .insert_source(flips, move |event, metadata, input| match event {
                 DrmEvent::VBlank(id) if id == crtc => {
                     let mut clients = client_frames.borrow_mut();
                     let pending = clients.pending.take();
@@ -177,6 +178,8 @@ impl Phone {
                                 }
                                 _ => clock.now(),
                             };
+                            input.presented =
+                                Some(crate::input::event_instant(timestamp.as_micros()));
                             let sequence = metadata.map_or(0, |m| m.sequence);
                             if trace_frames {
                                 let present_us = timestamp.as_micros();
@@ -236,7 +239,7 @@ impl Phone {
                     activate.set(true);
                     buffers.borrow_mut().reset_buffers();
                     display.borrow_mut().invalidate();
-                    input.redraw = true;
+                    input.requests.request(crate::scheduler::Reason::Output);
                 }
             })
             .map_err(|e| anyhow!("register libseat: {e}"))?;
@@ -258,6 +261,7 @@ impl Phone {
             pipeline: Default::default(),
             light: crate::sensor::backlight(),
             light_key: None,
+            requested_hz: None,
             scanout,
             gbm,
             direct,
@@ -266,13 +270,14 @@ impl Phone {
         })
     }
 
-    pub fn configure(&mut self, p: &crate::shell_ui::ScreenPrefs, fast: bool, hour: u32) -> bool {
+    pub fn configure(&mut self, p: &crate::shell_ui::ScreenPrefs, hz: i32, hour: u32) -> bool {
         if !self.ready() {
             return false;
         }
         if self.resumed.replace(false) {
             self.pipeline.invalidate();
             self.light_key = None;
+            self.requested_hz = None;
         }
         let key = (p.brightness, p.auto, p.outdoor);
         if self.light_key != Some(key) {
@@ -283,13 +288,8 @@ impl Phone {
         let surface = buffers.surface();
         self.pipeline
             .update(surface.device_fd(), surface.crtc(), p, hour);
-        let hz = match p.hz {
-            1 => 60,
-            2 => 120,
-            _ if fast => 120,
-            _ => 60,
-        };
-        if self.mode.refresh / 1000 == hz {
+        // Avoid repeating a failed TEST_ONLY on every unrelated wake.
+        if self.requested_hz.replace(hz) == Some(hz) || (self.mode.refresh + 500) / 1000 == hz {
             return false;
         }
         let Some(mode) = self

@@ -489,10 +489,10 @@ impl Lift {
         };
         self.tick = Some(now);
     }
-    pub fn timeout(&self, now: Instant) -> Option<Duration> {
-        if self.tick.is_some() {
-            return Some(Duration::from_millis(8));
-        }
+    pub fn animating(&self) -> bool {
+        self.tick.is_some()
+    }
+    pub fn hold_timeout(&self, now: Instant) -> Option<Duration> {
         let g = self.grab.as_ref()?;
         (self.mode != Destination::Overview
             && g.axis == Axis::Vertical

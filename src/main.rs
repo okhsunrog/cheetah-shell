@@ -18,6 +18,8 @@ mod presentation;
 mod protocols;
 mod recents;
 mod scene;
+mod scheduler;
+use scheduler::{FrameScheduler, Reason, Work};
 mod sensor;
 mod server;
 mod shell_ui;
@@ -41,10 +43,7 @@ use input::Input;
 use server::Server;
 use smithay::{
     backend::{allocator::Fourcc, renderer::ExportMem},
-    desktop::utils::{
-        OutputPresentationFeedback, send_frames_surface_tree,
-        take_presentation_feedback_surface_tree,
-    },
+    desktop::utils::{OutputPresentationFeedback, take_presentation_feedback_surface_tree},
     output::{Mode as OutputMode, Output, PhysicalProperties, Subpixel},
     reexports::{
         calloop::{EventLoop, Interest, Mode, PostAction, generic::Generic},
@@ -182,8 +181,8 @@ fn main() -> Result<()> {
     bar.bar
         .global::<shell_ui::Preferences>()
         .set_screen(screen.clone());
-    #[cfg(feature = "phone")]
-    let mut last_activity = Instant::now();
+    let mut scheduler = FrameScheduler::default();
+    scheduler.invalidate();
     let mut hour = display::current_hour();
     let mut scene = scene::Scene::new(backend.renderer())?;
     let mut session = session::Session::new(beside_camera);
@@ -322,19 +321,18 @@ fn main() -> Result<()> {
                 "timed out waiting for animated frame-client"
             );
         }
-        let timeout = if input.redraw && backend.ready() {
-            Some(Duration::ZERO)
-        } else if let Some(wait) = input.lift.timeout(Instant::now()) {
-            Some(wait)
-        } else {
-            capture.as_ref().map(|_| Duration::from_secs(1))
-        };
+        let now = Instant::now();
+        scheduler.collect(&mut input.requests);
+        scheduler.collect(&mut server.requests);
         let timeout = [
-            timeout,
-            #[cfg(feature = "phone")]
-            (native && screen.hz == 0 && backend.ready() && backend.refresh() > 90000)
-                .then(|| Duration::from_secs(2).checked_sub(last_activity.elapsed()))
-                .flatten(),
+            scheduler.timeout(
+                now,
+                backend.ready(),
+                backend.refresh(),
+                input.animating(&bar),
+            ),
+            input.lift.hold_timeout(now),
+            capture.as_ref().map(|_| Duration::from_secs(1)),
             slint::platform::duration_until_next_timer_update(),
             notices.timeout(),
             input
@@ -344,14 +342,11 @@ fn main() -> Result<()> {
                 .volume_until
                 .filter(|_| !input.audio_held())
                 .map(|t| t.saturating_duration_since(Instant::now())),
-            input.shade.timeout(),
-            input.drawer.timeout(),
-            (!input.locked && input.settings_active() && bar.animating())
-                .then_some(Duration::from_millis(8)),
             input
                 .opening
                 .as_ref()
-                .map(|o| Duration::from_millis(if o.expanding() || !o.waiting() { 8 } else { 32 })),
+                .filter(|o| o.waiting())
+                .map(|o| o.deadline().saturating_duration_since(now)),
             if input.locked {
                 None
             } else {
@@ -363,6 +358,10 @@ fn main() -> Result<()> {
         .min();
         let wait = next_status.saturating_duration_since(Instant::now());
         events.dispatch(Some(timeout.unwrap_or(wait).min(wait)), &mut input)?;
+        #[cfg(feature = "phone")]
+        if let Some(timestamp) = input.presented.take() {
+            scheduler.presented(timestamp);
+        }
         if std::mem::take(&mut input.power_toggle) {
             if !input.dark && !server.lock.held() {
                 input.covered = true;
@@ -382,7 +381,7 @@ fn main() -> Result<()> {
             backend.toggle_power()?;
             frames.borrow_mut().invalidate();
             input.dark = !input.dark;
-            input.redraw = true;
+            scheduler.invalidate();
         }
         server.lock.confirm_shown(frames.borrow().shown_id());
         input.repeat_volume(Instant::now());
@@ -391,20 +390,17 @@ fn main() -> Result<()> {
             bar.bar.global::<shell_ui::SystemUi>().set_covered(covered);
             bar.invalidate_chrome();
             scene.invalidate();
-            input.redraw = true;
+            scheduler.request(Reason::Shell);
         }
         if !input.audio_held() && input.volume_until.is_some_and(|t| Instant::now() >= t) {
             input.volume_until = None;
             scene.invalidate();
-            input.redraw = true;
+            scheduler.request(Reason::Shell);
         }
         protocol_events.dispatch(Duration::ZERO, &mut server)?;
         server.update_inhibitors();
-        if std::mem::take(&mut input.activity) {
-            #[cfg(feature = "phone")]
-            {
-                last_activity = Instant::now();
-            }
+        let activity = std::mem::take(&mut input.activity);
+        if activity {
             server.notify_activity();
         }
         for e in input.access.drain(..) {
@@ -420,12 +416,22 @@ fn main() -> Result<()> {
             server
                 .activation
                 .retain_tokens(|_, t| t.timestamp.elapsed().as_secs() < 10);
-            input.redraw |= server.reload_edge_apps();
-            input.redraw |= bar.refresh(input.lift.in_overview());
+            if server.reload_edge_apps() {
+                scheduler.request(Reason::Layout);
+            }
+            if bar.refresh(input.lift.in_overview()) {
+                scheduler.request(Reason::Layout);
+            }
             next_status = Instant::now() + Duration::from_secs(5);
         }
-        input.redraw |= input.drawer.tick(Instant::now());
-        input.redraw |= input.shade.tick(Instant::now());
+        let now = Instant::now();
+        let animate = backend.ready()
+            && input.animating(&bar)
+            && scheduler.sample_animation(now, backend.refresh());
+        if animate {
+            input.drawer.tick(now);
+            input.shade.tick(now);
+        }
         if covered {
             input.events.retain(|e| {
                 matches!(
@@ -437,23 +443,31 @@ fn main() -> Result<()> {
             });
             bar.actions.borrow_mut().clear();
         }
-        input.redraw |= !server.lock.held()
+        if !server.lock.held()
             && session.update(
                 &mut bar,
                 &mut input,
                 &surfaces,
                 &socket,
                 &mut server.activation,
-            );
+            )
+        {
+            scheduler.request(Reason::Shell);
+        }
         notices.update(&mut input, &mut bar);
-        input.redraw |= input.lift.animate(Instant::now());
+        let now = Instant::now();
+        if (animate || input.lift.hold_timeout(now) == Some(Duration::ZERO))
+            && input.lift.animate(now)
+        {
+            scheduler.request(Reason::Animation);
+        }
         #[cfg(feature = "phone")]
         if let Some(h) = &mut feedback {
             h.update(&input);
         }
 
-        if std::mem::take(&mut input.reload_edges) {
-            input.redraw |= server.reload_edge_apps();
+        if std::mem::take(&mut input.reload_edges) && server.reload_edge_apps() {
+            scheduler.request(Reason::Layout);
         }
         if let Some(index) = input.lift.close_request.take() {
             if Some(index) == input.settings_index {
@@ -482,11 +496,12 @@ fn main() -> Result<()> {
             input.events.clear();
             input.client_events.clear();
             input.locked = server.lock.held();
-            input.redraw = true;
+            scheduler.request(Reason::Output);
         }
         server.import_buffers(backend.renderer());
         display.flush_clients()?;
-        let committed = std::mem::take(&mut server.dirty);
+        scheduler.collect(&mut input.requests);
+        scheduler.collect(&mut server.requests);
         let prefs = bar.bar.global::<shell_ui::Preferences>();
         let mut next = prefs.get_screen();
         if let Some(value) = input.light.pending.take() {
@@ -506,7 +521,7 @@ fn main() -> Result<()> {
             screen = next;
             density.set(screen.density as f64 / 100.);
             reduced.set(screen.reduced == 1);
-            input.redraw = true;
+            scheduler.request(Reason::Shell);
         }
         let mut settings_changed = false;
         let was_night = prefs.get_night_active();
@@ -514,12 +529,18 @@ fn main() -> Result<()> {
         if was_night != night {
             prefs.set_night_active(night);
             settings_changed = true;
-            input.redraw = true;
+            scheduler.request(Reason::Shell);
         }
         #[cfg(feature = "phone")]
         if let backend::Backend::Phone(phone) = &mut backend {
-            let fast = last_activity.elapsed() < Duration::from_secs(2);
-            input.redraw |= phone.configure(&screen, fast, hour);
+            let hz = scheduler.refresh_target(
+                Instant::now(),
+                screen.hz,
+                activity || input.touching() || input.animating(&bar),
+            );
+            if phone.configure(&screen, hz, hour) {
+                scheduler.invalidate();
+            }
             if prefs.get_depth() != phone.depth {
                 prefs.set_depth(phone.depth);
                 settings_changed = true;
@@ -531,16 +552,21 @@ fn main() -> Result<()> {
         }
         if settings_changed {
             bar.invalidate_settings();
-            input.redraw = true;
+            scheduler.request(Reason::Shell);
         }
-        if !committed && !input.redraw {
-            continue;
-        }
-        if !backend.ready() {
-            input.redraw = true;
-            continue;
-        }
-        input.redraw = false;
+        let mut requests = match scheduler.work(Instant::now(), backend.ready()) {
+            Work::Idle => continue,
+            Work::Callbacks => {
+                if let Some(shown) = frames.borrow().shown() {
+                    shown.send_callbacks(start.elapsed());
+                    display.flush_clients()?;
+                }
+                continue;
+            }
+            Work::Prepare(requests) => requests,
+        };
+        let prepare_start = Instant::now();
+        let committed = requests.has(Reason::Client);
         let size = backend.size();
         if size.w == 0 || size.h == 0 {
             continue;
@@ -569,6 +595,7 @@ fn main() -> Result<()> {
                 server.cancel_touch();
                 frames.borrow_mut().invalidate();
             }
+            requests.request(Reason::Output);
             rotation = next_rotation;
             configure_output(size, backend.refresh(), rotation);
             smithay::desktop::layer_map_for_output(&output).arrange();
@@ -609,9 +636,17 @@ fn main() -> Result<()> {
             input.events.clear();
             let transform = display_transform(rotation).invert();
             let mode = backend.size();
-            let (renderer, mut target, _) = backend.bind()?;
             let snapshot =
                 std::rc::Rc::new(snapshot::SceneSnapshot::lock(server.lock.surface(), &panel));
+            let Some(id) = scheduler.begin(&frames, &snapshot, requests, true, backend.refresh())
+            else {
+                if scheduler.take_callbacks(Instant::now()) {
+                    snapshot.send_callbacks(start.elapsed());
+                }
+                display.flush_clients()?;
+                continue;
+            };
+            let (renderer, mut target, _) = backend.bind()?;
             let sync = lock::Lock::draw(
                 &snapshot,
                 renderer,
@@ -631,12 +666,10 @@ fn main() -> Result<()> {
                         smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind::empty()
                     },
                 );
-                send_frames_surface_tree(surface, &output, start.elapsed(), None, |_, _| {
-                    Some(output.clone())
-                });
             }
-            let id = frames.borrow_mut().begin(snapshot);
             backend.submit(id, &[damage], sync, feedback, input.touch_time_us.take())?;
+            scheduler.submitted(prepare_start, Instant::now(), !native);
+            snapshot.send_callbacks(start.elapsed());
             server.lock.submitted(id);
             display.flush_clients()?;
             continue;
@@ -693,8 +726,6 @@ fn main() -> Result<()> {
         if recents::update(&mut input, &mut bar, &surfaces, &panel) {
             bar.invalidate_chrome();
         }
-        bar.paint_pending(backend.renderer())?;
-        bar.access.update(&input, panel, bar.atlas, bar.list_inset);
         let active = input
             .lift
             .active_index()
@@ -726,6 +757,15 @@ fn main() -> Result<()> {
             && input.opening.is_none()
             && input.shade.position == 0.
             && input.drawer.position == 0.;
+        // Leave hidden chrome pending while an immersive client owns the screen.
+        if !immersive || input.overlays() {
+            let revision = bar.revision;
+            bar.paint_pending(backend.renderer())?;
+            if bar.revision != revision {
+                requests.request(Reason::Shell);
+            }
+        }
+        bar.access.update(&input, panel, bar.atlas, bar.list_inset);
         let scene_panel = if immersive { panel.fullscreen() } else { panel };
         let snapshot = std::rc::Rc::new(snapshot::SceneSnapshot::build(
             &input,
@@ -734,7 +774,14 @@ fn main() -> Result<()> {
             &server.dialogs,
             &output,
         ));
-        let id = frames.borrow_mut().begin(snapshot.clone());
+        let Some(id) = scheduler.begin(&frames, &snapshot, requests, false, backend.refresh())
+        else {
+            if scheduler.take_callbacks(Instant::now()) {
+                snapshot.send_callbacks(start.elapsed());
+            }
+            display.flush_clients()?;
+            continue;
+        };
         #[cfg(feature = "phone")]
         if immersive
             && !input.overlays()
@@ -747,9 +794,8 @@ fn main() -> Result<()> {
         {
             scene.invalidate();
             input.touch_time_us = None;
-            send_frames_surface_tree(root, &output, start.elapsed(), None, |_, _| {
-                Some(output.clone())
-            });
+            scheduler.submitted(prepare_start, Instant::now(), false);
+            snapshot.send_callbacks(start.elapsed());
             display.flush_clients()?;
             continue;
         }
@@ -785,6 +831,7 @@ fn main() -> Result<()> {
             &scene.damage
         };
         backend.submit(id, damage, sync, feedback, input.touch_time_us.take())?;
+        scheduler.submitted(prepare_start, Instant::now(), !native);
         if !native {
             // Nested submission is the best available estimate of host presentation.
             assert!(frames.borrow_mut().complete(id));
@@ -830,11 +877,7 @@ fn main() -> Result<()> {
                 input.lift.motion(0.5, y, Instant::now());
             }
         }
-        for tree in snapshot.trees() {
-            send_frames_surface_tree(tree, &output, start.elapsed(), None, |_, _| {
-                Some(output.clone())
-            });
-        }
+        snapshot.send_callbacks(start.elapsed());
         display.flush_clients()?;
         if capture.as_ref().is_some_and(Capture::done) {
             tracing::info!("frame check passed");

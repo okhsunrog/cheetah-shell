@@ -546,7 +546,7 @@ impl Scene {
             let (x, w) = axis(a.pw, opening.origin[0]);
             let (y, h) = axis(a.ph, opening.origin[1]);
             let card = crate::panel::rect(panel.app.loc.x + x, panel.app.loc.y + y, w, h);
-            let pulse = 1.5 * (elapsed * 5.).sin();
+            let pulse = 1.5 * (elapsed.min(cheetah_look::LAUNCH_EXPAND.as_secs_f64()) * 5.).sin();
             let badge = (side * 0.5 * remaining + (38. + pulse) * a.scale * (1. - remaining))
                 * (1. + 0.16 * fade);
             frame.render_texture_from_to(

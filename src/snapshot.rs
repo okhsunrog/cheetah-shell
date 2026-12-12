@@ -9,7 +9,7 @@ use smithay::{
     backend::renderer::{
         element::{Kind, surface::WaylandSurfaceRenderElement},
         gles::GlesRenderer,
-        utils::RendererSurfaceStateUserData,
+        utils::{CommitCounter, RendererSurfaceStateUserData},
     },
     desktop::{PopupManager, layer_map_for_output},
     output::Output,
@@ -25,7 +25,16 @@ use smithay::{
 type LogicalPoint = Point<f64, Logical>;
 type PixelPoint = Point<f64, Physical>;
 
+#[derive(Default, PartialEq)]
+struct Content {
+    damage: CommitCounter,
+    source: Rectangle<f64, Logical>,
+    scale: i32,
+    transform: smithay::utils::Transform,
+}
+
 pub struct Node<S> {
+    content: Content,
     pub surface: S,
     pub bounds: Rectangle<i32, Logical>,
     region: Option<RegionAttributes>,
@@ -57,8 +66,20 @@ fn append_tree(nodes: &mut Vec<Node<WlSurface>>, surface: &WlSurface, origin: Po
             None => TraversalAction::SkipChildren,
         },
         |surface, states, parent| {
-            if let Some(v) = view(states) {
+            let Some(state) = states.data_map.get::<RendererSurfaceStateUserData>() else {
+                return;
+            };
+            let state = state.lock().unwrap();
+            if let Some(v) = state.view() {
+                let content = Content {
+                    damage: state.current_commit(),
+                    source: v.src,
+                    scale: state.buffer_scale(),
+                    transform: state.buffer_transform(),
+                };
+                drop(state);
                 nodes.push(Node {
+                    content,
                     surface: surface.clone(),
                     bounds: Rectangle::new(*parent + v.offset, v.dst),
                     region: states
@@ -102,7 +123,7 @@ impl Node<WlSurface> {
 
 /// Keep this transform for the duration of a touch grab, even if a layer
 /// with a different scale appears under the moving contact.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Coordinates {
     pub origin: Point<i32, Physical>,
     pub scale: f64,
@@ -121,6 +142,7 @@ impl Coordinates {
     }
 }
 
+#[derive(PartialEq)]
 pub struct Placement {
     pub coords: Coordinates,
     pub clip: Size<i32, Logical>,
@@ -204,6 +226,32 @@ pub struct SceneSnapshot<S = WlSurface> {
 }
 
 impl<S: PartialEq> SceneSnapshot<S> {
+    /// Input regions and seat eligibility can change without changing any
+    /// pixels. Compare rendered nodes in paint order, including layer planes.
+    pub fn same_pixels(&self, other: &Self) -> bool {
+        let nodes = |a: &[Node<S>], b: &[Node<S>]| {
+            a.len() == b.len()
+                && a.iter().zip(b).all(|(a, b)| {
+                    a.surface == b.surface && a.bounds == b.bounds && a.content == b.content
+                })
+        };
+        let layers = |a: &[LayerTree<S>], b: &[LayerTree<S>]| {
+            a.len() == b.len()
+                && a.iter()
+                    .zip(b)
+                    .all(|(a, b)| a.coords == b.coords && nodes(&a.nodes, &b.nodes))
+        };
+        layers(&self.above, &other.above)
+            && layers(&self.below, &other.below)
+            && self.windows.len() == other.windows.len()
+            && self.windows.iter().zip(&other.windows).all(|(a, b)| {
+                a.root == b.root
+                    && a.card == b.card
+                    && a.placement == b.placement
+                    && nodes(&a.nodes, &b.nodes)
+            })
+    }
+
     fn layer_at(&self, point: PixelPoint) -> Option<(Coordinates, &Node<S>)> {
         self.above.iter().find_map(|layer| {
             let local = layer.coords.local(point);
@@ -297,6 +345,56 @@ impl SceneSnapshot {
             below: Vec::new(),
             windows: Vec::new(),
             access: Access::Blocked,
+        }
+    }
+
+    fn nodes(&self) -> impl Iterator<Item = &Node<WlSurface>> {
+        self.windows
+            .iter()
+            .flat_map(|w| &w.nodes)
+            .chain(self.above.iter().chain(&self.below).flat_map(|l| &l.nodes))
+    }
+
+    /// No submission will carry this update. Don't let a later unrelated
+    /// flip report its presentation. Frame requests can still make progress.
+    pub fn skip_frame(&self) -> bool {
+        use smithay::wayland::presentation::PresentationFeedbackCachedState;
+        let mut pending = false;
+        for node in self.nodes() {
+            smithay::wayland::compositor::with_states(&node.surface, |states| {
+                for feedback in states
+                    .cached_state
+                    .get::<PresentationFeedbackCachedState>()
+                    .current()
+                    .callbacks
+                    .drain(..)
+                {
+                    feedback.discarded();
+                }
+                pending |= !states
+                    .cached_state
+                    .get::<SurfaceAttributes>()
+                    .current()
+                    .frame_callbacks
+                    .is_empty();
+            });
+        }
+        pending
+    }
+
+    pub fn send_callbacks(&self, elapsed: std::time::Duration) {
+        for node in self.nodes() {
+            smithay::wayland::compositor::with_states(&node.surface, |states| {
+                for callback in states
+                    .cached_state
+                    .get::<SurfaceAttributes>()
+                    .current()
+                    .frame_callbacks
+                    .drain(..)
+                {
+                    callback.done(elapsed.as_millis() as u32);
+                }
+            });
         }
     }
 

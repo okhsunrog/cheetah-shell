@@ -270,7 +270,7 @@ impl Hub {
         if enable {
             let (ping, source) = ping::make_ping()?;
             handle
-                .insert_source(source, |_, _, input| input.redraw = true)
+                .insert_source(source, |_, _, _| ())
                 .map_err(|e| anyhow::anyhow!("{}", e))?;
             let service = Service(inbox.clone(), ping);
             std::thread::spawn(move || {
@@ -336,7 +336,7 @@ impl Hub {
             } else if index >= 0 {
                 input.shade.close(now);
             }
-            input.redraw = true;
+            input.requests.request(crate::scheduler::Reason::Shell);
         }
         if (input.covered || input.locked || self.quiet || input.shade.position > 0.)
             && inbox.banner.take().is_some()
@@ -374,7 +374,7 @@ impl Hub {
             ui.invalidate_settings();
         }
         ui.invalidate_chrome();
-        input.redraw = true;
+        input.requests.request(crate::scheduler::Reason::Shell);
     }
 }
 

@@ -18,11 +18,13 @@ fn window() -> Window<u32> {
         placement: Placement::fit(card, 1., card.size, (100, 200).into()),
         nodes: vec![
             Node {
+                content: Content::default(),
                 surface: 2,
                 bounds: Rectangle::new((5, 10).into(), (30, 30).into()),
                 region: Some(region),
             },
             Node {
+                content: Content::default(),
                 surface: 1,
                 bounds: Rectangle::new((-5, -10).into(), (120, 220).into()),
                 region: None,
@@ -131,6 +133,7 @@ fn layer_capture_cannot_redirect_a_contact_or_leak_through_lock() {
             scale: 2.5,
         },
         nodes: vec![Node {
+            content: Content::default(),
             surface: 3,
             bounds: Rectangle::from_size((10, 10).into()),
             region: None,
@@ -170,4 +173,30 @@ fn direct_requires_a_single_interactive_root_without_overlay() {
     assert_eq!(scene.scanout_candidate(), None);
     scene.access = Access::Lock(1);
     assert_eq!(scene.scanout_candidate(), None);
+}
+
+#[test]
+fn metadata_changes_can_reuse_a_frame_but_visible_damage_cannot() {
+    let mut frames = Presentation::default();
+    let id = frames.begin(scene(Some(1)));
+    assert!(frames.complete(id));
+    let mut next = scene(None);
+    next.windows[0].nodes[0].region = None;
+    assert!(frames.shown().unwrap().same_pixels(&next));
+    frames.update_metadata(next);
+    assert_eq!(frames.shown_id(), Some(id));
+    assert!(frames.shown().unwrap().active_window(&1).is_none());
+    let shown = frames.shown().unwrap();
+    let mut next = scene(None);
+    next.windows[0].nodes[1].content.damage.increment();
+    assert!(!shown.same_pixels(&next));
+    let mut next = scene(None);
+    next.windows[0].nodes[0].content.source.loc.x += 0.5;
+    assert!(!shown.same_pixels(&next));
+    let mut next = scene(None);
+    next.windows[0].placement.coords.scale *= 0.75;
+    assert!(!shown.same_pixels(&next));
+    let mut next = scene(None);
+    next.windows[0].nodes.swap(0, 1);
+    assert!(!shown.same_pixels(&next));
 }

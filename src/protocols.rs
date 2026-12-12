@@ -52,7 +52,7 @@ impl XdgActivationHandler for Server {
         self.activation.remove_token(&token);
         if !self.lock.held() && data.timestamp.elapsed().as_secs() < 10 {
             self.activation_target = Some(surface);
-            self.dirty = true;
+            self.requests.request(crate::scheduler::Reason::Layout);
         }
     }
 }

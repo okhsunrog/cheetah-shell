@@ -36,6 +36,15 @@ impl<T> Presentation<T> {
         self.pending.is_none()
     }
 
+    /// Publish input-only changes without manufacturing a completion.
+    pub fn update_metadata(&mut self, snapshot: T) {
+        assert!(self.ready());
+        self.shown
+            .as_mut()
+            .expect("metadata requires a shown frame")
+            .1 = snapshot;
+    }
+
     pub fn begin(&mut self, snapshot: T) -> FrameId {
         assert!(self.ready(), "submission while a frame is in flight");
         let id = FrameId(self.next);

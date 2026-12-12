@@ -92,7 +92,7 @@ impl SessionLockHandler for Server {
         self.lock.confirmation = Some(confirmation);
         self.activation_target = None;
         self.clear_focus();
-        self.dirty = true;
+        self.requests.request(crate::scheduler::Reason::Output);
     }
     fn new_surface(&mut self, surface: LockSurface, _: WlOutput) {
         if surface.wl_surface().client().map(|c| c.id()) != self.lock.owner || !self.lock.held() {
@@ -108,12 +108,12 @@ impl SessionLockHandler for Server {
             Some(surface.wl_surface().clone()),
             SERIAL_COUNTER.next_serial(),
         );
-        self.dirty = true;
+        self.requests.request(crate::scheduler::Reason::Output);
     }
     fn unlock(&mut self) {
         self.lock = Default::default();
         self.clear_focus();
-        self.dirty = true;
+        self.requests.request(crate::scheduler::Reason::Output);
     }
 }
 smithay::delegate_session_lock!(Server);

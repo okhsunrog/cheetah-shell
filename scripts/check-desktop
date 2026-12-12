@@ -47,3 +47,22 @@ case "${3:-reserved}" in
 esac
 magick "$artifacts/fullscreen.png" -crop "1x${height}+$((width/2))+0" +repage txt:- |
     tail -n "$((height/6))" | rg -i "#${expected}" >/dev/null
+
+# A mapped client may repeatedly request wl_surface.frame without changing
+# its buffer. Check progress and the absence of swaps between the markers.
+log="$artifacts/callbacks.log"
+CHEETAH_TRACE_FRAMES=1 "$target/debug/cheetah-shell" --rotation "$rotation" \
+    -- "$target/debug/examples/frame-client" --callback-only --pair >"$log" 2>&1 &
+shell_pid=$!
+trap 'kill "$shell_pid" 2>/dev/null || true; wait "$shell_pid" 2>/dev/null || true; cleanup' EXIT
+for ((i=0; i<200; i++)); do
+    grep -q 'callback-only complete' "$log" && break
+    kill -0 "$shell_pid" || { cat "$log" >&2; exit 1; }
+    sleep 0.05
+done
+awk '
+    /scene submitted/ { if (started) exit 1; submitted=1 }
+    /callback-only start/ { started=submitted }
+    /callback-only complete/ { done=started; exit }
+    END { if (!done) exit 1 }
+' "$log" || { cat "$log" >&2; exit 1; }

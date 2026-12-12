@@ -20,6 +20,8 @@ struct Window {
     frame: usize,
 }
 struct Client {
+    callback_only: bool,
+    done: bool,
     windows: Vec<Option<Window>>,
 }
 impl Client {
@@ -27,12 +29,19 @@ impl Client {
         let Some(window) = &mut self.windows[index] else {
             return;
         };
-        window.surface.attach(
-            Some(&window.buffers[window.frame % window.buffers.len()]),
-            0,
-            0,
-        );
-        window.surface.damage(0, 0, i32::MAX, i32::MAX);
+        if !self.callback_only || window.frame == 0 {
+            window.surface.attach(
+                Some(&window.buffers[window.frame % window.buffers.len()]),
+                0,
+                0,
+            );
+            window.surface.damage(0, 0, i32::MAX, i32::MAX);
+        } else if window.frame == 1 {
+            eprintln!("callback-only start");
+        } else if window.frame == 13 {
+            self.done = true;
+            return;
+        }
         window.surface.frame(q, index);
         window.surface.commit();
         window.frame += 1;
@@ -101,6 +110,21 @@ impl Dispatch<wl_callback::WlCallback, usize> for Client {
         _: &Connection,
         q: &QueueHandle<Self>,
     ) {
+        if s.callback_only && s.windows.len() == 2 {
+            // The first task stays in front. Alternate real damage on the
+            // off-screen task with the visible task's callback-only commits.
+            assert_eq!(*index, 0, "hidden surface received a frame callback");
+            if let Some(hidden) = &mut s.windows[1] {
+                hidden.surface.attach(
+                    Some(&hidden.buffers[hidden.frame % hidden.buffers.len()]),
+                    0,
+                    0,
+                );
+                hidden.surface.damage(0, 0, i32::MAX, i32::MAX);
+                hidden.surface.commit();
+                hidden.frame += 1;
+            }
+        }
         s.draw(*index, q);
     }
 }
@@ -191,6 +215,8 @@ fn main() -> anyhow::Result<()> {
     let wm: xdg_wm_base::XdgWmBase = globals.bind(&q, 1..=1, ())?;
     let mut s = Client {
         windows: Vec::new(),
+        callback_only: std::env::args().any(|a| a == "--callback-only"),
+        done: false,
     };
     let count = if std::env::args().any(|arg| arg == "--pair") {
         2
@@ -269,8 +295,11 @@ fn main() -> anyhow::Result<()> {
             frame: 0,
         }));
     }
-    while s.windows.iter().any(Option::is_some) {
+    while !s.done && s.windows.iter().any(Option::is_some) {
         queue.blocking_dispatch(&mut s)?;
+    }
+    if s.done {
+        eprintln!("callback-only complete");
     }
     Ok(())
 }

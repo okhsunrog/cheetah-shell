@@ -103,7 +103,7 @@ impl Editor {
                     && state.shade.position == 0.
                 {
                     state.events.push(ev);
-                    state.redraw = true;
+                    state.requests.request(crate::scheduler::Reason::Shell);
                 }
             })
             .map_err(|e| anyhow::anyhow!(e.error))?;

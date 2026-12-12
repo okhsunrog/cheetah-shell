@@ -316,13 +316,17 @@ impl Session {
         }
         self.children
             .retain_mut(|c| !matches!(c.try_wait(), Ok(Some(_))));
-        if let Some(opening) = &input.opening {
-            input.redraw = true;
+        if let Some(opening) = &mut input.opening {
+            if !opening.expanded && !opening.expanding() {
+                opening.expanded = true;
+                input.requests.request(crate::scheduler::Reason::Animation);
+            }
             if let Some(reveal) = opening.reveal {
                 if reveal.elapsed() >= cheetah_look::LAUNCH_FADE {
                     input.opening = None;
+                    input.requests.request(crate::scheduler::Reason::Animation);
                 }
-            } else if opening.start.elapsed() > Duration::from_secs(8) {
+            } else if now >= opening.deadline() {
                 input.opening = None;
                 ui.bar.set_launch_notice(LaunchNotice::Timeout);
                 dirty = true;

@@ -1,3 +1,4 @@
+use crate::scheduler::{Reason, Requests};
 use crate::{gesture::Lift, sheet::Sheet};
 use smithay::backend::{
     input::{
@@ -12,7 +13,7 @@ use std::time::{Duration, Instant};
 
 // Both Smithay backends timestamp input on CLOCK_MONOTONIC. libinput can
 // deliver a whole batch after rendering a frame. Preserve the finger's timing.
-fn event_instant(time_us: u64) -> Instant {
+pub(crate) fn event_instant(time_us: u64) -> Instant {
     let now = Instant::now();
     let age = Clock::<Monotonic>::new()
         .now()
@@ -131,7 +132,9 @@ pub struct Input {
     pub handle_top: f64,
     pub side_status: bool,
     pub client_height: f64,
-    pub redraw: bool,
+    pub requests: Requests,
+    #[cfg(feature = "phone")]
+    pub presented: Option<Instant>,
     pub activity: bool,
     pub access: Vec<crate::accessibility::Event>,
     pub locked: bool,
@@ -177,7 +180,9 @@ impl Input {
             handle_top: 1.,
             side_status: false,
             client_height: 1.,
-            redraw: true,
+            requests: Requests::default(),
+            #[cfg(feature = "phone")]
+            presented: None,
             activity: false,
             access: vec![],
             locked: false,
@@ -208,6 +213,23 @@ impl Input {
     fn top_shade_edge(&self, p: [f64; 2]) -> bool {
         self.side_status && p[1] * self.height_dp < 8.
     }
+    #[cfg(feature = "phone")]
+    pub fn touching(&self) -> bool {
+        self.touch_slot.is_some() || !self.app_slots.is_empty()
+    }
+
+    pub fn animating(&self, ui: &crate::shell_ui::ShellUi) -> bool {
+        !self.locked
+            && (self.lift.animating()
+                || self.drawer.animating()
+                || self.shade.animating()
+                || (self.settings_active() && ui.animating())
+                || self
+                    .opening
+                    .as_ref()
+                    .is_some_and(|o| !o.expanded || !o.waiting()))
+    }
+
     pub fn settings_active(&self) -> bool {
         self.settings_index.is_some() && self.settings_index == self.lift.active_index()
     }
@@ -221,7 +243,7 @@ impl Input {
             self.lift.progress = progress;
         }
         self.lift.open_app(windows, now);
-        self.redraw = true;
+        self.requests.request(Reason::Shell);
     }
     pub fn overlays(&self) -> bool {
         self.covered || self.volume_until.is_some() || self.banner != 0
@@ -247,7 +269,7 @@ impl Input {
             .clamp(0., 100.)
             .round() as u32;
         self.events.push(ShellEvent::VolumeTo(percent));
-        self.redraw = true;
+        self.requests.request(Reason::Shell);
     }
     pub fn repeat_volume(&mut self, now: Instant) {
         if let Some((step, due, end)) = self.volume_key
@@ -263,7 +285,7 @@ impl Input {
     }
     pub fn show_volume(&mut self) {
         self.volume_until = Some(Instant::now() + Duration::from_secs(3));
-        self.redraw = true;
+        self.requests.request(Reason::Shell);
     }
     pub fn audio_held(&self) -> bool {
         matches!(self.contact, Some(Contact::Audio(_)))
@@ -328,7 +350,7 @@ impl Input {
             return;
         }
         if self.volume_until.take().is_some() {
-            self.redraw = true;
+            self.requests.request(Reason::Shell);
         }
         if self.covered {
             self.contact = Some(Contact::Cover(p));
@@ -339,7 +361,7 @@ impl Input {
             return;
         }
         if self.opening.take().is_some_and(|o| o.waiting()) {
-            self.redraw = true;
+            self.requests.request(Reason::Shell);
             return;
         }
         self.moved = false;
@@ -358,7 +380,7 @@ impl Input {
             Contact::HomeEdge { start: p, shade }
         } else if self.hit_light(p) {
             self.light.slide(p[0]);
-            self.redraw = true;
+            self.requests.request(Reason::Shell);
             Contact::Light {
                 preview: self.shade.position >= 0.99,
             }
@@ -420,7 +442,7 @@ impl Input {
         let start = match self.contact {
             Some(Contact::Cover(start)) => {
                 self.pull = ((start[1] - p[1]) * self.height_dp).clamp(0., 150.);
-                self.redraw = true;
+                self.requests.request(Reason::Shell);
                 return;
             }
             Some(Contact::Audio(mute)) => {
@@ -432,7 +454,7 @@ impl Input {
             Some(Contact::Banner(..)) => return,
             Some(Contact::Light { .. }) => {
                 self.light.slide(p[0]);
-                self.redraw = true;
+                self.requests.request(Reason::Shell);
                 return;
             }
             Some(Contact::HomeEdge { start, shade }) => {
@@ -450,13 +472,13 @@ impl Input {
                 if !modal {
                     self.lift.motion(p[0], p[1], now);
                 }
-                self.redraw = true;
+                self.requests.request(Reason::Shell);
                 return;
             }
             Some(Contact::Settings) => {
                 self.events
                     .push(ShellEvent::SettingsTouch(p, TouchPhase::Moved, now));
-                self.redraw = true;
+                self.requests.request(Reason::Shell);
                 return;
             }
             Some(Contact::SettingsEdge(start)) => start,
@@ -490,7 +512,7 @@ impl Input {
                     self.moved |= (p[0] - start[0]).abs().max((p[1] - start[1]).abs()) > 0.012;
                 }
                 self.lift.motion(p[0], p[1], now);
-                self.redraw = true;
+                self.requests.request(Reason::Shell);
                 return;
             }
             None => {
@@ -503,9 +525,11 @@ impl Input {
                 return;
             }
         };
+        self.requests.request(Reason::Shell);
         self.moved |= (start[0] - p[0]).abs() > 0.025 || (start[1] - p[1]).abs() > 0.016;
     }
     fn up(&mut self, now: Instant) {
+        let shell = !matches!(self.contact, None | Some(Contact::Client));
         let p = self.pointer;
         match self.contact.take() {
             Some(Contact::Cover(start)) => {
@@ -663,9 +687,12 @@ impl Input {
                 .push(ClientEvent::Button(ButtonState::Released)),
             None => {}
         }
-        self.redraw = true;
+        if shell {
+            self.requests.request(Reason::Shell);
+        }
     }
     pub fn cancel(&mut self, now: Instant) {
+        let shell = !matches!(self.contact, None | Some(Contact::Client));
         self.pull = 0.;
         self.client_events.push(ClientEvent::Leave);
         match self.contact.take() {
@@ -692,7 +719,9 @@ impl Input {
         }
         self.app_slots.clear();
         self.back_start = None;
-        self.redraw = true;
+        if shell {
+            self.requests.request(Reason::Shell);
+        }
     }
     fn touch_input<B: InputBackend>(&mut self, event: InputEvent<B>) {
         match event {
@@ -762,13 +791,9 @@ impl Input {
                 }
             }
             InputEvent::TouchCancel { event } => self.cancel(event_instant(event.time())),
-            InputEvent::TouchFrame { .. } => {
-                self.client_events.push(ClientEvent::TouchFrame);
-                return;
-            }
-            _ => return,
+            InputEvent::TouchFrame { .. } => self.client_events.push(ClientEvent::TouchFrame),
+            _ => {}
         }
-        self.redraw = true;
     }
 
     #[cfg(feature = "phone")]
@@ -816,17 +841,14 @@ impl Input {
     pub fn handle(&mut self, event: WinitEvent) {
         let now = Instant::now();
         self.activity |= matches!(event, WinitEvent::Input(_));
-        let old = (
-            self.drawer.position,
-            self.shade.position,
-            self.lift.progress,
-            self.lift.row,
-        );
         match event {
             WinitEvent::CloseRequested => self.close = true,
             WinitEvent::Focus(false) => self.cancel(now),
-            WinitEvent::Resized { .. } => self.cancel(now),
-            WinitEvent::Redraw => self.redraw = true,
+            WinitEvent::Resized { .. } => {
+                self.cancel(now);
+                self.requests.request(Reason::Output);
+            }
+            WinitEvent::Redraw => self.requests.request(Reason::Output),
             WinitEvent::Input(
                 event @ (InputEvent::TouchDown { .. }
                 | InputEvent::TouchMotion { .. }
@@ -879,22 +901,22 @@ impl Input {
                     && self.cards.selected.is_some()
                 {
                     self.cards.selected = None;
-                    self.redraw = true;
+                    self.requests.request(Reason::Shell);
                 } else if event.logical_key == Key::Named(NamedKey::Escape)
                     && self.shade.position > 0.
                 {
                     self.shade.close(now);
-                    self.redraw = true;
+                    self.requests.request(Reason::Shell);
                 } else if event.logical_key == Key::Named(NamedKey::Escape)
                     && self.drawer.position > 0.
                 {
                     self.drawer.close(now);
-                    self.redraw = true;
+                    self.requests.request(Reason::Shell);
                 } else if self.settings_active()
                     && event.logical_key == Key::Named(NamedKey::Escape)
                 {
                     self.events.push(ShellEvent::SettingsBack);
-                    self.redraw = true;
+                    self.requests.request(Reason::Shell);
                 } else if self.shade.position == 0.
                     && (self.drawer.position >= 0.99 || self.settings_active())
                 {
@@ -912,19 +934,12 @@ impl Input {
                     });
                     if let Some(text) = text {
                         self.events.push(ShellEvent::Key(text));
-                        self.redraw = true;
+                        self.requests.request(Reason::Shell);
                     }
                 }
             }
             _ => {}
         }
-        self.redraw |= old
-            != (
-                self.drawer.position,
-                self.shade.position,
-                self.lift.progress,
-                self.lift.row,
-            );
     }
 }
 
