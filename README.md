@@ -16,6 +16,8 @@ Home shows the clock, wallpaper and your shortcuts. Pull up on the workspace or 
 
 All Apps reads installed XDG desktop entries. Tap an icon to launch it on the private Wayland display. Tap Search to filter by name using Squeekboard on the phone or the host keyboard on the desktop, or browse pages with a sideways swipe or the page arrows. Press and hold an icon, then release to pin or unpin it. The home row holds five shortcuts and remembers them across restarts. The separate suggestions row prioritizes apps launched in this session.
 
+On a new launch the tile grows from its location into the work area. Its icon pulses until the first mapped window and fades into the live content. Tap to dismiss the waiting screen. A window that is already open returns directly from the deck.
+
 The native Google Chrome and VS Code launchers use Wayland and keep separate persistent user data under `$XDG_DATA_HOME/cheetah-shell/profiles/<socket>/` (default base `~/.local/share`). This lets them run alongside a desktop instance.
 
 Drag down from the status bar to open quick settings over an app, recents or home. Release midway to settle, or flick to open or close. Swipe up, tap the bottom handle or press Escape to dismiss. The Wi-Fi tile controls NetworkManager over D-Bus. The sound tile toggles the default PipeWire sink through its PulseAudio-compatible API. Both report availability from the machine running the shell. The notification area is a placeholder for this phase.

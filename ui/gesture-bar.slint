@@ -62,7 +62,13 @@ export component GestureBar inherits Window {
     in property <string> settings-message;
     in property <int> radio: -1;
     in property <int> audible: -1;
-    callback search(string); callback turn(int); callback launch(int);
+    callback search(string); callback turn(int); callback launch(AppTile, length, length, length);
+    in property <AppTile> launch-tile;
+    Rectangle {
+        x: 196px; y: 1px; width: 42px; height: 42px;
+        if root.launch-tile.has-icon : Image { width: parent.width; height: self.width; source: root.launch-tile.icon; }
+        if !root.launch-tile.has-icon : Text { text: root.launch-tile.initial; color: #173c36; font-size: 25px; font-weight: 650; }
+    }
     in property <bool> rotation-locked;
     callback toggle-rotation(); callback toggle-wifi(); callback toggle-sound(); callback close-shade();
     in property <[AppTile]> shortcuts;
@@ -98,14 +104,14 @@ export component GestureBar inherits Window {
         x: 0; y: 208px; width: root.page-w; height: 84px;
         for app[i] in root.shortcuts : AppButton {
             width: (parent.width - 22px)/5; x: 11px + i*self.width; y: 0; height: 80px;
-            app: app; activated => {root.launch(app.app-index);}
+            app: app; activated(x,y,size) => {root.launch(app,x,y,size);}
         }
     }
     AppDrawer {
         x: 0px; y: root.page-y; width: root.page-w; height: root.page-h;
         apps:root.apps; suggestions:root.suggestions; shelf-height:root.shelf-height; expand => {root.expand();} columns:root.columns; page:root.page; pages:root.pages;
         query <=> root.query; message:root.launch-message;
-        search(s) => {root.search(s);} turn(n) => {root.turn(n);} launch(i) => {root.launch(i);}
+        search(s) => {root.search(s);} turn(n) => {root.turn(n);} launch(app,x,y,size) => {root.launch(app,x,y,size);}
     }
     ShadePage {
         x:root.shade-x; y:root.shade-y; width:root.page-w; height:root.page-h;

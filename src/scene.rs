@@ -39,6 +39,7 @@ pub struct Scene {
     pub output: Option<smithay::output::Output>,
     drawer_history: std::collections::VecDeque<DrawerFrame>,
     program: GlesTexProgram,
+    opening_program: GlesTexProgram,
     samples: GlesTexture,
 }
 
@@ -51,11 +52,20 @@ impl Scene {
                 UniformName::new("adaptive", UniformType::_1f),
             ],
         )?;
+        let opening_program = renderer.compile_custom_texture_shader(
+            include_str!("opening.frag"),
+            &[
+                UniformName::new("dimensions", UniformType::_2f),
+                UniformName::new("corner", UniformType::_1f),
+                UniformName::new("badge", UniformType::_1f),
+            ],
+        )?;
         let samples =
             renderer.create_buffer(smithay::backend::allocator::Fourcc::Abgr8888, (1, 1).into())?;
         Ok(Self {
             output: None,
             program,
+            opening_program,
             age: 0,
             dialogs: Default::default(),
             damage: vec![],
@@ -187,7 +197,8 @@ impl Scene {
         // A moving shell sheet, visible layer surface or changed atlas invalidates
         // the composed chrome. For an unobscured stationary app, reuse the KMS
         // buffer's preserved contents and Smithay's per-surface damage history.
-        let stationary = lift.active_index().is_some()
+        let stationary = input.opening.is_none()
+            && lift.active_index().is_some()
             && lift.progress == 0.
             && shade == 0.
             && input.drawer.position == 0.
@@ -220,7 +231,8 @@ impl Scene {
         } else {
             vec![damage]
         };
-        let drawer_only = surfaces.is_empty()
+        let drawer_only = input.opening.is_none()
+            && surfaces.is_empty()
             && home == 1.
             && below.is_empty()
             && above.is_empty()
@@ -340,6 +352,52 @@ impl Scene {
             blit(&mut frame, ui, src, sheet, 1., &self.damage, &[opaque])?;
         }
         draw_render_elements(&mut frame, panel.pixels_per_logical, &above, &[damage])?;
+        if let Some(opening) = &input.opening {
+            let elapsed = opening.start.elapsed().as_secs_f64();
+            let remaining =
+                cheetah_look::sheet_remaining(elapsed / cheetah_look::LAUNCH_EXPAND.as_secs_f64());
+            let fade = opening.reveal.map_or(0., |t| {
+                (t.elapsed().as_secs_f64() / cheetah_look::LAUNCH_FADE.as_secs_f64()).min(1.)
+            });
+            let alpha = (1. - fade * fade * (3. - 2. * fade)) as f32;
+            let side = opening.size_dp * a.scale;
+            let axis = |length: i32, origin: f64| {
+                let full = f64::from(length);
+                let size = (full + (side - full) * remaining).round() as i32;
+                let start = (full * origin - side / 2.).clamp(0., (full - side).max(0.));
+                ((start * remaining).round() as i32, size)
+            };
+            let (x, w) = axis(a.pw, opening.origin[0]);
+            let (y, h) = axis(a.ph, opening.origin[1]);
+            let card = crate::panel::rect(panel.app.loc.x + x, panel.app.loc.y + y, w, h);
+            let pulse = 1.5 * (elapsed * 5.).sin();
+            let badge = (side * 0.5 * remaining + (38. + pulse) * a.scale * (1. - remaining))
+                * (1. + 0.16 * fade);
+            frame.render_texture_from_to(
+                &self.samples,
+                Rectangle::from_size(self.samples.size()).to_f64(),
+                card,
+                &[Rectangle::from_size(card.size)],
+                &[],
+                Transform::Normal,
+                alpha,
+                Some(&self.opening_program),
+                &[
+                    Uniform::new("dimensions", (w as f32, h as f32)),
+                    Uniform::new("corner", (a.scale * 24. * remaining.sqrt()) as f32),
+                    Uniform::new("badge", badge as f32),
+                ],
+            )?;
+            let icon = (badge * 1.48).round() as i32;
+            let dst = crate::panel::rect(
+                card.loc.x + (w - icon) / 2,
+                card.loc.y + (h - icon) / 2,
+                icon,
+                icon,
+            );
+            let src = crate::panel::rect(px(196.), px(1.), px(42.), px(42.));
+            blit(&mut frame, ui, src, dst, alpha, &self.damage, &[])?;
+        }
         if self.damage.iter().any(|r| r.overlaps(panel.status)) {
             frame.draw_solid(
                 panel.status,

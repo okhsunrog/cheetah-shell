@@ -182,6 +182,11 @@ impl Lift {
         self.grab = None;
         self.settle(Destination::App, self.row, [0.; 2], now);
     }
+    pub fn reveal_app(&mut self, index: usize) {
+        self.open_app(index, Instant::now());
+        self.progress = 0.;
+        self.tick = None;
+    }
     fn card_at(&self, x: f64, y: f64) -> Option<usize> {
         let index = (self.row + (x - 0.5) / self.stride()).round();
         (index >= 0.

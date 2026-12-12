@@ -76,7 +76,7 @@ impl Atlas {
 pub enum Action {
     Search,
     Page(i32),
-    Launch(usize),
+    Launch(AppTile, [f32; 3]),
     Pin(usize),
     Expand,
     Rotate,
@@ -218,7 +218,7 @@ pub fn render_bar(
         on!(on_expand() => Action::Expand);
         on!(on_search(_query) => Action::Search);
         on!(on_turn(n) => Action::Page(n));
-        on!(on_launch(i) => Action::Launch(i as usize));
+        on!(on_launch(tile,x,y,size) => Action::Launch(tile, [x,y,size]));
         on!(on_toggle_bar() => Action::ToggleBar);
         on!(on_toggle_rotation() => Action::Rotate);
         on!(on_toggle_wifi() => Action::Toggle(Toggle::Wifi));
@@ -574,8 +574,8 @@ impl ShellUi {
             .dispatch_event(WindowEvent::PointerReleased { position, button });
         if held {
             for action in &mut self.actions.borrow_mut()[first..] {
-                if let Action::Launch(i) = action {
-                    *action = Action::Pin(*i);
+                if let Action::Launch(tile, _) = action {
+                    *action = Action::Pin(tile.app_index as usize);
                 }
             }
         }

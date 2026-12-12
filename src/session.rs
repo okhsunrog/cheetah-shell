@@ -31,7 +31,6 @@ pub fn app_id(s: &WlSurface) -> Option<String> {
 pub struct Session {
     pub beside_camera: bool,
     children: Vec<Child>,
-    launch: Option<(u32, String, Instant)>,
     settings: Option<Receiver<Settings>>,
     pending: VecDeque<Toggle>,
     shade_visible: bool,
@@ -46,7 +45,7 @@ impl Session {
         }
     }
     pub fn timeout(&self, now: Instant) -> Option<Duration> {
-        if self.settings.is_some() || self.launch.is_some() {
+        if self.settings.is_some() {
             Some(Duration::from_millis(60))
         } else {
             self.message_until.map(|t| t.saturating_duration_since(now))
@@ -59,23 +58,26 @@ impl Session {
         input: &mut Input,
         ui: &mut ShellUi,
     ) -> bool {
-        let Some((pid, id, _)) = &self.launch else {
+        let Some(opening) = input
+            .opening
+            .as_mut()
+            .filter(|o| o.waiting() && !o.expanding())
+        else {
             return false;
         };
+        let id = &ui.apps[opening.index].id;
         let index = windows.iter().position(|s| {
             app_id(s).as_ref() == Some(id)
                 || s.client()
                     .and_then(|c| c.get_credentials(dh).ok())
-                    .is_some_and(|c| c.pid as u32 == *pid)
+                    .is_some_and(|c| c.pid as u32 == opening.pid)
         });
         if let Some(index) = index {
             tracing::info!(desktop_id = %id, window_app_id = ?app_id(&windows[index]), "launcher window mapped");
-            if let Some(i) = ui.apps.iter().position(|a| a.id == *id) {
-                ui.launched(i);
-            }
+            ui.launched(opening.index);
             input.drawer = Default::default();
-            input.lift.open_app(index, Instant::now());
-            self.launch = None;
+            input.lift.reveal_app(index);
+            opening.reveal = Some(Instant::now());
             true
         } else {
             false
@@ -129,7 +131,8 @@ impl Session {
                             .set_launch_message("Не удалось сохранить ярлык".into());
                     }
                 }
-                Action::Launch(i) => {
+                Action::Launch(tile, origin) => {
+                    let i = tile.app_index as usize;
                     let app = &ui.apps[i];
                     if let Some(index) = windows
                         .iter()
@@ -139,14 +142,20 @@ impl Session {
                         input.drawer = Default::default();
                         input.lift.open_app(index, now);
                         ui.bar.set_launch_message("".into());
-                    } else if self.launch.is_none() {
+                    } else if input.opening.is_none() {
                         let token = activation.create_external_token(None).0;
                         match app.launch(socket, token.as_str()) {
                             Ok(child) => {
-                                self.launch = Some((child.id(), app.id.clone(), now));
+                                input.opening = Some(crate::launcher::Opening::new(
+                                    origin,
+                                    i,
+                                    child.id(),
+                                    ui,
+                                    input.drawer.position,
+                                ));
+                                ui.bar.set_launch_tile(tile);
+                                ui.bar.set_launch_message("".into());
                                 self.children.push(child);
-                                ui.bar
-                                    .set_launch_message(format!("Открывается {}", app.name).into());
                             }
                             Err(e) => {
                                 tracing::warn!("{e:#}");
@@ -181,17 +190,20 @@ impl Session {
         }
         self.children
             .retain_mut(|c| !matches!(c.try_wait(), Ok(Some(_))));
-        if self
-            .launch
-            .as_ref()
-            .is_some_and(|(_, _, t)| now.duration_since(*t) > Duration::from_secs(8))
-        {
-            self.launch = None;
-            ui.bar
-                .set_launch_message("Приложение не открыло окно".into());
-            dirty = true;
+        if let Some(opening) = &input.opening {
+            input.redraw = true;
+            if let Some(reveal) = opening.reveal {
+                if reveal.elapsed() >= cheetah_look::LAUNCH_FADE {
+                    input.opening = None;
+                }
+            } else if opening.start.elapsed() > Duration::from_secs(8) {
+                input.opening = None;
+                ui.bar
+                    .set_launch_message("Приложение не открыло окно".into());
+                dirty = true;
+            }
         }
-        if self.launch.is_some() || ui.bar.get_launch_message().is_empty() {
+        if ui.bar.get_launch_message().is_empty() {
             self.message_until = None;
         } else if now
             >= *self

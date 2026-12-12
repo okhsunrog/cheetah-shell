@@ -6,7 +6,51 @@ use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Child, Command},
+    time::Instant,
 };
+
+pub struct Opening {
+    pub index: usize,
+    pub pid: u32,
+    pub start: Instant,
+    pub origin: [f64; 2],
+    pub size_dp: f64,
+    pub reveal: Option<Instant>,
+}
+
+impl Opening {
+    pub fn new(
+        tile: [f32; 3],
+        index: usize,
+        pid: u32,
+        ui: &crate::shell_ui::ShellUi,
+        drawer: f64,
+    ) -> Self {
+        let a = ui.atlas;
+        let [x, y, size_dp] = tile.map(f64::from);
+        let y = y * a.scale;
+        let screen_y = if y >= f64::from(a.top) {
+            y - f64::from(a.top) + f64::from(a.ph - a.shelf()) * (1. - drawer)
+        } else {
+            y - 208. * a.scale + f64::from(a.pins_top())
+        };
+        Self {
+            start: Instant::now(),
+            index,
+            pid,
+            size_dp,
+            origin: [x * a.scale / f64::from(a.pw), screen_y / f64::from(a.ph)],
+            reveal: None,
+        }
+    }
+
+    pub fn waiting(&self) -> bool {
+        self.reveal.is_none()
+    }
+    pub fn expanding(&self) -> bool {
+        self.start.elapsed() < cheetah_look::LAUNCH_EXPAND
+    }
+}
 
 pub struct App {
     pub name: String,

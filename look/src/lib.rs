@@ -2,6 +2,8 @@
 use std::time::Duration;
 
 pub const SHEET_DURATION: Duration = Duration::from_millis(220);
+pub const LAUNCH_EXPAND: Duration = Duration::from_millis(210);
+pub const LAUNCH_FADE: Duration = Duration::from_millis(115);
 
 /// Fraction of the distance remaining during a sheet settle.
 pub fn sheet_remaining(t: f64) -> f64 {

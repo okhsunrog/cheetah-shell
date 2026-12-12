@@ -66,6 +66,7 @@ enum Contact {
     },
 }
 pub struct Input {
+    pub opening: Option<crate::launcher::Opening>,
     pub lift: Lift,
     pub shade: Sheet,
     pub drawer: Sheet,
@@ -101,6 +102,7 @@ pub struct Input {
 impl Input {
     pub fn new() -> Self {
         Self {
+            opening: None,
             lift: Lift::default(),
             shade: Sheet::default(),
             drawer: Sheet::default(),
@@ -162,6 +164,10 @@ impl Input {
     }
     fn down(&mut self, p: [f64; 2], now: Instant) {
         if self.contact.is_some() {
+            return;
+        }
+        if self.opening.take().is_some_and(|o| o.waiting()) {
+            self.redraw = true;
             return;
         }
         self.moved = false;

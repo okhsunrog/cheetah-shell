@@ -292,6 +292,10 @@ fn main() -> Result<()> {
             timeout,
             input.shade.timeout(),
             input.drawer.timeout(),
+            input
+                .opening
+                .as_ref()
+                .map(|o| Duration::from_millis(if o.expanding() || !o.waiting() { 8 } else { 32 })),
             session.timeout(Instant::now()),
         ]
         .into_iter()
@@ -348,6 +352,7 @@ fn main() -> Result<()> {
         server.accept(&listener, &mut dh)?;
         display.dispatch_clients(&mut server)?;
         if input.locked != server.lock.held() {
+            input.opening = None;
             scene.invalidate();
             input.cancel(Instant::now());
             input.events.clear();
@@ -449,9 +454,15 @@ fn main() -> Result<()> {
             display.flush_clients()?;
             continue;
         }
+        let expanding = input
+            .opening
+            .as_ref()
+            .is_some_and(launcher::Opening::expanding);
         let mapped = server.surfaces();
         scene.dialogs.clone_from(&server.dialogs);
-        if mapped != surfaces {
+        // Keep the source workspace under the growing tile. Continue tracking
+        // removals, but delay the first automatic fullscreen activation.
+        if mapped != surfaces && !(expanding && surfaces.is_empty()) {
             for surface in surfaces.iter().filter(|s| !mapped.contains(s)) {
                 output.leave(surface);
             }
@@ -474,7 +485,7 @@ fn main() -> Result<()> {
             input.lift.reconcile(mapped.len(), shift);
             surfaces = mapped;
         }
-        if let Some(surface) = server.activation_target.as_ref() {
+        if !expanding && let Some(surface) = server.activation_target.as_ref() {
             if let Some(i) = surfaces.iter().position(|s| s == surface) {
                 input.lift.open_app(i, Instant::now());
                 input.drawer = Default::default();
@@ -508,6 +519,7 @@ fn main() -> Result<()> {
             backend.transform()
         };
         let immersive = active.is_some_and(|s| server.fullscreen.contains(s))
+            && input.opening.is_none()
             && input.shade.position == 0.
             && input.drawer.position == 0.;
         #[cfg(feature = "phone")]
