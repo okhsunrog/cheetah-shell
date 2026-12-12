@@ -1,5 +1,6 @@
 use smithay::utils::{Physical, Rectangle, Size};
 
+#[cfg(test)]
 pub const DEVICE_SCALE: f64 = 3.5;
 pub type Rect = Rectangle<i32, Physical>;
 pub fn rect(x: i32, y: i32, w: i32, h: i32) -> Rect {
@@ -32,6 +33,7 @@ pub struct Panel {
     pub output_size: Size<i32, Physical>,
     pub app: Rect,
     pub pixels_per_logical: f64,
+    pub reduced_buffers: bool,
     pub status: Rect,
     pub side_status: bool,
     pub clock: Rect,
@@ -43,6 +45,15 @@ pub struct Panel {
 }
 
 impl Panel {
+    /// Only the preferred raster scale changes. Keep geometry, output,
+    /// pointer, touch and shell coordinates in native panel space.
+    pub fn client_scale(self, logical_scale: f64) -> f64 {
+        if self.reduced_buffers {
+            (logical_scale * 0.75).max(1.).min(logical_scale)
+        } else {
+            logical_scale
+        }
+    }
     pub fn fullscreen(mut self) -> Self {
         self.app = Rectangle::from_size(self.output_size);
         self.navigation_height = 0;
@@ -59,7 +70,16 @@ impl Panel {
         };
         (self.app.size.h - nav.max(self.layer_inset)).max(1)
     }
+    #[cfg(test)]
     pub fn new(size: Size<i32, Physical>, rotation: Rotation, beside_camera: bool) -> Self {
+        Self::scaled(size, rotation, beside_camera, DEVICE_SCALE)
+    }
+    pub fn scaled(
+        size: Size<i32, Physical>,
+        rotation: Rotation,
+        beside_camera: bool,
+        density: f64,
+    ) -> Self {
         let (w, h) = (size.w, size.h);
         let landscape = matches!(rotation, Rotation::Right | Rotation::Left);
         let (native_w, native_h) = if landscape {
@@ -99,7 +119,7 @@ impl Panel {
         };
         let camera = project(677, 29, 763, 115);
         let safe = project(653, 0, 798, 144);
-        let density = DEVICE_SCALE * scale;
+        let density = density * scale;
         let dp = |v: f64| (v * density).round() as i32;
         let side_status = landscape && beside_camera;
         let bar_h = if side_status { 0 } else { dp(32.) }.max(if rotation == Rotation::Upright {
@@ -156,6 +176,7 @@ impl Panel {
             navigation_height: dp(24.),
             layer_inset: 0,
             pixels_per_logical: density,
+            reduced_buffers: false,
             app: rect(
                 left,
                 bar_h,
@@ -179,6 +200,17 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn client_resolution_preserves_layout() {
+        let p = Panel::new((1440, 3120).into(), Rotation::Upright, true);
+        let reduced = Panel {
+            reduced_buffers: true,
+            ..p
+        };
+        assert_eq!(p.app, reduced.app);
+        assert_eq!(reduced.client_scale(3.5), 2.625);
+        assert_eq!(p.client_scale(3.5), 3.5);
+    }
     #[test]
     fn side_bar_reclaims_the_top_inset_in_both_landscape_directions() {
         for rotation in [Rotation::Right, Rotation::Left] {

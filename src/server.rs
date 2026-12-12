@@ -731,7 +731,7 @@ impl Server {
             }
         });
         smithay::desktop::utils::with_surfaces_surface_tree(top.wl_surface(), |surface, data| {
-            send_scale(surface, data, scale)
+            send_scale(surface, data, panel.client_scale(scale))
         });
     }
     pub fn surfaces(&mut self) -> Vec<WlSurface> {
@@ -793,7 +793,7 @@ impl CompositorHandler for Server {
         }
         if let Some(panel) = self.panel {
             with_states(surface, |data| {
-                send_scale(surface, data, panel.pixels_per_logical)
+                send_scale(surface, data, panel.client_scale(panel.pixels_per_logical))
             });
         }
     }

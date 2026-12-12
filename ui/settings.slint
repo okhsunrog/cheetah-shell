@@ -8,8 +8,18 @@ export struct NetworkRow {
     key: string, name: string, state: NetworkState, strength: int, connected: bool, password: bool, supported: bool,
 }
 export struct OutputRow { key: string, name: string, active: bool }
-export enum Section { main, wifi, password, sound, display, battery, about, language }
+export enum Section { main, wifi, password, sound, display, battery, about, language, colors, night, motion }
+export struct ScreenPrefs {
+    profile: int, kelvin: int, saturation: int, correction: int,
+    night: int, start: int, end: int, warmth: int,
+    brightness: int, auto: int, outdoor: int,
+    hdr: int, intensity: int, hz: int, density: int, depth: int, reduced: int,
+}
 export global Preferences {
+    in-out property <ScreenPrefs> screen;
+    in-out property <bool> calibrated;
+    in-out property <int> depth;
+    in-out property <bool> night-active;
     in-out property <Language> language;
     callback choose-language(Language);
     in-out property <Section> section;
@@ -53,6 +63,8 @@ export global Preferences {
     public function back() {
         if self.section == Section.main {
             self.leave();
+        } else if self.section == Section.colors || self.section == Section.night || self.section == Section.motion {
+            self.section = Section.display;
         } else if self.section == Section.password {
             self.section = Section.wifi;
         } else {
@@ -109,6 +121,29 @@ component Pending inherits Row {
     interactive: false; subtitle: @tr("In development"); accent: #a8b8c5;
 }
 
+component Level inherits Rectangle {
+    in property <string> label;
+    in property <string> unit: "%";
+    in property <int> amount;
+    in property <int> low;
+    in property <int> high: 100;
+    in property <int> step: 1;
+    callback apply(int);
+    height: 100px; border-radius: 18px; background: #213137;
+    Label { x: 18px; y: 6px; text: root.label + " · " + round(control.value) + root.unit; }
+    control := Slider {
+        x: 24px; y: 43px; width: parent.width - 48px; height: 46px;
+        accessible-label: root.label;
+        minimum: root.low; maximum: root.high; value: root.amount;
+        stop-count: root.step > 1 || root.high < 30 ? (root.high - root.low) / root.step : 0;
+        released(v) => { root.apply(round(v)); }
+    }
+}
+
+component Hint inherits Text {
+    font-size: 13px; color: #b7c9c9; wrap: word-wrap;
+}
+
 export component SettingsPage inherits Rectangle {
     in property <int> radio;
     in property <int> audible;
@@ -136,6 +171,9 @@ export component SettingsPage inherits Rectangle {
     private property <string> language-name: Preferences.language == Language.system ? @tr("System default") :
         Preferences.language == Language.english ? @tr("English") : @tr("Russian");
     private property <string> heading: root.page == Section.main ? @tr("Settings") :
+        root.page == Section.colors ? @tr("Colors") :
+        root.page == Section.motion ? @tr("Size and motion") :
+        root.page == Section.night ? @tr("Night Light") :
         root.page == Section.language ? @tr("Shell language") :
         root.page == Section.wifi ? "Wi-Fi" : root.page == Section.password ? Preferences.selected.name :
         root.page == Section.display ? @tr("Display") : root.page == Section.sound ? @tr("Sound") :
@@ -263,8 +301,85 @@ export component SettingsPage inherits Rectangle {
                 spacing: 5px;
                 Row { title: @tr("Auto-rotate"); subtitle: root.auto-rotate ? @tr("Use device sensor") : @tr("Orientation locked"); toggle: true; checked: root.auto-rotate; clicked => {root.rotate();} }
                 Row { title: @tr("Status bar by camera"); subtitle: root.beside-camera ? @tr("On the side in landscape") : @tr("Always on top"); toggle: true; checked: root.beside-camera; clicked => {root.placement();} }
-                Pending { title: @tr("Brightness"); }
-                Pending { title: @tr("Display scale"); }
+                Label { text: @tr("Brightness"); }
+                Level { label: Preferences.screen.auto == 1 ? @tr("Adjustment") : @tr("Brightness"); low: 1; amount: Preferences.screen.brightness; apply(v) => { Preferences.screen.brightness = v; } }
+                Row { title: @tr("Adaptive brightness"); toggle: true; checked: Preferences.screen.auto == 1;
+                    clicked => { Preferences.screen.auto = 1 - Preferences.screen.auto; } }
+                if Preferences.screen.auto == 1 : Row {
+                    title: @tr("Sunlight boost"); subtitle: @tr("Brief boost in bright sunlight");
+                    toggle: true; checked: Preferences.screen.outdoor == 1;
+                    clicked => { Preferences.screen.outdoor = 1 - Preferences.screen.outdoor; }
+                }
+                Label { text: @tr("Appearance"); }
+                Row { title: @tr("Colors"); subtitle: Preferences.screen.profile == 0 ? @tr("Adaptive") : Preferences.screen.profile == 1 ? @tr("Natural") : Preferences.screen.profile == 2 ? @tr("Native") : @tr("Custom");
+                    clicked => { Preferences.section = Section.colors; } }
+                Row { title: @tr("Night Light"); subtitle: Preferences.night-active ? @tr("On") : @tr("Off");
+                    clicked => { Preferences.section = Section.night; } }
+                Row { title: @tr("Size and motion"); subtitle: @tr("Display scale and refresh rate");
+                    clicked => { Preferences.section = Section.motion; } }
+                Label { text: @tr("HDR video"); }
+                Row { title: @tr("Enhanced HDR brightness"); toggle: true; checked: Preferences.screen.hdr == 1;
+                    clicked => { Preferences.screen.hdr = 1 - Preferences.screen.hdr; } }
+                if Preferences.screen.hdr == 1 : Level { label: @tr("Intensity"); amount: Preferences.screen.intensity; apply(v) => { Preferences.screen.intensity = v; } }
+                Hint { text: @tr("Saved for HDR playback. The current session outputs SDR only."); }
+            }
+            if root.page == Section.colors : VerticalLayout {
+                spacing: 5px;
+                Label { text: @tr("Color profile"); }
+                for name[i] in [@tr("Adaptive"), @tr("Natural"), @tr("Native"), @tr("Custom")] : Row {
+                    title: name; selected: Preferences.screen.profile == i;
+                    subtitle: [@tr("Vivid colors"), @tr("Calibrated sRGB"), @tr("Panel without calibration"), @tr("Adjust the Natural profile")][i];
+                    clicked => { Preferences.screen.profile = i; }
+                }
+                if !Preferences.calibrated && Preferences.screen.profile != 2 : Hint {
+                    text: @tr("Panel calibration is unavailable. Check the profile and driver.");
+                }
+                if Preferences.screen.profile == 3 : VerticalLayout {
+                    spacing: 5px;
+                    Level { label: @tr("Temperature"); low: 3500; high: 8500; step: 100; unit: " K"; amount: Preferences.screen.kelvin; apply(v) => { Preferences.screen.kelvin = v; } }
+                    Level { label: @tr("Saturation"); high: 150; amount: Preferences.screen.saturation; apply(v) => { Preferences.screen.saturation = v; } }
+                }
+                Label { text: @tr("Color correction"); }
+                for name[i] in [@tr("Off"), @tr("Grayscale"), @tr("Red contrast"), @tr("Green contrast"), @tr("Blue contrast")] : Row {
+                    title: name; selected: Preferences.screen.correction == i;
+                    clicked => { Preferences.screen.correction = i; }
+                }
+            }
+            if root.page == Section.night : VerticalLayout {
+                spacing: 5px;
+                for name[i] in [@tr("Off"), @tr("On"), @tr("Schedule")] : Row {
+                    title: name; selected: Preferences.screen.night == i;
+                    clicked => { Preferences.screen.night = i; }
+                }
+                if Preferences.screen.night == 2 : VerticalLayout {
+                    spacing: 5px;
+                    Level { label: @tr("Start"); unit: ":00"; high: 23; amount: Preferences.screen.start; apply(v) => { Preferences.screen.start = v; } }
+                    Level { label: @tr("End"); unit: ":00"; high: 23; amount: Preferences.screen.end; apply(v) => { Preferences.screen.end = v; } }
+                    if Preferences.screen.start == Preferences.screen.end : Hint { text: @tr("Choose different start and end times."); }
+                }
+                Level { label: @tr("Warmth"); amount: Preferences.screen.warmth; apply(v) => { Preferences.screen.warmth = v; } }
+            }
+            if root.page == Section.motion : VerticalLayout {
+                spacing: 5px;
+                Row { title: @tr("Resolution"); subtitle: Preferences.depth == 0 ? Preferences.resolution : "1440 × 3120"; interactive: false; }
+                Level { label: @tr("Display scale"); low: 300; high: 400; step: 25; amount: Preferences.screen.density; apply(v) => { Preferences.screen.density = v; } }
+                Label { text: @tr("Refresh rate"); }
+                for name[i] in [@tr("Adaptive"), @tr("60 Hz"), @tr("120 Hz")] : Row {
+                    title: name; selected: Preferences.screen.hz == i;
+                    subtitle: i == 0 ? @tr("120 Hz on touch, 60 Hz at rest") : "";
+                    clicked => { Preferences.screen.hz = i; }
+                }
+                if Preferences.depth != 0 : Row {
+                    title: @tr("App resolution"); toggle: true; checked: Preferences.screen.reduced == 1;
+                    subtitle: Preferences.screen.reduced == 1 ? @tr("Reduced · 1080 × 2340") : @tr("Full · 1440 × 3120");
+                    clicked => { Preferences.screen.reduced = 1 - Preferences.screen.reduced; }
+                }
+                if Preferences.depth != 0 : Hint { text: @tr("Requests smaller buffers from compatible apps. The shell stays at full resolution."); }
+                Label { text: @tr("Diagnostics"); }
+                Row { title: @tr("Prefer 10-bit scanout"); toggle: true; checked: Preferences.screen.depth == 10;
+                    subtitle: Preferences.depth == 0 ? @tr("Desktop preview") : @tr("Current buffer · {} bit", Preferences.depth);
+                    clicked => { Preferences.screen.depth = Preferences.screen.depth == 10 ? 8 : 10; } }
+                Hint { text: @tr("Takes effect next session if the GPU supports it. The panel link stays 8-bit."); }
             }
             if root.page == Section.battery : VerticalLayout {
                 spacing: 5px;

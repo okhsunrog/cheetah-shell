@@ -58,6 +58,13 @@ struct Direct {
 
 pub struct Phone {
     pub renderer: GlesRenderer,
+    modes: Vec<smithay::reexports::drm::control::Mode>,
+    refresh: Rc<Cell<Refresh>>,
+    pipeline: crate::dqe::Pipeline,
+    resumed: Rc<Cell<bool>>,
+    light: std::sync::mpsc::Sender<crate::shell_ui::ScreenPrefs>,
+    light_key: Option<(i32, i32, i32)>,
+    pub depth: i32,
     pub mode: Mode,
     scanout: Rc<RefCell<Scanout>>,
     pending: Rc<Cell<bool>>,
@@ -114,16 +121,24 @@ impl Phone {
             gbm.clone(),
             GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
         );
+        let preferred = if crate::display::load().depth == 10 {
+            &[
+                Fourcc::Argb2101010,
+                Fourcc::Xrgb2101010,
+                Fourcc::Argb8888,
+                Fourcc::Xrgb8888,
+            ][..]
+        } else {
+            &[Fourcc::Argb8888, Fourcc::Abgr8888, Fourcc::Xrgb8888][..]
+        };
         let scanout = Rc::new(RefCell::new(Scanout::new(
-            surface,
-            allocator,
-            &[Fourcc::Argb8888, Fourcc::Abgr8888, Fourcc::Xrgb8888],
-            formats,
+            surface, allocator, preferred, formats,
         )?));
         let pending = Rc::new(Cell::new(false));
-        let refresh = Refresh::fixed(Duration::from_secs_f64(
+        let refresh = Rc::new(Cell::new(Refresh::fixed(Duration::from_secs_f64(
             1000. / f64::from(Mode::from(mode).refresh),
-        ));
+        ))));
+        let current_refresh = refresh.clone();
         let trace_frames = std::env::var_os("CHEETAH_TRACE_FRAMES").is_some();
         let clock = Clock::<Monotonic>::new();
         let direct = Rc::new(RefCell::new(Direct::default()));
@@ -176,7 +191,12 @@ impl Phone {
                                     "page flip"
                                 );
                             }
-                            feedback.presented(timestamp, refresh, u64::from(sequence), flags);
+                            feedback.presented(
+                                timestamp,
+                                refresh.get(),
+                                u64::from(sequence),
+                                flags,
+                            );
                         }
                         Ok(None) => {}
                         Err(e) => tracing::warn!(%e, "retire KMS frame"),
@@ -198,6 +218,8 @@ impl Phone {
                 |event, _, input| input.hardware(event),
             )
             .map_err(|e| anyhow!("register libinput: {e}"))?;
+        let resumed = Rc::new(Cell::new(false));
+        let activate = resumed.clone();
         let buffers = scanout.clone();
         let busy = pending.clone();
         handle
@@ -213,19 +235,31 @@ impl Phone {
                     if devices.resume().is_err() {
                         tracing::error!("resume libinput");
                     }
+                    activate.set(true);
                     buffers.borrow_mut().reset_buffers();
                     busy.set(false);
                     input.redraw = true;
                 }
             })
             .map_err(|e| anyhow!("register libseat: {e}"))?;
+        let depth = match scanout.borrow().format() {
+            Fourcc::Argb2101010 | Fourcc::Xrgb2101010 => 10,
+            _ => 8,
+        };
         let mode = Mode::from(mode);
-        tracing::info!(?path, ?mode, "acquired phone display and input");
+        tracing::info!(?path, ?mode, depth, "acquired phone display and input");
         Ok(Self {
             renderer,
             mode,
             session,
             powered: true,
+            modes: connector.modes().to_vec(),
+            refresh: current_refresh,
+            resumed,
+            depth,
+            pipeline: Default::default(),
+            light: crate::sensor::backlight(),
+            light_key: None,
             scanout,
             gbm,
             direct,
@@ -234,11 +268,59 @@ impl Phone {
         })
     }
 
+    pub fn configure(&mut self, p: &crate::shell_ui::ScreenPrefs, fast: bool, hour: u32) -> bool {
+        if !self.ready() {
+            return false;
+        }
+        if self.resumed.replace(false) {
+            self.pipeline.invalidate();
+            self.light_key = None;
+        }
+        let key = (p.brightness, p.auto, p.outdoor);
+        if self.light_key != Some(key) {
+            let _ = self.light.send(p.clone());
+            self.light_key = Some(key);
+        }
+        let mut buffers = self.scanout.borrow_mut();
+        let surface = buffers.surface();
+        self.pipeline
+            .update(surface.device_fd(), surface.crtc(), p, hour);
+        let hz = match p.hz {
+            1 => 60,
+            2 => 120,
+            _ if fast => 120,
+            _ => 60,
+        };
+        if self.mode.refresh / 1000 == hz {
+            return false;
+        }
+        let Some(mode) = self
+            .modes
+            .iter()
+            .copied()
+            .find(|m| m.vrefresh() as i32 == hz && Mode::from(*m).size == self.mode.size)
+        else {
+            return false;
+        };
+        if let Err(e) = buffers.use_mode(mode) {
+            tracing::warn!(%e,"refresh switch");
+            return false;
+        }
+        self.mode = Mode::from(mode);
+        self.refresh.set(Refresh::fixed(Duration::from_secs_f64(
+            1000. / self.mode.refresh as f64,
+        )));
+        true
+    }
+    pub fn calibrated(&self) -> bool {
+        self.pipeline.calibrated
+    }
     pub fn toggle_power(&mut self) -> Result<()> {
         if self.powered {
             self.scanout.borrow().surface().clear()?;
         } else {
             self.scanout.borrow_mut().reset_buffers();
+            self.resumed.set(true);
         }
         self.powered = !self.powered;
         tracing::info!(on = self.powered, "panel power");

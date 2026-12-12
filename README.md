@@ -99,3 +99,29 @@ A maximized window reserves the status bar and navigation inset. An explicitly f
 Slint exposes the shell's controls and actions on the user's AT-SPI bus when accessibility is enabled. The native session supports ext-session-lock. If the locker exits, the compositor retains the lock and blanks the output. The first-party theme and motion primitives live in [cheetah-look](look).
 
 In landscape the status bar occupies the camera inset. Tap it to open quick settings, or pull down from the top edge. An inward swipe from the bar sends Back to the active app. The landscape panel button in quick settings switches between the camera edge and the top. Its selection is saved in the user configuration under `cheetah-shell/landscape-status-bar`.
+
+## Pixel display policy
+
+Settings → Display controls the panel backlight, ambient light, colors,
+Night Light, app render resolution and refresh rate. Preferences live in
+`$XDG_CONFIG_HOME/cheetah-shell/display` (defaults to `~/.config`).
+Adaptive refresh selects 120 Hz on activity and 60 Hz after two idle seconds.
+The 10-bit preference takes effect at login, falls back to 8-bit and leaves
+the link at 8 bits per component. HDR brightness preferences are saved for
+a future HDR path. All current composition is SDR.
+
+Install the matching gs-decon module with dqe=3. Place this panel's exports
+from cheetah-color in /var/lib/cheetah-color/{natural,adaptive}.bin with
+read access for the session. Missing or invalid profiles fall back to
+native panel color. The shell sets the CRTC LUTs for the entire output,
+including direct scanout. Custom starts from Natural. Temperature and
+contrast are relative matrix adjustments, without instrument calibration.
+Night Light operates on local hours, with equal start and end disabling
+the interval. Reduced resolution requests a 0.75× preferred buffer scale
+for applications. Clients may ignore it. The panel remains 1440 × 3120.
+
+Brightness uses the panel sysfs interface. Auto mode claims Light on
+SensorProxy and falls back to the slider if lux is unavailable. The optional
+sunlight boost requires the matching S6E3HC4 driver, ambient light of at
+least 5725 lux and kernel temperature/time checks. Do not grant the shell
+access to fingerprint illumination.

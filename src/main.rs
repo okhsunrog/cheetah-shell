@@ -1,9 +1,13 @@
 mod accessibility;
 mod backend;
 mod capture;
+mod display;
+#[cfg(feature = "phone")]
+mod dqe;
 #[cfg(feature = "phone")]
 mod editor;
 mod gesture;
+use slint::ComponentHandle as _;
 mod panel;
 #[cfg(feature = "phone")]
 mod phone;
@@ -143,13 +147,19 @@ fn main() -> Result<()> {
             smithay::utils::Transform::Normal
         }
     };
+    let mut screen = display::load();
+    let density = std::cell::Cell::new(screen.density as f64 / 100.);
+    let reduced = std::cell::Cell::new(screen.reduced == 1);
     let layout =
         |size: smithay::utils::Size<i32, smithay::utils::Physical>, rotation, beside_camera| {
-            panel::Panel::new(
+            let mut panel = panel::Panel::scaled(
                 display_transform(rotation).transform_size(size),
                 rotation,
                 beside_camera,
-            )
+                density.get(),
+            );
+            panel.reduced_buffers = reduced.get();
+            panel
         };
     let mut rotation = forced_rotation.unwrap_or(if backend.size().w > backend.size().h {
         panel::Rotation::Right
@@ -159,6 +169,12 @@ fn main() -> Result<()> {
     let beside_camera = settings::load_side_bar();
     let initial = shell_ui::Atlas::new(&layout(backend.size(), rotation, beside_camera));
     let mut bar = shell_ui::render_bar(backend.renderer(), initial, &handle)?;
+    bar.bar
+        .global::<shell_ui::Preferences>()
+        .set_screen(screen.clone());
+    #[cfg(feature = "phone")]
+    let mut last_activity = Instant::now();
+    let mut hour = display::current_hour();
     let mut scene = scene::Scene::new(backend.renderer())?;
     let mut session = session::Session::new(beside_camera);
     bar.bar.set_beside_camera(beside_camera);
@@ -293,6 +309,10 @@ fn main() -> Result<()> {
         };
         let timeout = [
             timeout,
+            #[cfg(feature = "phone")]
+            (native && screen.hz == 0 && backend.ready() && backend.refresh() > 90000)
+                .then(|| Duration::from_secs(2).checked_sub(last_activity.elapsed()))
+                .flatten(),
             input.shade.timeout(),
             input.drawer.timeout(),
             (!input.locked && input.settings_active() && bar.animating())
@@ -318,6 +338,10 @@ fn main() -> Result<()> {
         }
         protocol_events.dispatch(Duration::ZERO, &mut server)?;
         if std::mem::take(&mut input.activity) {
+            #[cfg(feature = "phone")]
+            {
+                last_activity = Instant::now();
+            }
             server.notify_activity();
         }
         for e in input.access.drain(..) {
@@ -327,6 +351,7 @@ fn main() -> Result<()> {
             server.client_event(event, start.elapsed().as_millis() as u32);
         }
         if Instant::now() >= next_status {
+            hour = display::current_hour();
             server
                 .activation
                 .retain_tokens(|_, t| t.timestamp.elapsed().as_secs() < 10);
@@ -380,6 +405,35 @@ fn main() -> Result<()> {
         server.import_buffers(backend.renderer());
         display.flush_clients()?;
         let committed = std::mem::take(&mut server.dirty);
+        let prefs = bar.bar.global::<shell_ui::Preferences>();
+        let next = prefs.get_screen();
+        let rescaled = screen.density != next.density;
+        if screen != next {
+            if let Err(e) = settings::save_option("display", &display::encode(&next)) {
+                tracing::warn!(%e,"save display preferences");
+            }
+            screen = next;
+            density.set(screen.density as f64 / 100.);
+            reduced.set(screen.reduced == 1);
+            input.redraw = true;
+        }
+        let was_night = prefs.get_night_active();
+        let night = display::night(&screen, hour);
+        if was_night != night {
+            prefs.set_night_active(night);
+            input.redraw = true;
+        }
+        #[cfg(feature = "phone")]
+        if let backend::Backend::Phone(phone) = &mut backend {
+            let fast = last_activity.elapsed() < Duration::from_secs(2);
+            input.redraw |= phone.configure(&screen, fast, hour);
+            if prefs.get_depth() != phone.depth {
+                prefs.set_depth(phone.depth);
+            }
+            if prefs.get_calibrated() != phone.calibrated() {
+                prefs.set_calibrated(phone.calibrated());
+            }
+        }
         if !committed && !input.redraw {
             continue;
         }
@@ -403,7 +457,15 @@ fn main() -> Result<()> {
         } else {
             panel::Rotation::Upright
         });
-        if size != output_size || rotation != next_rotation {
+        if size != output_size
+            || rotation != next_rotation
+            || output
+                .current_mode()
+                .is_some_and(|m| m.refresh != backend.refresh())
+            || rescaled
+            || output.current_scale().fractional_scale()
+                != layout(size, next_rotation, session.beside_camera).pixels_per_logical
+        {
             rotation = next_rotation;
             configure_output(size, backend.refresh(), rotation);
             smithay::desktop::layer_map_for_output(&output).arrange();

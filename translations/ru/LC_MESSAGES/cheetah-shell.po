@@ -294,3 +294,150 @@ msgstr "Английский"
 
 msgid "Russian"
 msgstr "Русский"
+
+msgid "Colors"
+msgstr "Цвета"
+
+msgid "Size and motion"
+msgstr "Масштаб и плавность"
+
+msgid "Night Light"
+msgstr "Ночной свет"
+
+msgid "Adjustment"
+msgstr "Коррекция"
+
+msgid "Adaptive brightness"
+msgstr "Автояркость"
+
+msgid "Sunlight boost"
+msgstr "Яркость на солнце"
+
+msgid "Brief boost in bright sunlight"
+msgstr "Ненадолго при ярком свете"
+
+msgid "Appearance"
+msgstr "Оформление"
+
+msgid "Adaptive"
+msgstr "Адаптивный"
+
+msgid "Natural"
+msgstr "Естественный"
+
+msgid "Native"
+msgstr "Исходный"
+
+msgid "Custom"
+msgstr "Свой профиль"
+
+msgid "Display scale and refresh rate"
+msgstr "Масштаб и частота обновления"
+
+msgid "HDR video"
+msgstr "Видео HDR"
+
+msgid "Enhanced HDR brightness"
+msgstr "Повышенная яркость HDR"
+
+msgid "Intensity"
+msgstr "Интенсивность"
+
+msgid "Saved for HDR playback. The current session outputs SDR only."
+msgstr "Настройка сохранится для HDR. Сейчас доступен только вывод SDR."
+
+msgid "Color profile"
+msgstr "Цветовой профиль"
+
+msgid "Vivid colors"
+msgstr "Яркие цвета"
+
+msgid "Calibrated sRGB"
+msgstr "Калиброванный sRGB"
+
+msgid "Panel without calibration"
+msgstr "Панель без калибровки"
+
+msgid "Adjust the Natural profile"
+msgstr "На основе естественного профиля"
+
+msgid "Panel calibration is unavailable. Check the profile and driver."
+msgstr "Калибровка панели недоступна. Проверьте профиль и драйвер."
+
+msgid "Temperature"
+msgstr "Температура"
+
+msgid "Saturation"
+msgstr "Насыщенность"
+
+msgid "Color correction"
+msgstr "Цветокоррекция"
+
+msgid "Grayscale"
+msgstr "Оттенки серого"
+
+msgid "Red contrast"
+msgstr "Контраст красного"
+
+msgid "Green contrast"
+msgstr "Контраст зелёного"
+
+msgid "Blue contrast"
+msgstr "Контраст синего"
+
+msgid "Schedule"
+msgstr "По расписанию"
+
+msgid "Start"
+msgstr "Начало"
+
+msgid "End"
+msgstr "Конец"
+
+msgid "Choose different start and end times."
+msgstr "Укажите разное время начала и окончания."
+
+msgid "Warmth"
+msgstr "Теплота"
+
+msgid "Resolution"
+msgstr "Разрешение"
+
+msgid "Refresh rate"
+msgstr "Частота обновления"
+
+msgid "60 Hz"
+msgstr "60 Гц"
+
+msgid "120 Hz"
+msgstr "120 Гц"
+
+msgid "120 Hz on touch, 60 Hz at rest"
+msgstr "120 Гц при касаниях, 60 Гц в покое"
+
+msgid "Diagnostics"
+msgstr "Диагностика"
+
+msgid "Prefer 10-bit scanout"
+msgstr "Вывод из 10-битного буфера"
+
+msgid "Desktop preview"
+msgstr "Предпросмотр на компьютере"
+
+msgid "Current buffer · {} bit"
+msgstr "Текущий буфер · {} бит"
+
+msgid "Takes effect next session if the GPU supports it. The panel link stays 8-bit."
+msgstr "Применится в следующем сеансе при поддержке GPU. На панель по-прежнему передаётся 8 бит."
+
+msgid "App resolution"
+msgstr "Разрешение приложений"
+
+msgid "Reduced · 1080 × 2340"
+msgstr "Пониженное · 1080 × 2340"
+
+msgid "Full · 1440 × 3120"
+msgstr "Полное · 1440 × 3120"
+
+msgid "Requests smaller buffers from compatible apps. The shell stays at full resolution."
+msgstr "Оболочка просит приложения уменьшить буферы, если они это поддерживают. Сама оболочка сохраняет полное разрешение."
