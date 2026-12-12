@@ -372,8 +372,13 @@ impl Scene {
                     &[],
                 )
             };
-            strip(0, 0, 78, 32, panel.clock)?;
-            strip(90, 0, 102, 32, panel.indicators)?;
+            if panel.side_status {
+                strip(0, 0, 40, 40, panel.clock)?;
+                strip(90, 0, 40, 64, panel.indicators)?;
+            } else {
+                strip(0, 0, 78, 32, panel.clock)?;
+                strip(90, 0, 102, 32, panel.indicators)?;
+            }
             // The nested output has no physical hole, so show the panel occlusion.
             strip(0, 64, 32, 32, panel.camera)?;
         }

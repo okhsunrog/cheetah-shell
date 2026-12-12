@@ -29,6 +29,7 @@ pub fn app_id(s: &WlSurface) -> Option<String> {
 }
 #[derive(Default)]
 pub struct Session {
+    pub beside_camera: bool,
     children: Vec<Child>,
     launch: Option<(u32, String, Instant)>,
     settings: Option<Receiver<Settings>>,
@@ -38,6 +39,12 @@ pub struct Session {
     message_until: Option<Instant>,
 }
 impl Session {
+    pub fn new(beside_camera: bool) -> Self {
+        Self {
+            beside_camera,
+            ..Default::default()
+        }
+    }
     pub fn timeout(&self, now: Instant) -> Option<Duration> {
         if self.settings.is_some() || self.launch.is_some() {
             Some(Duration::from_millis(60))
@@ -147,6 +154,21 @@ impl Session {
                                     format!("Не удалось открыть {}", app.name).into(),
                                 );
                             }
+                        }
+                    }
+                }
+                Action::ToggleBar => {
+                    let next = !self.beside_camera;
+                    match settings::save_side_bar(next) {
+                        Ok(()) => {
+                            self.beside_camera = next;
+                            ui.bar.set_beside_camera(next);
+                        }
+                        Err(e) => {
+                            tracing::warn!(%e, "saving landscape status bar position");
+                            ui.bar.set_settings_message(
+                                "Не удалось сохранить положение панели".into(),
+                            );
                         }
                     }
                 }

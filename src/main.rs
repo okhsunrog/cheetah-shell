@@ -140,18 +140,26 @@ fn main() -> Result<()> {
             smithay::utils::Transform::Normal
         }
     };
-    let layout = |size: smithay::utils::Size<i32, smithay::utils::Physical>, rotation| {
-        panel::Panel::new(display_transform(rotation).transform_size(size), rotation)
-    };
+    let layout =
+        |size: smithay::utils::Size<i32, smithay::utils::Physical>, rotation, beside_camera| {
+            panel::Panel::new(
+                display_transform(rotation).transform_size(size),
+                rotation,
+                beside_camera,
+            )
+        };
     let mut rotation = forced_rotation.unwrap_or(if backend.size().w > backend.size().h {
         panel::Rotation::Right
     } else {
         panel::Rotation::Upright
     });
-    let initial = shell_ui::Atlas::new(&layout(backend.size(), rotation));
+    let beside_camera = settings::load_side_bar();
+    let initial = shell_ui::Atlas::new(&layout(backend.size(), rotation, beside_camera));
     let mut bar = shell_ui::render_bar(backend.renderer(), initial, &handle)?;
     let mut scene = scene::Scene::new(backend.renderer())?;
-    let mut session = session::Session::default();
+    let mut session = session::Session::new(beside_camera);
+    bar.bar.set_beside_camera(beside_camera);
+    bar.paint(backend.renderer())?;
     let mut display = Display::<Server>::new()?;
     let mut dh = display.handle();
     let mut protocol_events = EventLoop::try_new()?;
@@ -201,7 +209,7 @@ fn main() -> Result<()> {
             Some(mode),
             Some(display_transform(rotation)),
             Some(smithay::output::Scale::Fractional(
-                layout(size, rotation).pixels_per_logical,
+                layout(size, rotation, beside_camera).pixels_per_logical,
             )),
             None,
         );
@@ -210,7 +218,7 @@ fn main() -> Result<()> {
             output.delete_mode(old);
         }
     };
-    server.configure_work_area(&layout(output_size, rotation));
+    server.configure_work_area(&layout(output_size, rotation, beside_camera));
     configure_output(output_size, backend.refresh(), rotation);
     output.create_global::<Server>(&dh);
     scene.output = Some(output.clone());
@@ -381,7 +389,7 @@ fn main() -> Result<()> {
             output_size = size;
         }
         let damage = Rectangle::from_size(size);
-        let mut panel = layout(size, rotation);
+        let mut panel = layout(size, rotation, session.beside_camera);
         layers::layout(&output, &mut panel, &mut input.layers);
         input.touch_transform = display_transform(rotation);
         let size = panel.output_size;
@@ -395,6 +403,7 @@ fn main() -> Result<()> {
             .map(|x| f64::from(x - panel.app.loc.x) / f64::from(panel.app.size.w));
         input.handle_top = 1. - 34. * panel.pixels_per_logical / f64::from(panel.app.size.h);
         input.height_dp = f64::from(panel.app.size.h) / panel.pixels_per_logical;
+        input.side_status = panel.side_status;
         input.viewport = [
             panel.app.loc.x as f64 / size.w as f64,
             panel.app.loc.y as f64 / size.h as f64,

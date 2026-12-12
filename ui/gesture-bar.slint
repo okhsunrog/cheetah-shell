@@ -5,30 +5,38 @@ export component GestureBar inherits Window {
     preferred-width: 240px; preferred-height: 96px;
     background: transparent;
     in property <string> clock;
+    in property <bool> side-status;
+    in property <bool> beside-camera;
+    in property <string> stacked-clock;
+    callback toggle-bar();
     in property <int> capacity: -1;
     in property <bool> wifi;
     in property <bool> charging;
     Text {
-        x: 2px; y: 0px; width: 76px; height: 32px;
-        text: root.clock; font-size: 15px; font-weight: 600; color: white;
+        x: root.side-status ? 0px : 2px; y: 0px;
+        width: root.side-status ? 40px : 76px; height: root.side-status ? 40px : 32px;
+        horizontal-alignment: root.side-status ? center : left;
+        text: root.side-status ? root.stacked-clock : root.clock; font-size: 15px; font-weight: 600; color: white;
         vertical-alignment: center;
     }
     Image {
-        x: 92px; y: 6px; width: 19px; height: 19px;
+        x: root.side-status ? 100.5px : 92px; y: root.side-status ? 0px : 6px; width: 19px; height: 19px;
         source: root.wifi ? @image-url("icons/wifi.svg") : @image-url("icons/wifi-off.svg");
         accessible-label: root.wifi ? "Wi-Fi connected" : "Wi-Fi disconnected";
     }
     Rectangle {
-        x: 118px; y: 10px; width: 22px; height: 12px; border-radius: 3px;
+        x: root.side-status ? 98px : 118px; y: root.side-status ? 26px : 10px; width: 22px; height: 12px; border-radius: 3px;
         border-width: 1.5px; border-color: white;
         Rectangle {
             x: 3px; y: 3px; width: 16px * max(0, root.capacity) / 100; height: 6px;
             border-radius: 1px; background: root.charging ? #8cebc4 : white;
         }
     }
-    Rectangle { x: 141px; y: 13px; width: 2px; height: 6px; border-radius: 1px; background: white; }
+    Rectangle { x: root.side-status ? 121px : 141px; y: root.side-status ? 29px : 13px; width: 2px; height: 6px; border-radius: 1px; background: white; }
     Text {
-        x: 148px; y: 0px; width: 45px; height: 32px;
+        x: root.side-status ? 90px : 148px; y: root.side-status ? 42px : 0px;
+        width: root.side-status ? 40px : 45px; height: root.side-status ? 22px : 32px;
+        horizontal-alignment: root.side-status ? center : left;
         text: root.capacity >= 0 ? "\{root.capacity}%" : "–"; font-size: 13px; color: white;
         vertical-alignment: center;
     }
@@ -101,6 +109,7 @@ export component GestureBar inherits Window {
         network:root.radio < 0 ? "Недоступно" : root.radio == 0 ? "Выключен" : root.wifi ? "Подключено" : "Нет сети";
         sound:root.audible < 0 ? "Недоступно" : root.audible == 1 ? "Включён" : "Без звука";
         message:root.settings-message;
+        beside-camera: root.beside-camera; toggle-bar => {root.toggle-bar();}
         rotation-locked: root.rotation-locked; toggle-rotation => {root.toggle-rotation();}
         toggle-wifi => {root.toggle-wifi();} toggle-sound => {root.toggle-sound();} close => {root.close-shade();}
     }

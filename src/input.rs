@@ -37,6 +37,7 @@ pub enum ClientEvent {
     Button(ButtonState),
 }
 enum Contact {
+    SideBar([f64; 2]),
     Navigation {
         tap_at: Option<[f64; 2]>,
     },
@@ -72,6 +73,7 @@ pub struct Input {
     contact: Option<Contact>,
     moved: bool,
     pub handle_top: f64,
+    pub side_status: bool,
     pub client_height: f64,
     pub redraw: bool,
     pub activity: bool,
@@ -106,6 +108,7 @@ impl Input {
             contact: None,
             moved: false,
             handle_top: 1.,
+            side_status: false,
             client_height: 1.,
             redraw: true,
             activity: false,
@@ -128,6 +131,9 @@ impl Input {
         let [l, t, w, h] = self.viewport;
         [(x - l) / w, (y - t) / h]
     }
+    fn top_shade_edge(&self, p: [f64; 2]) -> bool {
+        self.side_status && p[1] * self.height_dp < 8.
+    }
     fn over_app(&self, p: [f64; 2]) -> bool {
         (self
             .layers
@@ -147,7 +153,9 @@ impl Input {
             return;
         }
         self.moved = false;
-        self.contact = Some(if p[1] < 0. || self.shade.captures(p[1]) {
+        self.contact = Some(if self.side_status && !(0. ..=1.).contains(&p[0]) {
+            Contact::SideBar(p)
+        } else if p[1] < 0. || self.top_shade_edge(p) || self.shade.captures(p[1]) {
             let open = self.shade.position >= 0.99;
             self.client_events.push(ClientEvent::Leave);
             self.shade.begin(p[1], now);
@@ -184,6 +192,7 @@ impl Input {
     }
     fn motion(&mut self, p: [f64; 2], now: Instant) {
         let start = match self.contact {
+            Some(Contact::SideBar(start)) => start,
             Some(Contact::Shade { start, .. }) => {
                 self.shade.motion(p[1]);
                 start
@@ -230,6 +239,25 @@ impl Input {
     fn up(&mut self, now: Instant) {
         let p = self.pointer;
         match self.contact.take() {
+            Some(Contact::SideBar(start)) => {
+                let inward = (p[0] - start[0]) * if start[0] < 0. { 1. } else { -1. };
+                if !self.moved {
+                    if self.shade.position > 0. {
+                        self.shade.close(now);
+                    } else {
+                        self.shade.open(now);
+                    }
+                } else if inward > 0.15
+                    && (p[1] - start[1]).abs() < 0.10
+                    && self.lift.active_index().is_some()
+                    && self.shade.position == 0.
+                    && self.drawer.position == 0.
+                {
+                    self.client_events.push(ClientEvent::Back(
+                        (self.touch_time_us.unwrap_or(0) / 1000) as u32,
+                    ));
+                }
+            }
             Some(Contact::Shade { open, .. }) => {
                 self.shade.end(p[1], now);
                 if open && !self.moved && p[1] >= 0. {
@@ -317,6 +345,7 @@ impl Input {
                     || !self.app_slots.is_empty()
                     || (self.contact.is_none()
                         && self.touch_slot.is_none()
+                        && !self.top_shade_edge(p)
                         && self.over_app(p)
                         && p[1] < self.handle_top)
                 {
@@ -514,6 +543,30 @@ impl Input {
 mod tests {
     use super::*;
 
+    #[test]
+    fn side_bar_tap_opens_shade_and_an_inward_swipe_sends_back() {
+        let now = Instant::now();
+        for (start, end) in [(-0.02, 0.3), (1.02, 0.7)] {
+            let mut input = Input::new();
+            input.side_status = true;
+            input.height_dp = 411.;
+            input.lift.reconcile(1, 0.);
+            input.pointer = [start, 0.5];
+            input.down(input.pointer, now);
+            input.up(now);
+            input.shade.tick(now + Duration::from_secs(1));
+            assert_eq!(input.shade.position, 1.);
+            input.shade = Sheet::default();
+            input.down(input.pointer, now);
+            input.pointer = [end, 0.51];
+            input.motion(input.pointer, now);
+            input.up(now);
+            assert!(matches!(
+                input.client_events.as_slice(),
+                [ClientEvent::Back(_)]
+            ));
+        }
+    }
     #[test]
     fn a_tap_beside_the_handle_reaches_the_app_but_a_bottom_swipe_does_not() {
         let now = Instant::now();

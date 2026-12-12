@@ -33,6 +33,7 @@ pub struct Panel {
     pub app: Rect,
     pub pixels_per_logical: f64,
     pub status: Rect,
+    pub side_status: bool,
     pub clock: Rect,
     pub indicators: Rect,
     pub handle: Rect,
@@ -58,7 +59,7 @@ impl Panel {
         };
         (self.app.size.h - nav.max(self.layer_inset)).max(1)
     }
-    pub fn new(size: Size<i32, Physical>, rotation: Rotation) -> Self {
+    pub fn new(size: Size<i32, Physical>, rotation: Rotation, beside_camera: bool) -> Self {
         let (w, h) = (size.w, size.h);
         let landscape = matches!(rotation, Rotation::Right | Rotation::Left);
         let (native_w, native_h) = if landscape {
@@ -100,7 +101,8 @@ impl Panel {
         let safe = project(653, 0, 798, 144);
         let density = DEVICE_SCALE * scale;
         let dp = |v: f64| (v * density).round() as i32;
-        let bar_h = dp(32.).max(if rotation == Rotation::Upright {
+        let side_status = landscape && beside_camera;
+        let bar_h = if side_status { 0 } else { dp(32.) }.max(if rotation == Rotation::Upright {
             safe.size.h
         } else {
             0
@@ -132,6 +134,23 @@ impl Panel {
         let icons_w = dp(102.).min((w - margin - icons_start).max(0));
         let handle_w = dp(100.).clamp(1, w.max(1));
         let handle_h = dp(4.).max(1);
+        let (status, clock, indicators) = if side_status {
+            let x = if left > 0 { 0 } else { w - right };
+            let width = left + right;
+            let group_w = dp(40.).min(width);
+            let start = x + (width - group_w) / 2;
+            (
+                rect(x, 0, width, h),
+                rect(start, margin, group_w, dp(40.)),
+                rect(start, h - margin - dp(64.), group_w, dp(64.)),
+            )
+        } else {
+            (
+                rect(0, 0, w, bar_h),
+                rect(margin, mid_y, clock_w, dp(32.)),
+                rect(w - margin - icons_w, mid_y, icons_w, dp(32.)),
+            )
+        };
         Self {
             output_size: size,
             navigation_height: dp(24.),
@@ -143,9 +162,10 @@ impl Panel {
                 (w - left - right).max(1),
                 (h - bar_h - bottom).max(1),
             ),
-            status: rect(0, 0, w, bar_h),
-            clock: rect(margin, mid_y, clock_w, dp(32.)),
-            indicators: rect(w - margin - icons_w, mid_y, icons_w, dp(32.)),
+            side_status,
+            status,
+            clock,
+            indicators,
             handle: rect(
                 (w - handle_w) / 2,
                 h - bottom - handle_h - dp(9.),
@@ -160,8 +180,23 @@ impl Panel {
 mod tests {
     use super::*;
     #[test]
+    fn side_bar_reclaims_the_top_inset_in_both_landscape_directions() {
+        for rotation in [Rotation::Right, Rotation::Left] {
+            let size = (3120, 1440).into();
+            let top = Panel::new(size, rotation, false);
+            let side = Panel::new(size, rotation, true);
+            assert_eq!(top.app.size.w, side.app.size.w);
+            assert_eq!(side.client_height(false) - top.client_height(false), 112);
+            assert_eq!(side.handle, top.handle);
+            for item in [side.clock, side.indicators, side.camera] {
+                assert!(side.status.contains_rect(item));
+            }
+            assert!(!side.app.overlaps(side.status));
+        }
+    }
+    #[test]
     fn native_and_fractional_rotated_outputs() {
-        let p = Panel::new((1440, 3120).into(), Rotation::Upright);
+        let p = Panel::new((1440, 3120).into(), Rotation::Upright, true);
         assert_eq!(p.camera, rect(677, 29, 86, 86));
         assert_eq!(p.app.loc.y, 144);
         for r in [
@@ -175,7 +210,7 @@ mod tests {
             } else {
                 (411, 891)
             };
-            let p = Panel::new(size.into(), r);
+            let p = Panel::new(size.into(), r, true);
             for item in [p.clock, p.indicators, p.handle, p.app] {
                 assert!(item.intersection(p.camera).is_none());
             }

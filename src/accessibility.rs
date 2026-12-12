@@ -83,7 +83,9 @@ impl View {
         let p = self.panel;
         let (x, y) = ((r.x0 + r.x1) / 2., (r.y0 + r.y1) / 2.);
         let xy = |x: i32, y: i32| (f64::from(x), f64::from(y));
-        let (dx, dy) = if y < 32. * a.scale && x < 198. * a.scale {
+        let (dx, dy) = if y < (if p.side_status { 64. } else { 32. }) * a.scale
+            && x < 198. * a.scale
+        {
             if x < 80. * a.scale {
                 xy(p.clock.loc.x, p.clock.loc.y)
             } else {

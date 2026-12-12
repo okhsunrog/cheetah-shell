@@ -79,3 +79,21 @@ pub fn request(change: Option<Toggle>) -> Receiver<Settings> {
     });
     rx
 }
+
+pub fn load_side_bar() -> bool {
+    let path = crate::shell_ui::config_file("landscape-status-bar");
+    path.and_then(|p| std::fs::read_to_string(p).ok())
+        .is_none_or(|value| value.trim() != "top")
+}
+
+pub fn save_side_bar(beside_camera: bool) -> anyhow::Result<()> {
+    use std::io::Write;
+    let path = crate::shell_ui::config_file("landscape-status-bar")
+        .ok_or_else(|| anyhow::anyhow!("missing configuration directory"))?;
+    let dir = path.parent().unwrap();
+    std::fs::create_dir_all(dir)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    writeln!(tmp, "{}", if beside_camera { "camera" } else { "top" })?;
+    tmp.persist(path)?;
+    Ok(())
+}

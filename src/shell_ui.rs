@@ -27,6 +27,7 @@ use crate::{input::Layer, launcher::App, panel::Panel, settings::Toggle};
 #[derive(Clone, Copy, PartialEq)]
 pub struct Atlas {
     pub scale: f64,
+    pub side_status: bool,
     pub width: i32,
     pub height: i32,
     pub pw: i32,
@@ -42,6 +43,7 @@ impl Atlas {
         let top = (292. * scale).ceil() as i32;
         let (shade_x, shade_y) = if pw < ph { (pw, top) } else { (0, top + ph) };
         Self {
+            side_status: p.side_status,
             scale,
             width: (shade_x + pw)
                 .max(pw.max((240. * scale).ceil() as i32) + (286. * scale).ceil() as i32),
@@ -67,6 +69,7 @@ pub enum Action {
     Pin(usize),
     Expand,
     Rotate,
+    ToggleBar,
     Toggle(Toggle),
     Close,
 }
@@ -205,6 +208,7 @@ pub fn render_bar(
         on!(on_search(_query) => Action::Search);
         on!(on_turn(n) => Action::Page(n));
         on!(on_launch(i) => Action::Launch(i as usize));
+        on!(on_toggle_bar() => Action::ToggleBar);
         on!(on_toggle_rotation() => Action::Rotate);
         on!(on_toggle_wifi() => Action::Toggle(Toggle::Wifi));
         on!(on_toggle_sound() => Action::Toggle(Toggle::Sound));
@@ -329,6 +333,7 @@ fn read_pins(path: &Path) -> std::io::Result<Vec<String>> {
 }
 fn apply_status(bar: &GestureBar, status: &crate::status::Status) {
     bar.set_date(chrono::Local::now().format("%d.%m.%Y").to_string().into());
+    bar.set_stacked_clock(status.clock.replace(':', "\n").into());
     bar.set_clock(status.clock.as_str().into());
     bar.set_capacity(status.battery);
     bar.set_charging(status.charging);
@@ -362,6 +367,7 @@ impl ShellUi {
         self.adapter.window.dispatch_event(WindowEvent::Resized {
             size: self.adapter.size().to_logical(a.scale as f32),
         });
+        self.bar.set_side_status(a.side_status);
         self.bar.set_page_w(logical(a.pw));
         self.bar.set_page_h(logical(a.ph));
         self.bar.set_page_y(logical(a.top));

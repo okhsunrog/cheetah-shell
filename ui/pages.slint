@@ -91,6 +91,7 @@ export component ShadePage inherits Rectangle {
     in property <string> network; in property <string> sound;
     in property <bool> radio; in property <bool> audible;
     in property <string> message;
+    in property <bool> beside-camera; callback toggle-bar();
     in property <bool> rotation-locked; callback toggle-rotation();
     callback toggle-wifi(); callback toggle-sound(); callback close();
     background: Theme.surface;
@@ -111,7 +112,17 @@ export component ShadePage inherits Rectangle {
         Text { text: root.rotation-locked ? "Автоповорот выключен" : "Автоповорот включён"; horizontal-alignment: center; vertical-alignment: center; color: root.rotation-locked ? Theme.on-surface : #102b30; }
         TouchArea { clicked => { root.toggle-rotation(); } }
     }
-    Text { x: root.pad; y: rotate.y + rotate.height + 18px; text: "Уведомления"; color: #e4efe9; font-size: 18px; font-weight: 600; }
-    Text { x: root.pad; y: rotate.y + rotate.height + 46px; text: root.message == "" ? "Уведомлений пока нет" : root.message; color: #a3bab9; font-size: 14px; }
+    placement := Rectangle {
+        x: root.pad; y: rotate.y + rotate.height + 8px; width: tiles.width; height: 44px;
+        background: Theme.surface-container; border-radius: Theme.corner-medium;
+        accessible-role: button; accessible-label: label.text; accessible-action-default => {root.toggle-bar();}
+        label := Text {
+            text: "Панель в альбомном режиме · " + (root.beside-camera ? "У камеры" : "Сверху");
+            horizontal-alignment: center; vertical-alignment: center; color: Theme.on-surface;
+        }
+        TouchArea { clicked => {root.toggle-bar();} }
+    }
+    Text { x: root.pad; y: placement.y + placement.height + 12px; text: "Уведомления"; color: #e4efe9; font-size: 18px; font-weight: 600; }
+    Text { x: root.pad; y: placement.y + placement.height + 36px; text: root.message == "" ? "Уведомлений пока нет" : root.message; color: #a3bab9; font-size: 14px; }
     TouchArea { x: (parent.width - 100px)/2; y: parent.height - 50px; width: 100px; height: 50px; clicked => { root.close(); } }
 }
