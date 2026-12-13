@@ -17,6 +17,8 @@ export struct ScreenPrefs {
     hdr: int, intensity: int, hz: int, density: int, depth: int, reduced: int,
 }
 export global Preferences {
+    in property <bool> wake-screen;
+    callback toggle-wake-screen();
     in-out property <ScreenPrefs> screen;
     in-out property <bool> calibrated;
     in-out property <int> depth;
@@ -320,6 +322,12 @@ export component SettingsPage inherits Rectangle {
                     accessible-value: "\{Preferences.screen.brightness}%";
                     accessible-action-increment => { Preferences.screen.brightness = min(100, Preferences.screen.brightness + 5); }
                     accessible-action-decrement => { Preferences.screen.brightness = max(1, Preferences.screen.brightness - 5); }
+                }
+                Row {
+                    title: @tr("Swipe to unlock");
+                    subtitle: Preferences.wake-screen ? @tr("On startup and wake") : @tr("Open session directly");
+                    toggle: true; checked: Preferences.wake-screen;
+                    clicked => { Preferences.toggle-wake-screen(); }
                 }
                 Row { title: @tr("Adaptive brightness"); toggle: true; checked: Preferences.screen.auto == 1;
                     clicked => { Preferences.screen.auto = 1 - Preferences.screen.auto; } }

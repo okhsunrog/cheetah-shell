@@ -149,6 +149,33 @@ pub fn request(change: Option<Toggle>) -> Receiver<Settings> {
     rx
 }
 
+pub fn load_wake_screen(native: bool) -> bool {
+    if !native && std::env::var_os("CHEETAH_COVER").is_some() {
+        return true;
+    }
+    let value = crate::shell_ui::config_file("wake-screen")
+        .and_then(|path| std::fs::read_to_string(path).ok());
+    wake_screen_enabled(value.as_deref(), native)
+}
+
+fn wake_screen_enabled(value: Option<&str>, native: bool) -> bool {
+    match value.map(str::trim) {
+        Some("0") => false,
+        Some("1") => true,
+        _ => native,
+    }
+}
+
+#[test]
+fn wake_screen_defaults_and_saved_values() {
+    for native in [true, false] {
+        assert_eq!(wake_screen_enabled(None, native), native);
+        assert_eq!(wake_screen_enabled(Some("bad"), native), native);
+        assert!(!wake_screen_enabled(Some("0\n"), native));
+        assert!(wake_screen_enabled(Some("1\n"), native));
+    }
+}
+
 pub fn load_side_bar() -> bool {
     let path = crate::shell_ui::config_file("landscape-status-bar");
     path.and_then(|p| std::fs::read_to_string(p).ok())

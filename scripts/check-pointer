@@ -311,6 +311,17 @@ grim -o HEADLESS-1 "$artifacts/display.png"
 printf '%s\n' '80 302' press '310 302' >&3
 await_frame settings-brightness network 221,302
 echo release >&3
+# A nested session starts without the cover. Both switch positions persist.
+for value in 1 0; do
+    tap 180 380
+    for ((i=0;i<80;i++)); do
+        grep -qsx "$value" "$XDG_CONFIG_HOME/cheetah-shell/wake-screen" && break
+        sleep .04
+    done
+    grep -qx "$value" "$XDG_CONFIG_HOME/cheetah-shell/wake-screen"
+    sleep .2
+    grim -o HEADLESS-1 "$artifacts/wake-screen-$value.png"
+done
 tap 32 64
 await_frame after-display wifi-icon 30,125
 tap 135 285
