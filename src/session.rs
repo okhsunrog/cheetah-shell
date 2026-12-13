@@ -293,6 +293,20 @@ impl Session {
                         }
                     }
                 }
+                Action::ToggleWakeScreen => {
+                    let next = !input.wake_screen;
+                    match settings::save_option("wake-screen", if next { "1" } else { "0" }) {
+                        Ok(()) => {
+                            input.wake_screen = next;
+                            ui.bar.global::<Preferences>().set_wake_screen(next);
+                            ui.bar.set_settings_error(SettingsError::None);
+                        }
+                        Err(e) => {
+                            tracing::warn!(%e, "saving wake screen preference");
+                            ui.bar.set_settings_error(SettingsError::Update);
+                        }
+                    }
+                }
                 Action::ToggleBar => {
                     let next = !self.beside_camera;
                     match settings::save_side_bar(next) {

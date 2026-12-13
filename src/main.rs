@@ -298,12 +298,15 @@ fn main() -> Result<()> {
             )
             .map_err(|e| anyhow!(e.error))?;
     }
-    let mut input = Input::new();
+    let wake_screen = settings::load_wake_screen(native);
+    let mut input = Input::new(wake_screen);
+    bar.bar
+        .global::<shell_ui::Preferences>()
+        .set_wake_screen(wake_screen);
     let mut notices = notifications::Hub::new(
         &handle,
         native || std::env::var_os("CHEETAH_NOTIFICATIONS").is_some(),
     )?;
-    input.covered = native || std::env::var_os("CHEETAH_COVER").is_some();
     let mut covered = false;
     #[cfg(feature = "phone")]
     let mut feedback = native.then(haptics::Haptics::connect).flatten();
@@ -377,7 +380,6 @@ fn main() -> Result<()> {
         }
         if std::mem::take(&mut input.power_toggle) {
             if !input.dark && !server.lock.held() {
-                input.covered = true;
                 input.volume_until = None;
                 input.cancel(Instant::now());
                 input.events.clear();
@@ -393,7 +395,7 @@ fn main() -> Result<()> {
             }
             backend.toggle_power();
             frames.borrow_mut().invalidate();
-            input.dark = !input.dark;
+            input.toggle_screen_power(server.lock.held());
             scheduler.invalidate();
         }
         server.lock.confirm_shown(frames.borrow().shown_id());

@@ -158,13 +158,24 @@ access to fingerprint illumination.
 
 ## Wake screen, sound and notifications
 
-The native session starts behind a swipe screen. Power turns off the
-display and puts the same screen in front of the current session on wake.
-Swipe up at least 68 logical pixels to enter. The cover consumes contacts,
-drops client focus, disables direct scanout and shows a notification count
-without message contents. It does not authenticate the user. Anyone with
-physical access can swipe it away. The independent ext-session-lock path
-continues to require an unlock from the protocol owner.
+**Settings → Display → Swipe to unlock** controls the built-in cover
+at startup and on wake. The native session enables it by default. Turn
+it off to start on Home and resume the current app or Home on wake.
+The change applies to the next Power cycle without restarting the shell.
+Anyone who wakes the device can immediately see and use the session.
+
+The shell stores the preference in
+`$XDG_CONFIG_HOME/cheetah-shell/wake-screen` (normally
+`~/.config/cheetah-shell/wake-screen`). Use `0` to skip the cover and `1`
+to show it. Manual file edits take effect at the next shell start.
+Nested sessions default to off. Set `CHEETAH_COVER=1` to force the
+startup cover in a nested test.
+
+Swipe up at least 68 logical pixels to dismiss the cover. It consumes
+contacts, drops client focus, disables direct scanout and shows a
+notification count without message contents. It does not authenticate
+the user. The independent ext-session-lock path continues to require
+an unlock from the protocol owner regardless of this preference.
 
 Volume keys change the default output by five percentage points. Hold to
 repeat, drag the right-hand slider, or tap its speaker icon to mute. The

@@ -137,6 +137,7 @@ pub enum Action {
     Expand,
     Rotate,
     ToggleBar,
+    ToggleWakeScreen,
     Toggle(Toggle),
     Close,
 }
@@ -319,6 +320,7 @@ pub fn render_bar(
                 prefs.$name(move |$($arg),*| queue.borrow_mut().push($action));
             }};
         }
+        setting!(on_toggle_wake_screen() => Action::ToggleWakeScreen);
         setting!(on_show() => Action::Settings);
         setting!(on_leave() => Action::LeaveSettings);
         setting!(on_choose_language(language) => Action::Language(language));

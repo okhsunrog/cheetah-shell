@@ -138,6 +138,7 @@ pub struct Input {
     pub activity: bool,
     pub access: Vec<crate::accessibility::Event>,
     pub locked: bool,
+    pub wake_screen: bool,
     pub covered: bool,
     pub dark: bool,
     pub pull: f64,
@@ -153,7 +154,7 @@ pub struct Input {
     pub close: bool,
 }
 impl Input {
-    pub fn new() -> Self {
+    pub fn new(wake_screen: bool) -> Self {
         Self {
             cards: Default::default(),
             reload_edges: false,
@@ -186,7 +187,8 @@ impl Input {
             activity: false,
             access: vec![],
             locked: false,
-            covered: false,
+            wake_screen,
+            covered: wake_screen,
             dark: false,
             pull: 0.,
             volume_until: None,
@@ -210,6 +212,19 @@ impl Input {
         let [l, t, w, h] = self.viewport;
         [(x - l) / w, (y - t) / h]
     }
+    pub fn toggle_screen_power(&mut self, session_locked: bool) {
+        self.dark = !self.dark;
+        // Block desktop input while blank even when no swipe is required.
+        // An external session lock owns its own surfaces and unlock path.
+        if self.dark {
+            if !session_locked {
+                self.covered = true;
+            }
+        } else {
+            self.covered &= self.wake_screen;
+        }
+    }
+
     fn top_shade_edge(&self, p: [f64; 2]) -> bool {
         self.side_status && p[1] * self.height_dp < 8.
     }
@@ -950,7 +965,7 @@ mod tests {
     #[test]
     fn home_routes_the_bottom_edge_to_overview_and_the_workspace_to_all_apps() {
         let t = Instant::now();
-        let mut input = Input::new();
+        let mut input = Input::new(false);
         input.height_dp = 850.;
         input.handle_top = 0.96;
         input.handle_x = [0.35, 0.65];
@@ -985,7 +1000,7 @@ mod tests {
                     (0.25, 50., false, false),
                     (0., 90., false, true),
                 ] {
-                    let mut input = Input::new();
+                    let mut input = Input::new(false);
                     input.height_dp = height;
                     input.handle_top = 1. - 34. / height;
                     input.handle_x = [0.30, 0.70];
@@ -1024,7 +1039,7 @@ mod tests {
     #[test]
     fn tapping_the_handle_dismisses_only_the_shade() {
         let t = Instant::now();
-        let mut input = Input::new();
+        let mut input = Input::new(false);
         input.height_dp = 850.;
         input.handle_top = 0.96;
         input.handle_x = [0.3, 0.7];
@@ -1050,7 +1065,7 @@ mod tests {
                     (40., 260., false, 1.),
                     (height * 0.215, 260., false, 1.),
                 ] {
-                    let mut input = Input::new();
+                    let mut input = Input::new(false);
                     input.height_dp = height;
                     input.handle_top = 1. - 34. / height;
                     input.lift.reconcile(count, 0.);
@@ -1082,7 +1097,7 @@ mod tests {
     fn side_bar_tap_opens_shade_and_an_inward_swipe_sends_back() {
         let now = Instant::now();
         for (start, end) in [(-0.02, 0.3), (1.02, 0.7)] {
-            let mut input = Input::new();
+            let mut input = Input::new(false);
             input.side_status = true;
             input.height_dp = 411.;
             input.lift.reconcile(1, 0.);
@@ -1105,7 +1120,7 @@ mod tests {
     #[test]
     fn a_tap_beside_the_handle_reaches_the_app_but_a_bottom_swipe_does_not() {
         let now = Instant::now();
-        let mut input = Input::new();
+        let mut input = Input::new(false);
         input.lift.reconcile(1, 0.);
         input.handle_top = 0.96;
         input.handle_x = [0.35, 0.65];
@@ -1136,7 +1151,7 @@ mod tests {
     #[test]
     fn pressing_in_content_immediately_delivers_motion_and_button_and_cancel_releases_it() {
         let now = Instant::now();
-        let mut input = Input::new();
+        let mut input = Input::new(false);
         input.lift.reconcile(1, 0.);
         input.pointer = [0.9, 0.8];
         input.down(input.pointer, now);
@@ -1156,8 +1171,35 @@ mod tests {
 }
 
 #[test]
+fn wake_screen_policy_applies_at_start_and_after_power_cycles() {
+    for enabled in [false, true] {
+        let mut input = Input::new(enabled);
+        assert_eq!(input.covered, enabled);
+        for next in [enabled, !enabled] {
+            input.covered = false; // Swipe completed.
+            input.wake_screen = next;
+            assert!(!input.covered);
+            input.toggle_screen_power(false);
+            assert!(input.dark && input.covered);
+            input.toggle_screen_power(false);
+            assert!(!input.dark);
+            assert_eq!(input.covered, next);
+        }
+    }
+}
+
+#[test]
+fn power_cannot_unlock_an_external_locker() {
+    let mut input = Input::new(false);
+    input.locked = true;
+    input.toggle_screen_power(true);
+    input.toggle_screen_power(true);
+    assert!(input.locked && !input.covered && !input.dark);
+}
+
+#[test]
 fn cover_consumes_taps_and_rejects_short_or_sideways_swipes() {
-    let mut input = Input::new();
+    let mut input = Input::new(false);
     input.height_dp = 800.;
     input.light.width = 400.;
     input.covered = true;

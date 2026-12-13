@@ -148,6 +148,15 @@ msgstr "По датчику"
 msgid "Orientation locked"
 msgstr "Ориентация зафиксирована"
 
+msgid "Swipe to unlock"
+msgstr "Разблокировка свайпом"
+
+msgid "On startup and wake"
+msgstr "При запуске и пробуждении"
+
+msgid "Open session directly"
+msgstr "Сразу показывать рабочий экран"
+
 msgid "Status bar by camera"
 msgstr "Панель у камеры"
 
