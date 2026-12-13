@@ -1,12 +1,13 @@
 use crate::{input::Input, panel::Rotation};
 use anyhow::{Result, anyhow};
+use futures_lite::{StreamExt, future};
 use smithay::reexports::calloop::{LoopHandle, channel};
 
 #[zbus::proxy(
     interface = "net.hadess.SensorProxy",
     default_service = "net.hadess.SensorProxy",
     default_path = "/net/hadess/SensorProxy",
-    gen_async = false
+    gen_blocking = true
 )]
 trait Sensor {
     #[cfg(feature = "phone")]
@@ -33,32 +34,83 @@ pub fn listen(handle: &LoopHandle<'_, Input>) -> Result<()> {
         })
         .map_err(|e| anyhow!("register accelerometer: {e}"))?;
     std::thread::spawn(move || {
-        if let Err(e) = watch(tx) {
-            tracing::warn!(%e,"accelerometer unavailable");
+        while let Err(e) = future::block_on(watch(&tx)) {
+            tracing::warn!(%e, "accelerometer connection lost, retrying");
+            std::thread::sleep(std::time::Duration::from_secs(2));
         }
     });
     Ok(())
 }
-fn watch(tx: channel::Sender<Rotation>) -> Result<()> {
-    let bus = zbus::blocking::Connection::system()?;
-    let proxy = SensorProxy::new(&bus)?;
-    proxy.claim_accelerometer()?;
-    let changes = proxy.receive_accelerometer_orientation_changed();
-    let publish = |value: &str| -> Result<()> {
-        let orientation = match value {
-            "normal" => Rotation::Upright,
-            "left-up" => Rotation::Right,
-            "right-up" => Rotation::Left,
-            "bottom-up" => Rotation::Down,
-            _ => return Ok(()),
+async fn watch(tx: &channel::Sender<Rotation>) -> Result<()> {
+    let bus = zbus::Connection::system().await?;
+    watch_bus(&bus, |rotation| tx.send(rotation).is_ok()).await
+}
+
+async fn watch_bus(bus: &zbus::Connection, mut send: impl FnMut(Rotation) -> bool) -> Result<()> {
+    // The AoC can take several seconds to register SensorProxy. Subscribe
+    // before checking its name so we cannot miss it between check and wait.
+    let name = SensorProxy::builder(bus)
+        .cache_properties(zbus::proxy::CacheProperties::No)
+        .build()
+        .await?;
+    let mut owners = name.inner().receive_owner_changed().await?;
+    let dbus = zbus::fdo::DBusProxy::new(bus).await?;
+    let mut present = dbus
+        .name_has_owner(name.inner().destination().clone())
+        .await?;
+    loop {
+        let changed = async {
+            let owner = owners
+                .next()
+                .await
+                .ok_or_else(|| anyhow!("sensor bus disconnected"))?;
+            Ok::<_, anyhow::Error>(Some(owner.is_some()))
         };
-        tx.send(orientation).map_err(|_| anyhow!("session ended"))
-    };
-    publish(&proxy.accelerometer_orientation()?)?;
-    for change in changes {
-        publish(&change.get()?)?;
+        let next = if present {
+            future::or(changed, async {
+                follow(bus, &mut send).await?;
+                Ok(None)
+            })
+            .await?
+        } else {
+            changed.await?
+        };
+        match next {
+            Some(available) => present = available,
+            None => return Ok(()),
+        }
     }
-    Ok(())
+}
+
+// Claims and the cached orientation belong to a single owner.
+async fn follow(bus: &zbus::Connection, send: &mut impl FnMut(Rotation) -> bool) -> Result<()> {
+    let proxy = SensorProxy::new(bus).await?;
+    proxy.claim_accelerometer().await?;
+    let mut changes = proxy.receive_accelerometer_orientation_changed().await;
+    let mut value = proxy.accelerometer_orientation().await?;
+    if !publish(&value, send) {
+        return Ok(());
+    }
+    while let Some(change) = changes.next().await {
+        // zbus also emits the initial cached value on subscription.
+        let next = change.get().await?;
+        if next != value && !publish(&next, send) {
+            return Ok(());
+        }
+        value = next;
+    }
+    anyhow::bail!("orientation stream ended")
+}
+
+fn publish(value: &str, send: &mut impl FnMut(Rotation) -> bool) -> bool {
+    let orientation = match value {
+        "normal" => Rotation::Upright,
+        "left-up" => Rotation::Right,
+        "right-up" => Rotation::Left,
+        "bottom-up" => Rotation::Down,
+        _ => return true,
+    };
+    send(orientation)
 }
 
 #[cfg(feature = "phone")]
@@ -80,7 +132,7 @@ pub fn backlight() -> std::sync::mpsc::Sender<crate::shell_ui::ScreenPrefs> {
             };
             let sensor = bus
                 .as_ref()
-                .and_then(|b| SensorProxy::new(b).ok())
+                .and_then(|b| SensorProxyBlocking::new(b).ok())
                 .filter(|s| {
                     s.claim_light().is_ok() && s.light_level_unit().is_ok_and(|unit| unit == "lux")
                 });

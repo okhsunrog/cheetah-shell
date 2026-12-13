@@ -747,6 +747,7 @@ dependencies = [
  "evdev",
  "freedesktop-desktop-entry",
  "freedesktop-icons",
+ "futures-lite",
  "glow 0.18.0",
  "i-slint-core",
  "i-slint-renderer-femtovg",

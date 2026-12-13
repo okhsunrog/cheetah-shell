@@ -12,6 +12,7 @@ chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 evdev = { version = "0.13.2", optional = true }
 freedesktop-desktop-entry = "0.8.4"
 freedesktop-icons = "0.4.0"
+futures-lite = "2.6.1"
 glow = "0.18.0"
 i-slint-core = { version = "1.20.0", path = ".deps/slint/internal/core", default-features = false, features = ["accessibility-text"] }
 i-slint-renderer-femtovg = { version = "1.20.0", path = ".deps/slint/internal/renderers/femtovg", features = ["opengl"] }
