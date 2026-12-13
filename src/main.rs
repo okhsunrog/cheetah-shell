@@ -650,6 +650,7 @@ fn main() -> Result<()> {
             .then(|| 66. + f64::from(prefs.get_light_y() + prefs.get_scroll_y()));
         input.handle_top = 1. - gesture::NAVIGATION_HEIGHT_DP / input.height_dp;
         input.side_status = panel.side_status;
+        input.immersive = false;
         input.viewport = [
             panel.app.loc.x as f64 / size.w as f64,
             panel.app.loc.y as f64 / size.h as f64,
@@ -787,6 +788,7 @@ fn main() -> Result<()> {
             && input.opening.is_none()
             && input.shade.position == 0.
             && input.drawer.position == 0.;
+        input.immersive = immersive;
         // Leave hidden chrome pending while an immersive client owns the screen.
         if !immersive || input.overlays() {
             let revision = bar.revision;

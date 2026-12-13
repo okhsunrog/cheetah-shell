@@ -131,6 +131,7 @@ pub struct Input {
     moved: bool,
     pub handle_top: f64,
     pub side_status: bool,
+    pub immersive: bool,
     pub client_height: f64,
     pub requests: Requests,
     #[cfg(feature = "phone")]
@@ -180,6 +181,7 @@ impl Input {
             moved: false,
             handle_top: 1.,
             side_status: false,
+            immersive: false,
             client_height: 1.,
             requests: Requests::default(),
             #[cfg(feature = "phone")]
@@ -226,7 +228,14 @@ impl Input {
     }
 
     fn top_shade_edge(&self, p: [f64; 2]) -> bool {
-        self.side_status && p[1] * self.height_dp < 8.
+        if self.immersive {
+            // content() uses the normal work area, even for pixels above it.
+            // Measure the shade gesture from the physical top of the output.
+            let [_, top, _, height] = self.viewport;
+            (p[1] + top / height) * self.height_dp < 8.
+        } else {
+            p[1] < 0. || (self.side_status && p[1] * self.height_dp < 8.)
+        }
     }
     #[cfg(feature = "phone")]
     pub fn touching(&self) -> bool {
@@ -309,6 +318,17 @@ impl Input {
         if self.covered || self.dark || self.audio_hit(p) || self.banner_hit(p) {
             return false;
         }
+        if self.immersive {
+            // Keep the original point for Server::pixel, which undoes content().
+            // Only the hit bounds expand into the hidden status and camera insets.
+            let [left, top, width, height] = self.viewport;
+            return self.lift.active_index().is_some()
+                && !self.settings_active()
+                && self.drawer.position == 0.
+                && self.shade.position == 0.
+                && (0. ..=1.).contains(&(left + p[0] * width))
+                && (0. ..=1.).contains(&(top + p[1] * height));
+        }
         (self
             .layers
             .iter()
@@ -380,7 +400,8 @@ impl Input {
             return;
         }
         self.moved = false;
-        self.contact = Some(if self.side_status && !(0. ..=1.).contains(&p[0]) {
+        let side_bar = self.side_status && !self.immersive;
+        self.contact = Some(if side_bar && !(0. ..=1.).contains(&p[0]) {
             Contact::SideBar(p)
         } else if p[1] >= self.handle_top && (self.drawer.position > 0. || self.shade.position > 0.)
         {
@@ -399,7 +420,7 @@ impl Input {
             Contact::Light {
                 preview: self.shade.position >= 0.99,
             }
-        } else if p[1] < 0. || self.top_shade_edge(p) || self.shade.captures(p[1]) {
+        } else if self.top_shade_edge(p) || self.shade.captures(p[1]) {
             let open = self.shade.position >= 0.99;
             self.client_events.push(ClientEvent::Leave);
             self.shade.begin(p[1], now);
@@ -961,6 +982,47 @@ impl Input {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fullscreen_search_receives_taps_below_the_shade_gesture() {
+        use crate::panel::{Panel, Rotation};
+        let panel = Panel::new((1440, 3120).into(), Rotation::Upright, false);
+        let mut input = Input::new(false);
+        input.lift.reconcile(1, 0.);
+        input.height_dp = f64::from(panel.app.size.h) / panel.pixels_per_logical;
+        input.viewport = [
+            0.,
+            f64::from(panel.app.loc.y) / 3120.,
+            1.,
+            f64::from(panel.app.size.h) / 3120.,
+        ];
+        let search = input.content(1048. / 1440., 73. / 3120.);
+        assert!(search[1] < 0.);
+        assert!(input.top_shade_edge(search) && !input.over_app(search));
+        input.immersive = true;
+        assert!(input.over_app(search) && !input.top_shade_edge(search));
+        assert!(input.top_shade_edge(input.content(0.5, 12. / 3120.)));
+        input.down(search, Instant::now());
+        assert!(matches!(input.contact, Some(Contact::Client)));
+        assert_eq!(input.shade.position, 0.);
+    }
+
+    #[test]
+    fn hidden_side_status_strip_is_part_of_the_fullscreen_client() {
+        for left in [true, false] {
+            let mut input = Input::new(false);
+            input.lift.reconcile(1, 0.);
+            input.side_status = true;
+            input.height_dp = 411.;
+            input.viewport = [if left { 0.05 } else { 0. }, 0., 0.95, 1.];
+            let p = input.content(if left { 0.02 } else { 0.98 }, 0.5);
+            assert!(!input.over_app(p));
+            input.immersive = true;
+            assert!(input.over_app(p));
+            input.down(p, Instant::now());
+            assert!(matches!(input.contact, Some(Contact::Client)));
+        }
+    }
 
     #[test]
     fn home_routes_the_bottom_edge_to_overview_and_the_workspace_to_all_apps() {
