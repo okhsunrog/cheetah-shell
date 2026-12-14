@@ -80,6 +80,56 @@ Desktop apps get a 24 logical-pixel bottom inset by default. To let a window ext
 
 [Pixel 7 Pro measurements and reproduction commands](docs/pixel-render-bench.md) cover Smithay GLES and Vulkan composition, the five Slint drawer renderer configurations and the live shell. Use `cheetah-shell --fullscreen` for an interactive nested session on a physical display.
 
+## Gesture playground
+
+Run `nix develop -c just playground` on a desktop. The nested compositor starts
+two sample windows. Drag with the left mouse button to emulate one touch
+contact. The window title shows playback speed and the current lift, row,
+drawer and shade positions. Lift travels from 0 (application) through 1
+(overview) to 2 (home).
+
+| Key | Action |
+| --- | --- |
+| F1 | Go home |
+| F2 | Open the app drawer |
+| F3 | Open quick settings |
+| F4 | Center the first card in overview |
+| F5 | Open the first task if available |
+| F6 | Pause or resume navigation and sheet animations |
+| F7 | Pause and advance by one 120 Hz interval |
+| F8 | Switch between quarter speed and normal playback, resuming motion |
+
+Try F6, F3, then several F7 presses to inspect the top panel as it opens.
+The motion clock affects gestures and settling. Client frames, Slint timers,
+Wayland timestamps and output scheduling continue in real time. Direct
+manipulation remains available while paused.
+
+Use `--playground` after an optional `--rotation 90` and before `-- PROGRAM`
+to inspect another client. This option only works on the nested backend.
+The launcher can focus existing tasks or open built-in Settings. Service
+commands, saving display preferences and launching additional programs from
+the drawer are disabled. An explicitly supplied program runs normally.
+
+## Behavioral tests
+
+```sh
+nix develop -c cargo test --locked --bin cheetah-shell server::fixture
+PROPTEST_CASES=10000 nix develop -c cargo test --locked --bin cheetah-shell input::sequences
+```
+
+The [Wayland fixture](src/server/fixture.rs) drives the production server and
+one client over a private socket pair. A single-pixel buffer and viewport
+supply window geometry without EGL. Tests decide when to commit a surface,
+reject a submission and confirm a frame. They inspect events at the client.
+The fixture bypasses KMS, GPU imports, rendering and the main event loop.
+
+The [sequence generator](src/input/sequences.rs) exercises the touch router,
+card and sheet motion, changing window counts and cancellation across
+rotations. It checks contact ownership, valid indices and finite geometry
+after each operation. Avoid snapshotting incidental animation constants or
+unfinished UX choices. Keep a reduced failure as a regression case when
+its expected behavior is understood.
+
 ## Desktop checks
 
 Pass a directory for each run. Each check starts its own display, stores screenshots and logs in the requested directory, and tears down its session on exit.

@@ -96,7 +96,15 @@ fn main() -> Result<()> {
     } else {
         None
     };
+    let playground = args.peek().is_some_and(|s| s == "--playground");
+    if playground {
+        args.next();
+    }
     let native = args.peek().is_some_and(|s| s == "--drm");
+    ensure!(
+        !(native && playground),
+        "playground requires the nested backend"
+    );
     if native {
         args.next();
     }
@@ -302,14 +310,20 @@ fn main() -> Result<()> {
             )
             .map_err(|e| anyhow!(e.error))?;
     }
-    let wake_screen = settings::load_wake_screen(native);
+    let wake_screen = !playground && settings::load_wake_screen(native);
     let mut input = Input::new(wake_screen);
+    if playground {
+        input.playground = Some(input::Playground::new(Instant::now()));
+        tracing::info!(
+            "F1 Home · F2 Drawer · F3 Shade · F4 Overview · F5 App · F6 Pause/resume · F7 Step · F8 Slow/normal"
+        );
+    }
     bar.bar
         .global::<shell_ui::Preferences>()
         .set_wake_screen(wake_screen);
     let mut notices = notifications::Hub::new(
         &handle,
-        native || std::env::var_os("CHEETAH_NOTIFICATIONS").is_some(),
+        native || (!playground && std::env::var_os("CHEETAH_NOTIFICATIONS").is_some()),
     )?;
     let mut covered = false;
     #[cfg(feature = "phone")]
@@ -352,7 +366,7 @@ fn main() -> Result<()> {
                 backend.refresh(),
                 input.animating(&bar),
             ),
-            input.lift.hold_timeout(now),
+            input.hold_wait(now),
             capture.as_ref().map(|_| Duration::from_secs(1)),
             slint::platform::duration_until_next_timer_update(),
             notices.timeout(),
@@ -461,10 +475,12 @@ fn main() -> Result<()> {
             next_status = Instant::now() + Duration::from_secs(5);
         }
         let now = Instant::now();
-        let animate = backend.ready()
-            && input.animating(&bar)
-            && scheduler.sample_animation(now, backend.refresh());
+        let animate = input.take_step()
+            || backend.ready()
+                && input.animating(&bar)
+                && scheduler.sample_animation(now, backend.refresh());
         if animate {
+            let now = input.motion_time(now);
             input.drawer.tick(now);
             input.shade.tick(now);
         }
@@ -492,8 +508,8 @@ fn main() -> Result<()> {
         }
         notices.update(&mut input, &mut bar);
         let now = Instant::now();
-        if (animate || input.lift.hold_timeout(now) == Some(Duration::ZERO))
-            && input.lift.animate(now)
+        if (animate || input.hold_wait(now) == Some(Duration::ZERO))
+            && input.lift.animate(input.motion_time(now))
         {
             scheduler.request(Reason::Animation);
         }
@@ -547,7 +563,7 @@ fn main() -> Result<()> {
             input.light.value = (next.brightness as f64 - 1.) / 99.;
         }
         let rescaled = screen.density != next.density;
-        if saved != next && !input.sliding() {
+        if !playground && saved != next && !input.sliding() {
             if let Err(e) = settings::save_option("display", &display::encode(&next)) {
                 tracing::warn!(%e,"save display preferences");
             }
@@ -602,6 +618,13 @@ fn main() -> Result<()> {
                 scheduler.request(Reason::Layout);
             }
         }
+        if playground {
+            match &backend {
+                backend::Backend::Nested(nested) => input.update_title(nested.window()),
+                #[cfg(feature = "phone")]
+                backend::Backend::Phone(_) => unreachable!(),
+            }
+        }
         let mut requests = match scheduler.work(Instant::now(), backend.ready()) {
             Work::Idle => continue,
             Work::Callbacks => {
@@ -640,6 +663,7 @@ fn main() -> Result<()> {
                 != layout(size, next_rotation, session.beside_camera).pixels_per_logical
         {
             if size != output_size || rotation != next_rotation || rescaled {
+                input.cancel(input.motion_time(Instant::now()));
                 server.cancel_touch();
                 frames.borrow_mut().invalidate();
             }
@@ -746,7 +770,7 @@ fn main() -> Result<()> {
         }
         if !expanding && let Some(surface) = server.activation_target.as_ref() {
             if let Some(i) = surfaces.iter().position(|s| s == surface) {
-                input.lift.open_app(i, Instant::now());
+                input.lift.open_app(i, input.motion_time(Instant::now()));
                 input.drawer = Default::default();
                 server.activation_target = None;
             } else if !smithay::reexports::wayland_server::Resource::is_alive(surface) {

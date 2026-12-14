@@ -114,7 +114,11 @@ pub enum Touch {
     Cancel,
     Frame,
 }
+mod playground;
+pub use playground::Playground;
+
 pub struct Input {
+    pub playground: Option<Playground>,
     pub cards: crate::recents::Overlay,
     pub reload_edges: bool,
     pub light: Light,
@@ -166,6 +170,7 @@ pub struct Input {
 impl Input {
     pub fn new(wake_screen: bool) -> Self {
         Self {
+            playground: None,
             cards: Default::default(),
             reload_edges: false,
             light: Light::default(),
@@ -279,9 +284,8 @@ impl Input {
 
     pub fn animating(&self, ui: &crate::shell_ui::ShellUi) -> bool {
         !self.locked
-            && (self.lift.animating()
-                || self.drawer.animating()
-                || self.shade.animating()
+            && ((self.motion_running()
+                && (self.lift.animating() || self.drawer.animating() || self.shade.animating()))
                 || (self.settings_active() && ui.animating())
                 || self
                     .opening
@@ -763,6 +767,7 @@ impl Input {
         }
     }
     pub fn cancel(&mut self, now: Instant) {
+        self.reset_pointer();
         let shell = !matches!(self.contact, None | Some(Contact::Client));
         self.pull = 0.;
         self.client_events.push(ClientEvent::Leave);
@@ -815,7 +820,12 @@ impl Input {
             InputEvent::TouchFrame { .. } => (Touch::Frame, 0),
             _ => return,
         };
-        self.touch(sample, us, event_instant(us));
+        let now = if matches!(sample, Touch::Frame) {
+            Instant::now()
+        } else {
+            event_instant(us)
+        };
+        self.touch(sample, us, self.motion_time(now));
     }
     pub fn touch(&mut self, sample: Touch, us: u64, now: Instant) {
         if matches!(sample, Touch::Down(..) | Touch::Motion(..) | Touch::Up(_)) {
@@ -927,7 +937,8 @@ impl Input {
         }
     }
     pub fn handle(&mut self, event: WinitEvent) {
-        let now = Instant::now();
+        let wall = Instant::now();
+        let now = self.motion_time(wall);
         self.activity |= matches!(event, WinitEvent::Input(_));
         match event {
             WinitEvent::CloseRequested => self.close = true,
@@ -944,6 +955,46 @@ impl Input {
                 | InputEvent::TouchCancel { .. }
                 | InputEvent::TouchFrame { .. }),
             ) => self.touch_input(event),
+            WinitEvent::Input(InputEvent::Keyboard { event })
+                if self.playground.is_some()
+                    && matches!(
+                        event.logical_key,
+                        Key::Named(
+                            NamedKey::F1
+                                | NamedKey::F2
+                                | NamedKey::F3
+                                | NamedKey::F4
+                                | NamedKey::F5
+                                | NamedKey::F6
+                                | NamedKey::F7
+                                | NamedKey::F8
+                        )
+                    ) =>
+            {
+                if event.state() == KeyState::Pressed
+                    && let Key::Named(key) = event.logical_key
+                {
+                    self.playground_key(key, wall);
+                }
+            }
+            WinitEvent::Input(InputEvent::PointerMotionAbsolute { event })
+                if self.playground.is_some() =>
+            {
+                self.playground_pointer(
+                    Some([event.x_transformed(1), event.y_transformed(1)]),
+                    event.time(),
+                    None,
+                );
+            }
+            WinitEvent::Input(InputEvent::PointerButton { event })
+                if self.playground.is_some() && event.button_code() == 0x110 =>
+            {
+                self.playground_pointer(
+                    None,
+                    event.time(),
+                    Some(event.state() == ButtonState::Pressed),
+                );
+            }
             WinitEvent::Input(InputEvent::PointerMotionAbsolute { event })
                 if self.touch_slot.is_none() =>
             {

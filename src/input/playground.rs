@@ -1,0 +1,198 @@
+//! Nested-only inspection controls. The animation clock must not alter protocol,
+//! scheduler, service or hardware timestamps.
+use super::*;
+
+const STEP: Duration = Duration::from_nanos(8_333_333);
+
+pub struct Playground {
+    anchor: Instant,
+    motion: Instant,
+    paused: bool,
+    slow: bool,
+    step_pending: bool,
+    pointer: [f64; 2],
+    pressed: bool,
+    title: String,
+}
+
+impl Playground {
+    pub fn new(now: Instant) -> Self {
+        Self {
+            anchor: now,
+            motion: now,
+            paused: false,
+            slow: false,
+            step_pending: false,
+            pointer: [0.; 2],
+            pressed: false,
+            title: String::new(),
+        }
+    }
+
+    fn at(&self, wall: Instant) -> Instant {
+        if self.paused {
+            self.motion
+        } else {
+            let dt = wall.saturating_duration_since(self.anchor);
+            self.motion + if self.slow { dt / 4 } else { dt }
+        }
+    }
+
+    fn rebase(&mut self, wall: Instant) {
+        self.motion = self.at(wall);
+        self.anchor = wall;
+    }
+}
+
+impl Input {
+    pub fn motion_time(&self, now: Instant) -> Instant {
+        self.playground.as_ref().map_or(now, |p| p.at(now))
+    }
+
+    pub fn motion_running(&self) -> bool {
+        self.playground.as_ref().is_none_or(|p| !p.paused)
+    }
+
+    pub fn hold_wait(&self, wall: Instant) -> Option<Duration> {
+        if !self.motion_running() {
+            return None;
+        }
+        let wait = self.lift.hold_timeout(self.motion_time(wall))?;
+        Some(if self.playground.as_ref().is_some_and(|p| p.slow) {
+            wait * 4
+        } else {
+            wait
+        })
+    }
+
+    pub fn take_step(&mut self) -> bool {
+        self.playground
+            .as_mut()
+            .is_some_and(|p| std::mem::take(&mut p.step_pending))
+    }
+
+    pub fn update_title(&mut self, window: &smithay::reexports::winit::window::Window) {
+        let Some(p) = &mut self.playground else {
+            return;
+        };
+        let speed = if p.paused {
+            "paused"
+        } else if p.slow {
+            "¼×"
+        } else {
+            "1×"
+        };
+        let title = format!(
+            "Cheetah {speed} · lift {:.2} · row {:.2} · drawer {:.2} · shade {:.2}",
+            self.lift.progress, self.lift.row, self.drawer.position, self.shade.position
+        );
+        if title != p.title {
+            window.set_title(&title);
+            p.title = title;
+        }
+    }
+
+    pub(super) fn playground_key(&mut self, key: NamedKey, wall: Instant) -> bool {
+        use NamedKey::*;
+        let Some(p) = &mut self.playground else {
+            return false;
+        };
+        match key {
+            F6 | F7 | F8 => {
+                p.rebase(wall);
+                match key {
+                    F6 => p.paused = !p.paused,
+                    F7 => {
+                        p.paused = true;
+                        p.motion += STEP;
+                        p.step_pending = true;
+                    }
+                    _ => {
+                        p.slow = !p.slow;
+                        p.paused = false;
+                    }
+                }
+            }
+            F1 | F2 | F3 | F4 | F5 => {
+                let t = p.at(wall);
+                self.cancel(t);
+                self.shade = Default::default();
+                self.drawer = Default::default();
+                self.cards = Default::default();
+                match key {
+                    F1 => self.lift.go_home(t),
+                    F2 => self.drawer.open(t),
+                    F3 => self.shade.open(t),
+                    F4 => self.lift.center_card(0, t),
+                    _ if !self.lift.is_empty() => self.lift.open_app(0, t),
+                    _ => {}
+                }
+            }
+            _ => return false,
+        }
+        self.requests.request(Reason::Shell);
+        tracing::info!(?key, "playground");
+        true
+    }
+
+    pub(super) fn playground_pointer(
+        &mut self,
+        point: Option<[f64; 2]>,
+        us: u64,
+        pressed: Option<bool>,
+    ) {
+        let p = self.playground.as_mut().unwrap();
+        let slot = Some(i32::MAX as u32).into();
+        if let Some(point) = point {
+            p.pointer = point;
+        }
+        let sample = match pressed {
+            Some(true) if !p.pressed => {
+                p.pressed = true;
+                Touch::Down(slot, p.pointer)
+            }
+            Some(false) if p.pressed => {
+                p.pressed = false;
+                Touch::Up(slot)
+            }
+            None if p.pressed => Touch::Motion(slot, p.pointer),
+            _ => return,
+        };
+        let now = self.motion_time(event_instant(us));
+        self.touch(sample, us, now);
+        self.touch(Touch::Frame, us, now);
+    }
+
+    pub(super) fn reset_pointer(&mut self) {
+        if let Some(p) = &mut self.playground {
+            p.pressed = false;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn pause_step_and_resume_preserve_motion_time() {
+        let mut input = Input::new(false);
+        let start = Instant::now();
+        input.playground = Some(Playground::new(start));
+        let later = start + Duration::from_secs(10);
+        input.playground_key(NamedKey::F6, start);
+        input.playground_key(NamedKey::F3, start);
+        assert_eq!(input.motion_time(later), start);
+        assert!(input.hold_wait(later).is_none());
+        input.playground_key(NamedKey::F7, later);
+        assert!(input.take_step());
+        assert!(!input.take_step());
+        let next = input.motion_time(later);
+        assert_eq!(next, start + STEP);
+        input.shade.tick(next);
+        assert!(input.shade.position > 0.);
+        input.playground_key(NamedKey::F8, later);
+        assert_eq!(input.motion_time(later + STEP * 4), next + STEP);
+        input.playground_key(NamedKey::F8, later + STEP * 4);
+        assert_eq!(input.motion_time(later + STEP * 5), next + STEP * 2);
+    }
+}

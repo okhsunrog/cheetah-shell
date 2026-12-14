@@ -102,6 +102,7 @@ impl Session {
     ) -> bool {
         let now = Instant::now();
         use i_slint_core::input::TouchPhase;
+        let motion_now = input.motion_time(now);
         let mut motion = input.settings_active();
         let mut reuse = false;
         if !motion {
@@ -122,7 +123,15 @@ impl Session {
                     if phase == TouchPhase::Started {
                         self.list_drag = (p[1] * input.height_dp >= 66.).then_some((p, false));
                     }
-                    ui.settings_touch(p, phase, time);
+                    ui.settings_touch(
+                        p,
+                        phase,
+                        if input.playground.is_some() {
+                            now
+                        } else {
+                            time
+                        },
+                    );
                     if let Some((start, panned)) = &mut self.list_drag {
                         *panned |= phase == TouchPhase::Moved
                             && ui.bar.global::<Preferences>().get_scroll_y() != old_scroll;
@@ -186,6 +195,21 @@ impl Session {
         let actions = std::mem::take(&mut *ui.actions.borrow_mut());
         for action in actions {
             dirty = true;
+            if input.playground.is_some()
+                && !matches!(
+                    &action,
+                    Action::Settings
+                        | Action::LeaveSettings
+                        | Action::Search
+                        | Action::Page(_)
+                        | Action::Close
+                        | Action::Expand
+                        | Action::Card(_, CardAction::Menu | CardAction::Close)
+                        | Action::Launch(..)
+                )
+            {
+                continue;
+            }
             match action {
                 Action::Card(index, action) => {
                     let Some(card) = ui.headers.iter().find(|c| c.task == index) else {
@@ -198,7 +222,7 @@ impl Session {
                     if action == CardAction::Menu {
                         if selected != Some(index) {
                             input.cards.selected = Some(index);
-                            input.lift.center_card(index, now);
+                            input.lift.center_card(index, motion_now);
                         }
                     } else if selected == Some(index) {
                         match action {
@@ -223,7 +247,7 @@ impl Session {
                     }
                 }
                 Action::Settings => {
-                    input.show_settings(windows.len(), now);
+                    input.show_settings(windows.len(), motion_now);
                     if let Some(i) = ui
                         .apps
                         .iter()
@@ -232,7 +256,7 @@ impl Session {
                         ui.launched(i);
                     }
                 }
-                Action::LeaveSettings => input.lift.go_home(now),
+                Action::LeaveSettings => input.lift.go_home(motion_now),
                 Action::Language(language) => {
                     if let Err(e) = ui.change_language(language) {
                         tracing::warn!(%e, "switch shell language");
@@ -246,7 +270,7 @@ impl Session {
                 }
                 Action::Search => ui.update_page(0),
                 Action::Page(n) => ui.update_page(ui.bar.get_page() + n),
-                Action::Close => input.shade.close(now),
+                Action::Close => input.shade.close(motion_now),
                 Action::Sleep => {
                     if ui.bar.get_can_sleep() && input.shade.position >= 0.99 && !input.dark {
                         self.sleep_requested = true;
@@ -254,9 +278,9 @@ impl Session {
                 }
                 Action::Expand => {
                     if input.drawer.position >= 0.99 {
-                        input.drawer.close(now);
+                        input.drawer.close(motion_now);
                     } else {
-                        input.drawer.open(now);
+                        input.drawer.open(motion_now);
                     }
                 }
                 Action::Pin(i) => {
@@ -270,7 +294,7 @@ impl Session {
                     let i = tile.app_index as usize;
                     let app = &ui.apps[i];
                     if app.id == crate::launcher::SETTINGS_ID {
-                        input.show_settings(windows.len(), now);
+                        input.show_settings(windows.len(), motion_now);
                         ui.launched(i);
                     } else if let Some(index) = windows
                         .iter()
@@ -278,9 +302,9 @@ impl Session {
                     {
                         ui.launched(i);
                         input.drawer = Default::default();
-                        input.lift.open_app(index, now);
+                        input.lift.open_app(index, motion_now);
                         ui.bar.set_launch_notice(LaunchNotice::None);
-                    } else if input.opening.is_none() {
+                    } else if input.playground.is_none() && input.opening.is_none() {
                         let token = activation.create_external_token(None).0;
                         match app.launch(socket, token.as_str()) {
                             Ok(child) => {
@@ -368,6 +392,14 @@ impl Session {
             ui.bar.set_launch_notice(LaunchNotice::None);
             self.message_until = None;
             dirty = true;
+        }
+        if input.playground.is_some() {
+            self.pending.clear();
+            if dirty {
+                ui.invalidate_chrome();
+                ui.invalidate_settings();
+            }
+            return dirty || settings_only || pan;
         }
         let shown = input.shade.position > 0. || input.settings_active();
         if let Some(result) = self.settings.as_ref().map(Receiver::try_recv) {
