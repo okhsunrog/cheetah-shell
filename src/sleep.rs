@@ -11,13 +11,19 @@ fn value(path: &str, expected: &str) -> bool {
     fs::read_to_string(path).is_ok_and(|s| s.trim() == expected)
 }
 
+fn wireless_idle(state: &str, present: &str) -> bool {
+    matches!(state.trim(), "off" | "waiting") && present.trim() == "0"
+}
+
 fn available() -> bool {
     !Path::new("/sys/class/typec/port0-partner").exists()
         && value("/sys/class/power_supply/max77759-charger/online", "0")
         && value("/sys/class/power_supply/pca9468-charger/online", "0")
-        && value(
-            "/sys/class/power_supply/max77759-charger/device/wcin_state",
-            "off",
+        && wireless_idle(
+            &fs::read_to_string("/sys/class/power_supply/max77759-charger/device/wcin_state")
+                .unwrap_or_default(),
+            &fs::read_to_string("/sys/class/power_supply/p9412-wireless/present")
+                .unwrap_or_default(),
         )
 }
 
@@ -116,6 +122,18 @@ impl ManualSleep {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wireless_detection_allows_sleep_only_off_pad() {
+        for state in ["off", "waiting\n"] {
+            assert!(wireless_idle(state, "0\n"));
+            assert!(!wireless_idle(state, "1"));
+            assert!(!wireless_idle(state, ""));
+        }
+        for state in ["", "blocked", "charging", "buck"] {
+            assert!(!wireless_idle(state, "0"));
+        }
+    }
 
     #[test]
     fn power_and_dark_idle_never_arm_sleep() {
