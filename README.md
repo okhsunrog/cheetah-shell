@@ -66,7 +66,7 @@ PNG captures are 1440×3120. MP4 samples the center pixel of each 3×3 block at 
 
 Open Settings from All Apps or the gear in the shade. It has a single card in recents. The icon can be pinned like any other launcher entry. Swipe in from a side or use the back arrow to return to the previous section. On the desktop, Escape also goes back.
 
-Wi-Fi lists nearby networks and saved connections through NetworkManager. Select a network and confirm to connect. New networks support open, WPA/WPA2 Personal and SAE connections. Sound controls mute, the volume of the default output and the default output selection. Display controls automatic rotation and landscape status bar placement. Battery and device details are read-only. Rows marked “In development” are placeholders.
+Wi-Fi lists nearby networks and saved connections through NetworkManager. Select a network and confirm to connect. New networks support open, WPA/WPA2 Personal and SAE connections. Sound controls mute, the volume of the default output and the default output selection. Display controls automatic rotation and landscape status bar placement. Device details are read-only. [Battery](docs/battery.md) shows live power and health data, selects a power profile and controls charging on Cheetah. Rows marked “In development” are placeholders.
 
 Settings → System → Shell language switches between the system default, English and Russian. The selection applies immediately and persists in `$XDG_CONFIG_HOME/cheetah-shell/language` (default `~/.config/cheetah-shell/language`). It affects the shell and launcher names. Applications inherit the session environment.
 
@@ -106,7 +106,7 @@ nix develop -c cargo clippy --locked --all-targets -- -D warnings
 
 The nested output advertises its scale through wl_output and fractional-scale-v1. Windows with a minimum size wider than the phone receive a larger logical work area with the same aspect ratio and a corresponding surface scale. Window placement and hit testing use the xdg window geometry.
 
-App content receives native Wayland touch and keyboard events. A desktop mouse uses the same shell gestures. The shell starts Squeekboard on its own socket for text-input-v3 clients. Swipe inward from either edge for Back. The default key is Escape. Set `CHEETAH_BACK_KEY=Alt+Left` for browser-style navigation. The quick-settings rotation tile freezes the current orientation. A short Power press only toggles the display. On the phone, tap Sleep in quick settings to request suspend through logind after the panel turns off. Disconnect USB and stop wireless charging first. The volume buttons change the default sink.
+App content receives native Wayland touch and keyboard events. A desktop mouse uses the same shell gestures. The shell starts Squeekboard on its own socket for text-input-v3 clients. Swipe inward from either edge for Back. The default key is Escape. Set `CHEETAH_BACK_KEY=Alt+Left` for browser-style navigation. The quick-settings rotation tile freezes the current orientation. A short Power press only toggles the display. On the phone, tap Sleep in quick settings to request suspend through logind after the panel turns off. Disconnect USB and lift the phone off the pad first. Wireless detection can remain enabled. The volume buttons change the default sink.
 
 ## Native phone session
 

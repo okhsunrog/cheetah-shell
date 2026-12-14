@@ -35,6 +35,16 @@ use the profile object path. The password field suppresses surrounding
 text and sets the password purpose on the shell's text-input-v3 connection.
 [NetworkManager activation](https://networkmanager.dev/docs/api/latest/gdbus-org.freedesktop.NetworkManager.html)
 
+## Battery
+
+The [Battery task](battery.md) shares this navigation stack. Back from
+Port and cable returns to USB Power Delivery. Back from a battery subsection
+returns to Battery, then to the main list. The [controller](../src/battery.rs)
+issues a system bus request in a worker. It suspends periodic refresh while
+the task is hidden or the display is off. Keep raw measurements and settings
+keys independent of the selected language. Slint selects translated labels
+and the presentation model formats units and decimal separators.
+
 ## Output selection
 
 The sound worker uses the Pulse API exposed by PipeWire. It lists both
