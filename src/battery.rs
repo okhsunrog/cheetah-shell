@@ -233,7 +233,6 @@ fn model((v, s): &Snapshot, ru: bool) -> (BatteryData, Vec<PowerOffer>, Vec<Powe
                     amps: current.map(|c| pv(c, "A")).unwrap_or_default(),
                     power,
                     limited: field("pps_power_limited") == Some(1),
-                    ..Default::default()
                 })
             })
             .collect()
