@@ -376,6 +376,20 @@ impl Control {
                     .unwrap()
                     .add(now, Event::Rotate(angle.parse()?));
             }
+            ["mode", size] => {
+                let size = match *size {
+                    "1440x3120" => (1440, 3120),
+                    "1080x2340" => (1080, 2340),
+                    _ => bail!("expected 1440x3120 or 1080x2340"),
+                };
+                backend.set_test_mode(size)?;
+                input.cancel(now);
+                self.fingers.fill(false);
+                self.pressed = false;
+                // Recorded input is in fractions of the output and the
+                // logical layout is the same. Only the cancel matters.
+                input.playground.as_mut().unwrap().add(now, Event::Cancel);
+            }
             ["touch", op, rest @ ..] => {
                 ensure!(!self.pressed, "release pointer first");
                 let sample = match (*op, rest) {
@@ -561,7 +575,7 @@ impl Control {
             focus
         } else {
             serde_json::json!({
-                "width":size.w,"height":size.h,"rotation":rotation.degrees(),
+                "width":size.w,"height":size.h,"scale":server.panel.unwrap().pixels_per_logical,"rotation":rotation.degrees(),
                 "view":view,"focus":focus,"paused":!input.motion_running(),"tasks":input.wm.tasks().len(),
                 "settings":input.settings_active(),"fullscreen":input.immersive,
                 "lift":input.wm.lift.progress,"row":input.wm.lift.row,"drawer":input.drawer.position,"shade":input.shade.position,

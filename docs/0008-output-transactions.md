@@ -33,7 +33,7 @@ The panel can still fail a size after the kernel accepted the commit. gs-decon t
 
 Waking and seat recovery enable the CRTC directly in the selected mode. If the panel does not start at a smaller size after the usual retries, the backend returns to the native size.
 
-The output tests cover planning, refusal and reset of a switch, and that only the return from a failed link plans the link reset, once. The display tests cover mode selection and the link-status decision. The [Wayland fixture](../src/server/fixture/resolution.rs) switches the production server between both sizes and checks wl_output, the fractional scale, the configure size and a contact. The KMS path itself has not yet run on the panel.
+The output tests cover planning, refusal and reset of a switch, and that only the return from a failed link plans the link reset, once. The display tests cover mode selection and the link-status decision. The [Wayland fixture](../src/server/fixture/resolution.rs) switches the production server between both sizes and checks wl_output, the fractional scale, the configure size and a contact. `scripts/check-control` lays out and draws the whole shell with its clients for both sizes on the surfaceless test output. The KMS path itself has not yet run on the panel.
 
 ## Failures and reset
 

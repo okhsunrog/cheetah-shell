@@ -173,9 +173,12 @@ numbers for a press/release pair sent to the Wayland keyboard focus.
 The scene shortcuts operate on the first task. Changing scenes or rotating
 cancels the current input sequence.
 
-The virtual display is 1440 × 3120 upright and 3120 × 1440 in landscape.
-Rotation recomputes the layout in upright image coordinates. It does not
-exercise the physical scanout transform. The animation clock starts
+The virtual display starts at 1440 × 3120 upright and 3120 × 1440 in
+landscape. `mode 1080x2340` draws for the smaller panel mode and
+`mode 1440x3120` returns. The shell lays out again as after a resolution
+switch on the phone, at three quarters of the output scale. No KMS mode is
+involved. Rotation recomputes the layout in upright image coordinates. It
+does not exercise the physical scanout transform. The animation clock starts
 running. `advance` freezes it and steps by up to 60000 ms. As in the
 playground, client rendering, system time and Slint timers remain live.
 
@@ -406,7 +409,8 @@ through the connector's link-status that the panel failed a switch it
 had accepted. The commit that returns to the previous size sets
 link-status back to GOOD. See the
 [transaction notes](docs/0008-output-transactions.md#resolution). The
-switch has unit and fixture tests and has not yet run on the panel.
+switch has unit and fixture tests, and the standalone test output draws
+both sizes. The KMS path has not yet run on the panel.
 
 The display file stores the choice as `width` and `height` once the
 kernel has completed the switch. Without them the largest size applies.

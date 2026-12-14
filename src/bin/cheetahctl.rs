@@ -19,6 +19,7 @@ const HELP: &str = "cheetahctl (live commands require cheetah-shell --test-mode)
   scene home|drawer|shade|overview|app|settings
   pause | resume | advance 100ms
   rotate 0|90|180|270
+  mode 1440x3120|1080x2340        panel resolution
   status HH:MM PERCENT | status system
   tune [reset | NAME NUMBER]
   touch down|move SLOT X Y | touch up SLOT | cancel
