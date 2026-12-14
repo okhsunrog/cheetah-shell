@@ -7,10 +7,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use zbus::{
-    blocking::{Connection, Proxy, connection::Builder},
-    fdo,
-};
+use zbus::{Connection, Proxy, blocking::connection::Builder, fdo};
 
 const MAIN: &str = "max77759-charger";
 const FG: &str = "max170xx_battery";
@@ -104,8 +101,8 @@ fn number(p: impl AsRef<Path>) -> Option<i64> {
 fn flag(b: bool) -> &'static str {
     if b { "1" } else { "0" }
 }
-fn profile(bus: &Connection) -> zbus::Result<Proxy<'_>> {
-    Proxy::new(bus, PPD, "/org/freedesktop/UPower/PowerProfiles", PPD)
+async fn profile(bus: &Connection) -> zbus::Result<Proxy<'_>> {
+    Proxy::new(bus, PPD, "/org/freedesktop/UPower/PowerProfiles", PPD).await
 }
 fn n_changed(v: &Numbers, p: &Path) -> bool {
     ["online", "contract_rdo"]
@@ -434,17 +431,16 @@ impl Board {
 struct Service(Arc<Mutex<Board>>, std::thread::Thread);
 #[zbus::interface(name = "org.cheetah.Power1")]
 impl Service {
-    fn snapshot(&self, #[zbus(connection)] bus: &zbus::Connection) -> Snapshot {
+    async fn snapshot(&self, #[zbus(connection)] bus: &zbus::Connection) -> Snapshot {
         let (v, mut s) = self.0.lock().unwrap().snapshot();
-        let conn = Connection::from(bus.clone());
-        if let Ok(p) = profile(&conn)
-            && let Ok(x) = p.get_property::<String>("ActiveProfile")
+        if let Ok(p) = profile(bus).await
+            && let Ok(x) = p.get_property::<String>("ActiveProfile").await
         {
             s.insert("profile".into(), x);
         }
         (v, s)
     }
-    fn set_option(
+    async fn set_option(
         &self,
         key: &str,
         value: i64,
@@ -457,8 +453,10 @@ impl Service {
                 2 => "performance",
                 _ => return Err(fdo::Error::InvalidArgs("profile".into())),
             };
-            let conn = Connection::from(bus.clone());
-            profile(&conn)?.set_property("ActiveProfile", selected)?;
+            profile(bus)
+                .await?
+                .set_property("ActiveProfile", selected)
+                .await?;
             return Ok(());
         }
         let result = self.0.lock().unwrap().change(key, value);
