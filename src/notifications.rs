@@ -373,7 +373,7 @@ impl Hub {
         if changed {
             ui.invalidate_settings();
         }
-        ui.invalidate_chrome();
+        ui.invalidate_notices();
         input.requests.request(crate::scheduler::Reason::Shell);
     }
 }

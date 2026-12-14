@@ -4,6 +4,7 @@ A Smithay compositor for the Pixel 7 Pro. The native session drives the DSI pane
 
 [Architecture decision](docs/0005-shell-boundaries.md) — Smithay and the built-in Slint UI share one process. The compositor owns Overview, including card headers and menus. Blocking service calls run outside the frame loop.
 
+[Slint textures](docs/0011-slint-textures.md) describes the UI cache and `cheetahctl inspect textures`.
 [Runtime](docs/0010-runtime.md) describes the event loop, scene preparation and frame submission.
 [Layout transactions](docs/0009-layout-transactions.md) coordinate fullscreen, rotation and keyboard insets across client commits.
 [Frame snapshots](docs/0006-frame-snapshots.md) describe how rendering and client input share geometry across display submissions.
@@ -266,7 +267,7 @@ nix develop -c cargo clippy --locked --all-targets -- -D warnings
 
 ## Source
 
-- [scene.rs](src/scene.rs) composites the current client surface tree and the cached shell texture into a supplied GLES target.
+- [scene.rs](src/scene.rs) composites the current client surface tree and the cached shell textures into a supplied GLES target.
 - [shell_ui.rs](src/shell_ui.rs) owns the Slint platform adapter. [gesture-bar.slint](ui/gesture-bar.slint) composes the chrome and the [home and shade pages](ui/pages.slint).
 - [gesture.rs](src/gesture.rs) maps normalized input to card scale. Mouse and touch share the same transitions.
 - [server.rs](src/server.rs) owns the Wayland globals and tracks client commits.

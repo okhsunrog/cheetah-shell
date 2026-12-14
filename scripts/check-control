@@ -26,6 +26,25 @@ done
 [[ $(stat -c %a "$runtime/cheetah-test.sock") == 600 ]]
 ctl pause | jq -e '.paused and .tasks == 2 and .width == 1440'
 ctl inspect focus | jq -e '.active == "org.cheetah.FrameProbe"'
+# Synthetic changes exercise the same invalidation path as the status sampler.
+ctl status 09:41 52
+ctl inspect textures >"$artifacts/initial-tiles.json"
+ctl screenshot "$artifacts/clock-before.png"
+ctl status 09:42 52
+ctl screenshot "$artifacts/clock-after.png"
+ctl inspect textures >"$artifacts/clock-tiles.json"
+jq -e --slurpfile before "$artifacts/initial-tiles.json" '
+    .status.paints == ($before[0].status.paints+1) and
+    .shade.dirty and (.shade.resident|not) and
+    ([del(.status)[]|.paints] == [$before[0]|del(.status)[]|.paints])
+' "$artifacts/clock-tiles.json"
+clock_hash(){ magick "$artifacts/clock-$1.png" -crop 350x144+0+0 +repage -format '%#' info:; }
+[[ $(clock_hash before) != "$(clock_hash after)" ]]
+ctl status 09:42 53
+ctl inspect textures | jq -e --slurpfile before "$artifacts/clock-tiles.json" '
+    .status.paints == ($before[0].status.paints+1) and
+    ([del(.status)[]|.paints] == [$before[0]|del(.status)[]|.paints])
+'
 ctl touch down 0 720 800
 ctl touch down 1 800 950 | jq -e '.focus.client_contacts == 2'
 if ctl touch down 1 800 950 2>/dev/null; then exit 1; fi
@@ -50,6 +69,7 @@ ctl inspect | jq -e --slurpfile prev "$artifacts/step.json" '.shade > 0 and .sha
 ctl inspect scene >"$artifacts/step-scene.json"
 jq -e --slurpfile prev "$artifacts/step.json" '.shade[3] == ($prev[0].shade * .work[3] | round)' "$artifacts/step-scene.json"
 ctl screenshot "$artifacts/step.png"
+ctl inspect textures | jq -e '.shade.resident and (.shade.dirty|not)'
 ctl key 1
 ctl advance 1000ms | jq -e '.shade == 0 and .focus.keyboard == "org.cheetah.FrameProbe"'
 
@@ -99,6 +119,7 @@ if ctl close "$first" 2>/dev/null; then exit 1; fi
 ctl activate "$settings"
 ctl advance 1000ms | jq -e '.settings'
 ctl close "$settings" | jq -e '.tasks == 1'
+ctl inspect textures | jq -e '.settings.resident|not'
 ctl scene settings
 ctl advance 1000ms | jq -e --argjson old "$settings" '.settings and .focus.task_id != $old'
 if ctl activate "$settings" 2>/dev/null; then exit 1; fi

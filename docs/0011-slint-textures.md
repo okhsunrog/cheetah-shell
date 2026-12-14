@@ -1,0 +1,78 @@
+# Slint texture lifetime and repaint policy
+
+The shell uses one Slint window, one FemtoVG renderer and one logical
+[atlas](../src/shell_ui.rs). Physical storage is split into five
+[texture slots](../src/shell_ui/tiles.rs). The existing input, accessibility
+and scroll coordinates continue to use the logical atlas. Each draw
+translates its source rectangle into local bottom-origin texture pixels.
+
+## Native portrait example
+
+These are nominal RGBA8 sizes for 1440 × 3120 at scale 3.5. They exclude
+stencil storage, padding, driver allocations, cached layers, client images
+and scanout buffers.
+
+| Texture | Pixels | MiB | Contents |
+| --- | ---: | ---: | --- |
+| status | 679 × 336 | 0.87 | Clock, indicators and camera mask |
+| sprites | 3127 × 1652 | 19.71 | Home, wallpaper, card controls, gauges, banners, volume and slider sprites |
+| drawer | 1440 × 2976 | 16.35 | Suggestions and application list |
+| shade | 1440 × 2976 | 16.35 | Quick settings or the wake cover |
+| settings | 1440 × 4620 | 25.38 | Settings including scroll overscan |
+
+The status strip has a dedicated copy of the top-left region. A clock
+change above a stationary app rasterizes 228,144 target pixels instead of
+the former 14,471,756-pixel chrome texture. This is a ratio of target areas.
+It does not predict speed, physical memory traffic or power savings.
+
+After Home has appeared, status, sprites and drawer total 36.92 MiB.
+Opening the shade brings this to 53.27 MiB. All five total 78.65 MiB.
+The previous chrome and Settings textures together used 80.58 MiB.
+The first visit to a page can incur a texture allocation and a paint.
+
+## Changes and visibility
+
+The runtime builds shell geometry before painting. Dirty textures stay
+pending until the frame needs them. A status change marks the strip and
+shade. Time also affects Home. Battery changes affect Settings. Redrawing
+card headers or memory gauges marks the sprites. Notification updates
+include the status icon. General shell actions still invalidate several
+slots conservatively. Closing Settings releases that texture. Other slots
+remain cached until their physical dimensions change.
+
+One pair of EGL handoffs covers all paints in a frame. The framebuffer
+uses a shared stencil and detaches the final color attachment before
+returning to Smithay. The [FemtoVG patch](../patches/slint-femtovg-framebuffer.patch)
+clips unrotated translated draws to the target viewport so offscreen
+items can be culled. Slint still maintains one live widget tree.
+
+For a stationary application, [composition](../src/scene.rs) tracks how
+many consecutive submitted frames contain the current status revision.
+A reused buffer older than that history needs the strip refreshed in
+addition to ordinary client damage. A geometry change, invalidation or
+unknown buffer age allows a full redraw. Nested and headless outputs have
+no preserved buffer age and exercise full composition.
+
+## Inspect and test
+
+Start `nix develop -c just test-mode` and use the CLI from another terminal.
+
+```sh
+target/debug/cheetahctl inspect textures
+target/debug/cheetahctl status 09:41 52
+target/debug/cheetahctl status 09:42 52
+target/debug/cheetahctl inspect textures
+target/debug/cheetahctl status system
+```
+
+The test socket can override time and battery percentage for the shell
+status model only. The system clock and charging policy are untouched.
+Each slot reports its width, height, nominal allocated bytes, residency,
+dirty state and cumulative paint count. A missing texture is dirty until
+first use. `CHEETAH_TRACE_FRAMES=1` logs painted targets and the total area
+of the batch.
+
+Run `scripts/check-control ARTIFACT_DIRECTORY` for the status change,
+deferred shade paint and Settings release. Use `scripts/check-pointer`
+for interaction, translation and scrolling, and add `system` as its
+second argument for the cover and notifications.

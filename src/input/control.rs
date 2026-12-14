@@ -124,12 +124,13 @@ impl Control {
         input: &mut ShellState,
         backend: &mut Backend,
         rotation: &mut Option<Rotation>,
+        ui: &mut crate::shell_ui::ShellUi,
     ) {
         let Some(req) = self.incoming.take() else {
             return;
         };
         let args: Vec<_> = req.command.split_ascii_whitespace().collect();
-        match self.apply(&args, input, backend, rotation) {
+        match self.apply(&args, input, backend, rotation, ui) {
             Ok(()) => {
                 input.requests.request(Reason::Output);
                 self.pending = Some(req);
@@ -146,6 +147,7 @@ impl Control {
         input: &mut ShellState,
         backend: &mut Backend,
         rotation: &mut Option<Rotation>,
+        ui: &mut crate::shell_ui::ShellUi,
     ) -> Result<()> {
         let wall = Instant::now();
         let now = input.motion_time(wall);
@@ -157,7 +159,20 @@ impl Control {
             Ok([x as f64 / size.w as f64, y as f64 / size.h as f64])
         };
         match args {
-            ["inspect"] | ["inspect", "focus" | "tasks" | "scene"] | ["screenshot"] | ["quit"] => {}
+            ["inspect"]
+            | ["inspect", "focus" | "tasks" | "scene" | "textures"]
+            | ["screenshot"]
+            | ["quit"] => {}
+            ["status", "system"] => ui.test_status(None),
+            ["status", clock, battery] => {
+                let time = chrono::NaiveTime::parse_from_str(clock, "%H:%M")?;
+                let battery = battery.parse::<i32>()?;
+                ensure!(
+                    (0..=100).contains(&battery),
+                    "expected a percentage from 0 to 100"
+                );
+                ui.test_status(Some((time.format("%H:%M").to_string(), battery)));
+            }
             ["activate" | "close", raw] => {
                 let id = TaskId(raw.parse()?);
                 ensure!(input.wm.index(id).is_some(), "unknown task {}", id.0);
@@ -295,6 +310,7 @@ impl Control {
         server: &Server,
         rotation: Rotation,
         pixels: Option<Vec<u8>>,
+        ui: &crate::shell_ui::ShellUi,
     ) {
         let Some(request) = self.pending.take() else {
             return;
@@ -317,6 +333,12 @@ impl Control {
                 View::Transition => "transition",
             };
             let state = if request
+                .command
+                .split_ascii_whitespace()
+                .eq(["inspect", "textures"])
+            {
+                ui.texture_report()
+            } else if request
                 .command
                 .split_ascii_whitespace()
                 .eq(["inspect", "scene"])

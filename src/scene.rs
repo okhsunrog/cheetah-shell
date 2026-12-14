@@ -26,12 +26,33 @@ struct DrawerFrame {
     signature: (Panel, u64, Transform),
     shown: i32,
 }
+/// Number of consecutive submitted stationary frames with the same strip.
+/// A buffer of age N already contains the current strip after N such frames.
+#[derive(Default)]
+struct StatusHistory {
+    revision: u64,
+    frames: usize,
+}
+
+impl StatusHistory {
+    fn repair(&mut self, revision: u64, age: usize) -> bool {
+        if self.revision != revision {
+            self.revision = revision;
+            self.frames = 0;
+        }
+        let stale = age == 0 || self.frames < age;
+        self.frames = self.frames.saturating_add(1);
+        stale
+    }
+}
+
 pub struct Scene {
     pub transform: Transform,
     pub age: usize,
     pub damage: Vec<Rect>,
     tracker: Option<smithay::backend::renderer::damage::OutputDamageTracker>,
-    previous: Option<(Panel, u64, Transform)>,
+    previous: Option<(Panel, Transform)>,
+    status: StatusHistory,
     drawer_history: std::collections::VecDeque<DrawerFrame>,
     program: GlesTexProgram,
     opening_program: GlesTexProgram,
@@ -84,6 +105,7 @@ impl Scene {
             drawer_history: Default::default(),
             tracker: None,
             previous: None,
+            status: Default::default(),
             samples,
             transform: Transform::Flipped180,
         })
@@ -106,13 +128,19 @@ impl Scene {
             renderer.create_buffer(smithay::backend::allocator::Fourcc::Abgr8888, size.into())?;
         let mut target = renderer.bind(&mut texture)?;
         let mut frame = renderer.render(&mut target, size.into(), Transform::Normal)?;
-        let y = a.height - src.loc.y - src.size.h;
+        let (source, src) = ui.sample(src);
+        let y = src.loc.y;
         let dest = Rectangle::from_size(size.into());
-        let norm = |x: i32, y: i32| (x as f32 / a.width as f32, y as f32 / a.height as f32);
+        let norm = |x: i32, y: i32| {
+            (
+                x as f32 / source.width() as f32,
+                y as f32 / source.height() as f32,
+            )
+        };
         let extent = norm(src.size.w, src.size.h);
         let sigma = (a.pw.min(a.ph) as f32) * 0.075;
         frame.render_texture_from_to(
-            &ui.texture,
+            source,
             Rectangle::new((src.loc.x, y).into(), (src.size.w, src.size.h).into()).to_f64(),
             dest,
             &[dest],
@@ -223,9 +251,8 @@ impl Scene {
         for layer in &snapshot.above {
             above.extend(layer.elements(renderer));
         }
-        // A moving shell sheet, visible layer surface or changed atlas invalidates
-        // the composed chrome. For an unobscured stationary app, reuse the KMS
-        // buffer's preserved contents and Smithay's per-surface damage history.
+        // For a stationary application only the status strip can change
+        // independently of Smithay's tracked client elements.
         let stationary = !layout.sliding
             && layout.banner.is_none()
             && layout.volume.is_none()
@@ -243,8 +270,12 @@ impl Scene {
         let home = (layout.progress - 1.).clamp(0., 1.);
         let shelf = f64::from(a.shelf()) * workspace;
         let shown = layout.drawer.size.h;
-        let preserve = stationary && self.previous == Some(signature);
-        self.previous = stationary.then_some(signature);
+        let geometry = (*panel, self.transform);
+        let preserve = stationary && self.previous == Some(geometry);
+        self.previous = stationary.then_some(geometry);
+        if !preserve {
+            self.status = Default::default();
+        }
         if !preserve || self.tracker.is_none() {
             self.tracker = Some(
                 smithay::backend::renderer::damage::OutputDamageTracker::new(
@@ -264,6 +295,19 @@ impl Scene {
         } else {
             vec![damage]
         };
+        if stationary
+            && self.status.repair(layout.revision, self.age)
+            && !panel.status.is_empty()
+            && !self.damage.iter().any(|r| r.contains_rect(panel.status))
+        {
+            // The status bar is opaque and does not intersect the work area.
+            // Avoid overlapping damage when compositing antialiased glyphs.
+            self.damage = Rectangle::subtract_rects_many_in_place(
+                std::mem::take(&mut self.damage),
+                [panel.status],
+            );
+            self.damage.push(panel.status);
+        }
         let drawer_only = !layout.sliding
             && layout.banner.is_none()
             && layout.volume.is_none()
@@ -751,22 +795,9 @@ fn blit(
     if local.is_empty() {
         return Ok(());
     }
-    // Slint input and accessibility use a contiguous logical layout.
-    // The Settings page has its own texture and a local bottom-left origin.
-    let (texture, bottom) = if ui.atlas.settings_open && src.loc.y >= ui.atlas.settings_y {
-        let texture = ui
-            .settings_texture
-            .as_ref()
-            .expect("Settings page allocated before composition");
-        (
-            texture,
-            ui.atlas.settings_y + ui.atlas.ph + ui.atlas.overscan(),
-        )
-    } else {
-        (&ui.texture, ui.atlas.height)
-    };
+    let (texture, local_src) = ui.sample(src);
     let src = Rectangle::new(
-        (src.loc.x as f64, (bottom - src.loc.y - src.size.h) as f64).into(),
+        (local_src.loc.x as f64, local_src.loc.y as f64).into(),
         (src.size.w as f64, src.size.h as f64).into(),
     );
     Frame::render_texture_from_to(
@@ -780,4 +811,18 @@ fn blit(
         alpha,
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn status_repair_follows_buffer_age() {
+    let mut history = StatusHistory::default();
+    assert!(history.repair(1, 0));
+    assert!(!history.repair(1, 1));
+    assert!(history.repair(2, 1));
+    assert!(history.repair(2, 2));
+    assert!(history.repair(2, 3));
+    assert!(!history.repair(2, 3));
+    assert!(history.repair(2, 0));
+    assert!(history.repair(3, 2));
 }

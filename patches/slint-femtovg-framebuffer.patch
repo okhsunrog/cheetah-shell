@@ -25,3 +25,20 @@
          let femtovg_canvas = femtovg::Canvas::new_with_text_context(
              gl_renderer,
              crate::font_cache::FONT_CACHE.with(|cache| cache.borrow().text_context.clone()),
+--- a/internal/renderers/femtovg/lib.rs
++++ b/internal/renderers/femtovg/lib.rs
+@@ -280,3 +280,14 @@
++                // A translated offscreen target only covers a subregion of
++                // the logical window. Cull items outside the actual viewport.
++                if rotation_angle_degrees == 0.
++                    && (translation != (0., 0.) || surface_size != window_size)
++                {
++                    let viewport = PhysicalRect::new(
++                        PhysicalPoint::new(-translation.0, -translation.1),
++                        PhysicalSize::new(surface_size.width as f32, surface_size.height as f32),
++                    ) / item_renderer.scale_factor();
++                    item_renderer.combine_clip(viewport, Default::default());
++                }
+                 if let Some(window_item_rc) = window_inner.window_item_rc() {
+                     let window_item =
+                         window_item_rc.downcast::<i_slint_core::items::WindowItem>().unwrap();

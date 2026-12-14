@@ -89,6 +89,7 @@ impl Compositor {
                 &mut self.shell,
                 &mut self.backend,
                 &mut self.output.forced_rotation,
+                &mut self.bar,
             );
         }
         self.update_power();

@@ -100,7 +100,7 @@ impl Compositor {
             self.bar.invalidate_chrome();
         }
         if recents::update(&mut self.shell, &mut self.bar, panel) {
-            self.bar.invalidate_chrome();
+            self.bar.invalidate_sprites();
         }
         #[cfg(feature = "phone")]
         {
@@ -131,15 +131,7 @@ impl Compositor {
             && self.shell.shade.position == 0.
             && self.shell.drawer.position == 0.;
         self.shell.immersive = immersive;
-        // Leave hidden chrome pending while an immersive client owns the screen.
-        if !immersive || self.shell.overlays() {
-            let revision = self.bar.revision;
-            self.bar.paint_pending(self.backend.renderer())?;
-            if self.bar.revision != revision {
-                requests.request(Reason::Shell);
-            }
-        }
-        let layout = layout::ShellFrame::new(
+        let mut layout = layout::ShellFrame::new(
             &self.shell,
             *panel,
             self.bar.atlas,
@@ -147,6 +139,14 @@ impl Compositor {
             self.bar.list_offset(),
             self.bar.list_inset,
         );
+        // A newly visible tile can become due without a new Slint event.
+        self.bar.paint_tiles(self.backend.renderer(), &layout)?;
+        if layout.revision != self.bar.revision {
+            requests.request(Reason::Shell);
+            layout.revision = self.bar.revision;
+            layout.list_inset = self.bar.list_inset;
+            layout.list_offset = self.bar.list_offset();
+        }
         Ok(SceneSnapshot::build(
             &self.shell,
             layout,

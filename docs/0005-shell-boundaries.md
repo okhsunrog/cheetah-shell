@@ -51,22 +51,11 @@ The two-process design and experiment below are deferred alternatives.
 
 [ShellUi](../src/shell_ui.rs) owns a single Slint window adapter, FemtoVG
 renderer, icon cache and framebuffer. Its EGL context shares GL objects
-with Smithay's context in this process. [Scene](../src/scene.rs) places
-regions of the resulting texture alongside live client surfaces.
-When a sheet moves, the compositor can reuse its pixels and change the
-crop or destination. When Slint actually paints, the implementation
-calls `glFinish` before and after the write. Those waits belong in the
-profile even in the single-process baseline.
-
-The native upright [panel](../src/panel.rs) has a 1440 × 2976 work area
-after the 144-pixel status region. At scale 3.5 the atlas has 1022 extra
-rows. Its RGBA8 allocation is 2880 × 3998 × 4 bytes (43.9 MiB) or
-4320 × 3998 × 4 bytes (65.9 MiB) with Settings. These are nominal colour
-sizes, excluding stencil, alignment, compression, caches and scanout.
-Three copies of the latter would be 197.7 MiB. A separate 1440 × 144
-status strip is 0.79 MiB. Split surfaces by how often they change,
-allocate full pages on demand, and retain only a bounded set of buffers.
-This also avoids turning the maximum texture dimension into an app limit.
+with Smithay. [Scene](../src/scene.rs) places regions of five separately
+cached textures alongside live client surfaces. Dirty targets share one
+pair of GPU fence handoffs. The fallback uses `glFinish` when fences are
+unavailable or `CHEETAH_SYNC_FINISH` is set. See the [texture budget and
+repaint policy](0011-slint-textures.md) for costs and inspection commands.
 
 [Earlier Pixel results](pixel-render-bench.md#settings-page-inside-the-shell-and-in-a-wayland-client)
 compare a pre-rendered page with launching and revisiting a separate app.

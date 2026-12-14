@@ -81,7 +81,13 @@ impl Compositor {
                 .as_ref()
                 .map(|m| capture::read_pixels(self.backend.renderer(), m, size.w))
                 .transpose()?;
-            ctl.finish(&self.shell, &self.server, self.output.rotation, pixels);
+            ctl.finish(
+                &self.shell,
+                &self.server,
+                self.output.rotation,
+                pixels,
+                &self.bar,
+            );
         } else if let (Some(c), Some(mapping)) = (&mut self.probes.capture, mapping) {
             let first = c.first();
             c.record(

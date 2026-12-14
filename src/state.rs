@@ -146,9 +146,6 @@ impl ShellState {
         self.wm.show_settings(now);
         self.requests.request(Reason::Shell);
     }
-    pub fn overlays(&self) -> bool {
-        self.covered || self.volume_until.is_some() || self.banner != 0
-    }
     pub fn volume_top(&self) -> f64 {
         (self.height_dp * 0.23).min((self.height_dp - 178.).max(0.))
     }
