@@ -9,10 +9,11 @@ use smithay::reexports::calloop::{
 };
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, mpsc},
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use zbus::{blocking::connection::Builder, message::Header, zvariant::OwnedValue};
+use tokio::sync::mpsc;
+use zbus::{connection::Builder, message::Header, zvariant::OwnedValue};
 
 const BUS: &str = "org.freedesktop.Notifications";
 const PATH: &str = "/org/freedesktop/Notifications";
@@ -57,7 +58,7 @@ struct Inbox {
     entries: Vec<Entry>,
     banner: Option<(u32, Instant)>,
     dirty: bool,
-    out: mpsc::Sender<Signal>,
+    out: mpsc::UnboundedSender<Signal>,
 }
 impl Inbox {
     fn remove(&mut self, id: u32, reason: u32) {
@@ -258,8 +259,12 @@ pub struct Hub {
     deadline: Option<Instant>,
 }
 impl Hub {
-    pub fn new(handle: &LoopHandle<'_, ShellState>, enable: bool) -> anyhow::Result<Self> {
-        let (out, rx) = mpsc::channel();
+    pub fn new(
+        handle: &LoopHandle<'_, ShellState>,
+        services: &crate::services::Services,
+        enable: bool,
+    ) -> anyhow::Result<Self> {
+        let (out, mut rx) = mpsc::unbounded_channel();
         let inbox = Arc::new(Mutex::new(Inbox {
             next: 0,
             entries: vec![],
@@ -273,9 +278,15 @@ impl Hub {
                 .insert_source(source, |_, _, _| ())
                 .map_err(|e| anyhow::anyhow!("{}", e))?;
             let service = Service(inbox.clone(), ping);
-            std::thread::spawn(move || {
-                let result =
-                    Builder::session().and_then(|b| b.serve_at(PATH, service)?.name(BUS)?.build());
+            services.spawn(async move {
+                let result = async {
+                    Builder::session()?
+                        .serve_at(PATH, service)?
+                        .name(BUS)?
+                        .build()
+                        .await
+                }
+                .await;
                 let conn = match result {
                     Ok(c) => c,
                     Err(e) => {
@@ -283,17 +294,21 @@ impl Hub {
                         return;
                     }
                 };
-                for signal in rx {
+                while let Some(signal) = rx.recv().await {
                     let sent = match signal {
-                        Signal::Closed(id, reason) => conn.emit_signal(
-                            None::<&str>,
-                            PATH,
-                            BUS,
-                            "NotificationClosed",
-                            &(id, reason),
-                        ),
+                        Signal::Closed(id, reason) => {
+                            conn.emit_signal(
+                                None::<&str>,
+                                PATH,
+                                BUS,
+                                "NotificationClosed",
+                                &(id, reason),
+                            )
+                            .await
+                        }
                         Signal::Action(id, key) => {
                             conn.emit_signal(None::<&str>, PATH, BUS, "ActionInvoked", &(id, key))
+                                .await
                         }
                     };
                     if let Err(e) = sent {
@@ -381,8 +396,8 @@ impl Hub {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn inbox() -> (Inbox, mpsc::Receiver<Signal>) {
-        let (out, rx) = mpsc::channel();
+    fn inbox() -> (Inbox, mpsc::UnboundedReceiver<Signal>) {
+        let (out, rx) = mpsc::unbounded_channel();
         (
             Inbox {
                 next: 0,
@@ -413,28 +428,28 @@ mod tests {
     }
     #[test]
     fn replace_then_invoke() {
-        let (mut i, rx) = inbox();
+        let (mut i, mut rx) = inbox();
         let id = i.put(entry("a"), 0, true);
         assert_eq!(i.put(entry("a"), id, true), id);
         assert_ne!(i.put(entry("b"), id, false), id);
         assert_eq!(i.entries.len(), 2);
         i.act(id, 1);
-        assert!(matches!(rx.recv().unwrap(),Signal::Action(n,key) if n==id && key=="reply"));
-        assert!(matches!(rx.recv().unwrap(),Signal::Closed(n,2) if n==id));
+        assert!(matches!(rx.try_recv().unwrap(),Signal::Action(n,key) if n==id && key=="reply"));
+        assert!(matches!(rx.try_recv().unwrap(),Signal::Closed(n,2) if n==id));
         assert!(i.banner.is_none());
     }
     #[test]
     fn expiry_and_resident_action() {
-        let (mut i, rx) = inbox();
+        let (mut i, mut rx) = inbox();
         let mut item = entry("a");
         item.resident = true;
         item.expires = Some(Instant::now());
         let id = i.put(item, 0, true);
         i.act(id, 0);
-        assert!(matches!(rx.recv().unwrap(),Signal::Action(n,key) if n==id && key=="default"));
+        assert!(matches!(rx.try_recv().unwrap(),Signal::Action(n,key) if n==id && key=="default"));
         assert_eq!(i.entries.len(), 1);
         i.expire(Instant::now());
-        assert!(matches!(rx.recv().unwrap(),Signal::Closed(n,1) if n==id));
+        assert!(matches!(rx.try_recv().unwrap(),Signal::Closed(n,1) if n==id));
         assert!(i.entries.is_empty());
     }
     #[test]

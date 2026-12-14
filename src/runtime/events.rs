@@ -217,6 +217,7 @@ impl Compositor {
                 &mut self.shell,
                 &self.socket,
                 &mut self.server.activation,
+                &self.services,
             )
         {
             self.scheduler.request(Reason::Shell);

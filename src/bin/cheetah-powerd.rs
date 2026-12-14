@@ -4,10 +4,11 @@ use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::Duration,
 };
-use zbus::{Connection, Proxy, blocking::connection::Builder, fdo};
+use tokio::sync::{Mutex, Notify};
+use zbus::{Connection, Proxy, connection::Builder, fdo};
 
 const MAIN: &str = "max77759-charger";
 const FG: &str = "max170xx_battery";
@@ -428,17 +429,20 @@ impl Board {
         }
     }
 }
-struct Service(Arc<Mutex<Board>>, std::thread::Thread);
+struct Service(Arc<Mutex<Board>>, Arc<Notify>);
 #[zbus::interface(name = "org.cheetah.Power1")]
 impl Service {
-    async fn snapshot(&self, #[zbus(connection)] bus: &zbus::Connection) -> Snapshot {
-        let (v, mut s) = self.0.lock().unwrap().snapshot();
+    async fn snapshot(&self, #[zbus(connection)] bus: &zbus::Connection) -> fdo::Result<Snapshot> {
+        let board = self.0.clone().lock_owned().await;
+        let (v, mut s) = tokio::task::spawn_blocking(move || board.snapshot())
+            .await
+            .map_err(|e| fdo::Error::Failed(e.to_string()))?;
         if let Ok(p) = profile(bus).await
             && let Ok(x) = p.get_property::<String>("ActiveProfile").await
         {
             s.insert("profile".into(), x);
         }
-        (v, s)
+        Ok((v, s))
     }
     async fn set_option(
         &self,
@@ -459,12 +463,17 @@ impl Service {
                 .await?;
             return Ok(());
         }
-        let result = self.0.lock().unwrap().change(key, value);
-        self.1.unpark();
+        let key = key.to_owned();
+        let mut board = self.0.clone().lock_owned().await;
+        let result = tokio::task::spawn_blocking(move || board.change(&key, value))
+            .await
+            .map_err(|e| fdo::Error::Failed(e.to_string()))?;
+        self.1.notify_one();
         result.map_err(|e| fdo::Error::Failed(format!("{e:#}")))
     }
 }
-fn main() -> Result<()> {
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<()> {
     let file = PathBuf::from("/var/lib/cheetah-powerd/policy");
     let policy = match fs::read_to_string(&file) {
         Ok(d) => Policy::parse(&d)?,
@@ -495,24 +504,27 @@ fn main() -> Result<()> {
         board.pause(false)?;
     }
     let board = Arc::new(Mutex::new(board));
+    let changed = Arc::new(Notify::new());
     let _bus = Builder::system()?
         .name("org.cheetah.Power1")?
         .serve_at(
             "/org/cheetah/Power1",
-            Service(board.clone(), std::thread::current()),
+            Service(board.clone(), changed.clone()),
         )?
-        .build()?;
+        .build()
+        .await?;
     loop {
         let temporary = {
-            let b = board.lock().unwrap();
+            let b = board.lock().await;
             b.once || b.paused
         };
         if !temporary {
-            std::thread::park();
+            changed.notified().await;
             continue;
         }
-        std::thread::park_timeout(Duration::from_secs(2));
-        if let Err(err) = board.lock().unwrap().temporary() {
+        let _ = tokio::time::timeout(Duration::from_secs(2), changed.notified()).await;
+        let mut guard = board.clone().lock_owned().await;
+        if let Err(err) = tokio::task::spawn_blocking(move || guard.temporary()).await? {
             eprintln!("{err:#}");
         }
     }
@@ -522,8 +534,12 @@ fn main() -> Result<()> {
 mod tests {
     use super::*;
     fn with_board(test: impl FnOnce(&mut Board)) {
+        let (_dir, mut board) = fixture();
+        test(&mut board);
+    }
+    fn fixture() -> (tempfile::TempDir, Board) {
         let dir = tempfile::tempdir().unwrap();
-        let mut b = Board {
+        let b = Board {
             sys: dir.path().to_owned(),
             file: dir.path().join("policy"),
             policy: Policy::parse("80 5 1 1 1").unwrap(),
@@ -537,7 +553,32 @@ mod tests {
             fs::write(&p, "0").unwrap();
         }
         b.restore().unwrap();
-        test(&mut b);
+        (dir, b)
+    }
+    #[tokio::test(flavor = "current_thread")]
+    #[ignore = "requires dbus-run-session and CHEETAH_PRIVATE_TEST_BUS=1"]
+    async fn private_bus_policy_roundtrip() -> Result<()> {
+        ensure!(
+            std::env::var("CHEETAH_PRIVATE_TEST_BUS").as_deref() == Ok("1"),
+            "use a private test bus"
+        );
+        let (_dir, board) = fixture();
+        let wake = Arc::new(Notify::new());
+        let service = Service(Arc::new(Mutex::new(board)), wake.clone());
+        let path = "/org/cheetah/Power1";
+        let api = "org.cheetah.Power1";
+        let server = Builder::session()?.serve_at(path, service)?.build().await?;
+        let client = Connection::session().await?;
+        let proxy = Proxy::new(&client, server.unique_name().unwrap(), path, api).await?;
+        let (values, _): Snapshot = proxy.call("Snapshot", &()).await?;
+        assert_eq!(values["limit"], 80);
+        proxy
+            .call::<_, _, ()>("SetOption", &("limit", 90i64))
+            .await?;
+        tokio::time::timeout(Duration::from_secs(2), wake.notified()).await?;
+        let (values, _): Snapshot = proxy.call("Snapshot", &()).await?;
+        assert_eq!(values["limit"], 90);
+        Ok(())
     }
     #[test]
     fn persist_only_valid_options() {

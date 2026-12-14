@@ -66,6 +66,7 @@ pub struct Compositor {
     scene: scene::Scene,
     bar: shell_ui::ShellUi,
     backend: backend::Backend,
+    services: crate::services::Services,
     events: EventLoop<'static, ShellState>,
 }
 
@@ -98,6 +99,7 @@ impl Compositor {
             );
         let events = EventLoop::try_new()?;
         let handle = events.handle();
+        let services = crate::services::Services::new(&handle)?;
         let frames = presentation::DisplayedScene::default();
         let mut backend = if test_mode {
             backend::Backend::headless(matches!(
@@ -107,7 +109,11 @@ impl Compositor {
         } else if native {
             #[cfg(feature = "phone")]
             {
-                backend::Backend::Phone(Box::new(phone::Phone::open(&handle, frames.clone())?))
+                backend::Backend::Phone(Box::new(phone::Phone::open(
+                    &handle,
+                    frames.clone(),
+                    &services,
+                )?))
             }
             #[cfg(not(feature = "phone"))]
             anyhow::bail!("build with --features phone for the DRM backend");
@@ -115,7 +121,7 @@ impl Compositor {
             backend::Backend::nested(attributes, &handle)?
         };
         if native && forced_rotation.is_none() {
-            sensor::listen(&handle)?;
+            sensor::listen(&handle, &services)?;
         }
         let output = OutputState::new(&backend, native, forced_rotation);
         let beside_camera = settings::load_side_bar();
@@ -229,6 +235,7 @@ impl Compositor {
             .set_wake_screen(wake_screen);
         let notices = notifications::Hub::new(
             &handle,
+            &services,
             native || (!playground && std::env::var_os("CHEETAH_NOTIFICATIONS").is_some()),
         )?;
         #[cfg(feature = "phone")]
@@ -239,6 +246,7 @@ impl Compositor {
             _child,
             _keyboard,
             events,
+            services,
             protocol_events,
             listener,
             socket,

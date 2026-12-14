@@ -1,11 +1,11 @@
 use pulsectl::controllers::{DeviceControl, SinkController};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::Receiver;
 
 #[zbus::proxy(
     interface = "org.freedesktop.NetworkManager",
     default_service = "org.freedesktop.NetworkManager",
     default_path = "/org/freedesktop/NetworkManager",
-    gen_async = false
+    gen_blocking = false
 )]
 trait NetworkManager {
     #[zbus(property)]
@@ -38,15 +38,16 @@ pub struct Settings {
     pub failed: bool,
 }
 
-fn wifi(toggle: bool) -> anyhow::Result<bool> {
-    let bus = zbus::blocking::Connection::system()?;
+async fn wifi(system: crate::services::SystemBus, toggle: bool) -> anyhow::Result<bool> {
+    let bus = system.get().await?;
     let nm = NetworkManagerProxy::builder(&bus)
         .cache_properties(zbus::proxy::CacheProperties::No)
-        .build()?;
-    let on = nm.wireless_enabled()?;
+        .build()
+        .await?;
+    let on = nm.wireless_enabled().await?;
     if toggle {
-        nm.set_wireless_enabled(!on)?;
-        return Ok(nm.wireless_enabled()?);
+        nm.set_wireless_enabled(!on).await?;
+        return Ok(nm.wireless_enabled().await?);
     }
     Ok(on)
 }
@@ -122,31 +123,38 @@ fn audio(change: Option<&Toggle>) -> anyhow::Result<Sound> {
         outputs,
     })
 }
-pub fn request(change: Option<Toggle>) -> Receiver<Settings> {
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
+pub fn request(services: &crate::services::Services, change: Option<Toggle>) -> Receiver<Settings> {
+    services.request(|bus| async move {
         let volume_only = matches!(
             change,
             Some(Toggle::Volume(_) | Toggle::SetVolume(_) | Toggle::Sound)
         );
-        let radio = (!volume_only).then(|| wifi(matches!(change, Some(Toggle::Wifi))));
-        let audible = audio(change.as_ref());
-        let failure = match change {
-            Some(Toggle::Wifi) => radio.as_ref().and_then(|r| r.as_ref().err()),
-            Some(_) => audible.as_ref().err(),
-            None => None,
+        let toggle_wifi = matches!(change, Some(Toggle::Wifi));
+        let change_audio = change.is_some() && !toggle_wifi;
+        let sound = tokio::task::spawn_blocking(move || audio(change.as_ref()));
+        let radio = if volume_only {
+            None
+        } else {
+            Some(wifi(bus, toggle_wifi).await)
+        };
+        let audible = sound.await.unwrap_or_else(|e| Err(e.into()));
+        let failure = if toggle_wifi {
+            radio.as_ref().and_then(|r| r.as_ref().err())
+        } else if change_audio {
+            audible.as_ref().err()
+        } else {
+            None
         };
         let failed = failure.is_some();
         if let Some(e) = failure {
             tracing::warn!(%e,"change setting");
         }
-        let _ = tx.send(Settings {
+        Settings {
             radio,
             sound: audible.ok(),
             failed,
-        });
-    });
-    rx
+        }
+    })
 }
 
 pub fn load_wake_screen(native: bool) -> bool {

@@ -6,7 +6,7 @@ default-run = "cheetah-shell"
 
 [dependencies]
 accesskit = "0.25"
-accesskit_unix = "0.24"
+accesskit_unix = { version = "0.24", default-features = false, features = ["tokio"] }
 anyhow = "1.0.105"
 cheetah-look = { version = "0.1.0", path = "look" }
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
@@ -24,12 +24,13 @@ slint = { version = "1.20.0", default-features = false, features = ["std", "comp
 smithay = { version = "0.7.0", default-features = false, features = ["backend_winit", "wayland_frontend", "renderer_gl", "desktop"], path = ".deps/smithay" }
 sys-locale = "0.3.2"
 tempfile = "3.27.0"
+tokio = { version = "1.54.2", default-features = false, features = ["rt", "time", "net", "sync", "macros", "fs"] }
 tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
 usbpd = { git = "https://github.com/okhsunrog/usbpd", rev = "5f83f4af6ef161b4585d7aa2a01663a4c50fd4cf", version = "3.1.0" }
 wayland-client = { version = "0.31.15", optional = true }
 wayland-protocols = { version = "0.32.13", features = ["client", "unstable"], optional = true }
-zbus = { version = "5", features = ["blocking-api"] }
+zbus = { version = "5", default-features = false, features = ["tokio"] }
 
 [dev-dependencies]
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }

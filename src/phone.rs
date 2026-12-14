@@ -75,7 +75,7 @@ pub struct Phone {
     buffers: Buffers,
     output: Rc<RefCell<Display>>,
     resumed: Rc<Cell<bool>>,
-    light: std::sync::mpsc::Sender<crate::shell_ui::ScreenPrefs>,
+    light: tokio::sync::mpsc::UnboundedSender<crate::shell_ui::ScreenPrefs>,
     light_key: Option<(i32, i32, i32)>,
     pub depth: i32,
     presentation: DisplayedScene,
@@ -85,7 +85,11 @@ pub struct Phone {
 }
 
 impl Phone {
-    pub fn open(handle: &LoopHandle<'_, ShellState>, presentation: DisplayedScene) -> Result<Self> {
+    pub fn open(
+        handle: &LoopHandle<'_, ShellState>,
+        presentation: DisplayedScene,
+        services: &crate::services::Services,
+    ) -> Result<Self> {
         let (mut session, notifier) = LibSeatSession::new().context("open libseat session")?;
         let path = std::env::var_os("CHEETAH_DRM_DEVICE")
             .map(PathBuf::from)
@@ -267,7 +271,7 @@ impl Phone {
             modes: connector.modes().to_vec(),
             resumed,
             depth,
-            light: crate::sensor::backlight(),
+            light: crate::sensor::backlight(services),
             light_key: None,
             gbm,
             presentation,

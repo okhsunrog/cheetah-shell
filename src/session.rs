@@ -50,11 +50,7 @@ impl Session {
         }
     }
     pub fn timeout(&self, now: Instant) -> Option<Duration> {
-        let timeout = if self.settings.is_some() {
-            Some(Duration::from_millis(16))
-        } else {
-            self.message_until.map(|t| t.saturating_duration_since(now))
-        };
+        let timeout = self.message_until.map(|t| t.saturating_duration_since(now));
         timeout
             .into_iter()
             .chain(self.wifi.timeout(now))
@@ -98,6 +94,7 @@ impl Session {
         input: &mut ShellState,
         socket: &OsStr,
         activation: &mut smithay::wayland::xdg_activation::XdgActivationState,
+        services: &crate::services::Services,
     ) -> bool {
         let now = Instant::now();
         use i_slint_core::input::TouchPhase;
@@ -266,10 +263,10 @@ impl Session {
                         ui.bar.set_settings_error(SettingsError::Language);
                     }
                 }
-                Action::Scan => self.wifi.scan(&ui.bar.global::<Preferences>()),
+                Action::Scan => self.wifi.scan(services, &ui.bar.global::<Preferences>()),
                 Action::Connect(key, password) => {
                     self.wifi
-                        .join(&ui.bar.global::<Preferences>(), key, password)
+                        .join(services, &ui.bar.global::<Preferences>(), key, password)
                 }
                 Action::Search => ui.update_page(0),
                 Action::Page(n) => ui.update_page(ui.bar.get_page() + n),
@@ -471,17 +468,19 @@ impl Session {
                     .last_read
                     .is_none_or(|t| now.duration_since(t) > Duration::from_secs(5)));
         if self.settings.is_none() && (!self.pending.is_empty() || refresh_due) {
-            self.settings = Some(settings::request(self.pending.pop_front()));
+            self.settings = Some(settings::request(services, self.pending.pop_front()));
             self.last_read = Some(now);
         }
         self.shade_visible = shown;
-        let battery_dirty = self
-            .power
-            .update(ui, input.settings_active() && !input.dark && !input.covered);
+        let battery_dirty = self.power.update(
+            services,
+            ui,
+            input.settings_active() && !input.dark && !input.covered,
+        );
         if battery_dirty {
             ui.invalidate_settings();
         }
-        dirty |= self.wifi.update(ui, input.settings_active());
+        dirty |= self.wifi.update(services, ui, input.settings_active());
         if dirty {
             ui.invalidate_chrome();
             ui.invalidate_settings();

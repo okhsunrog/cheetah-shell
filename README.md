@@ -6,6 +6,7 @@ A Smithay compositor for the Pixel 7 Pro. The native session drives the DSI pane
 
 [Slint textures](docs/0011-slint-textures.md) describes the UI cache and `cheetahctl inspect textures`.
 [Runtime](docs/0010-runtime.md) describes the event loop, scene preparation and frame submission.
+[Service runtime](docs/0012-service-runtime.md) describes the Tokio thread, calloop wakeups and shared D-Bus connection.
 [Layout transactions](docs/0009-layout-transactions.md) coordinate fullscreen, rotation and keyboard insets across client commits.
 [Frame snapshots](docs/0006-frame-snapshots.md) describe how rendering and client input share geometry across display submissions.
 [Frame scheduling](docs/0007-frame-scheduler.md) describes how damage, presentation and callback deadlines determine when to submit a frame.
@@ -46,7 +47,7 @@ On cheetah the CS40L26 input device receives one short pulse when an upward drag
 
 ## Brightness and Settings
 
-The shade and Display page share one brightness control. Drag it in the shade to see the underlying screen while adjusting the panel. Release to restore quick settings. With automatic brightness enabled the slider adjusts the ambient light curve. Panel writes run on the backlight worker. The shell saves the final position on release.
+The shade and Display page share one brightness control. Drag it in the shade to see the underlying screen while adjusting the panel. Release to restore quick settings. With automatic brightness enabled the slider adjusts the ambient light curve. The backlight task submits panel writes through Tokio filesystem operations. The shell saves the final position on release.
 
 The renderer samples a padded Slint Flickable in three bands. The header and navigation inset stay fixed. Scrolling moves the middle source rectangle until it reaches the cached margin. Slint continues to handle inertia, input and layout. See [touch tracking, release physics and frame timings](docs/slint-scroll.md). The brightness control uses three separate atlas slices so thumb motion needs no new Slint rasterization.
 

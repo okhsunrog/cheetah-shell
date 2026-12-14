@@ -4,7 +4,7 @@ use crate::shell_ui::{BatteryData, Language, PowerOffer, PowerUi, Preferences, S
 use slint::{ComponentHandle, SharedString as S};
 use std::{
     collections::HashMap,
-    sync::mpsc::{self, Receiver, TryRecvError},
+    sync::mpsc::{Receiver, TryRecvError},
     time::{Duration, Instant},
 };
 use usbpd::protocol_layer::message::data::{
@@ -15,24 +15,23 @@ type Snapshot = (HashMap<String, i64>, HashMap<String, String>);
 type Request = (String, i64);
 type Reply = zbus::Result<(Snapshot, bool)>;
 
-fn query(request: Option<Request>) -> Reply {
-    let bus = zbus::blocking::connection::Builder::system()?
-        .method_timeout(Duration::from_secs(3))
-        .build()?;
-    let proxy = zbus::blocking::Proxy::new(
+async fn query(system: crate::services::SystemBus, request: Option<Request>) -> Reply {
+    let bus = system.get().await?;
+    let proxy = zbus::Proxy::new(
         &bus,
         "org.cheetah.Power1",
         "/org/cheetah/Power1",
         "org.cheetah.Power1",
-    )?;
+    )
+    .await?;
     let mut failed = false;
     if let Some((key, value)) = request
-        && let Err(e) = proxy.call::<_, _, ()>("SetOption", &(key, value))
+        && let Err(e) = proxy.call::<_, _, ()>("SetOption", &(key, value)).await
     {
         tracing::warn!(%e,"battery setting");
         failed = true;
     }
-    Ok((proxy.call("Snapshot", &())?, failed))
+    Ok((proxy.call("Snapshot", &()).await?, failed))
 }
 #[derive(Default)]
 pub struct Controller {
@@ -48,12 +47,17 @@ impl Controller {
     }
     pub fn timeout(&self, now: Instant) -> Option<Duration> {
         if self.pending.is_some() {
-            Some(Duration::from_millis(32))
+            None
         } else {
             self.next.map(|n| n.saturating_duration_since(now))
         }
     }
-    pub fn update(&mut self, ui: &ShellUi, active: bool) -> bool {
+    pub fn update(
+        &mut self,
+        services: &crate::services::Services,
+        ui: &ShellUi,
+        active: bool,
+    ) -> bool {
         let now = Instant::now();
         let prefs = ui.bar.global::<Preferences>();
         let state = ui.bar.global::<PowerUi>();
@@ -113,11 +117,7 @@ impl Controller {
                 state.set_failed(false);
                 dirty = true;
             }
-            let (tx, rx) = mpsc::channel();
-            std::thread::spawn(move || {
-                let _ = tx.send(query(req));
-            });
-            self.pending = Some(rx);
+            self.pending = Some(services.request(|bus| query(bus, req)));
             self.next = None;
         }
         dirty

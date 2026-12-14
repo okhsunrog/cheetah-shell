@@ -2,11 +2,11 @@
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     collections::HashMap,
-    sync::mpsc::{self, Receiver},
+    sync::mpsc::Receiver,
     time::{Duration, Instant},
 };
 use zbus::{
-    blocking::Connection,
+    Connection,
     zvariant::{OwnedObjectPath as Path, OwnedValue, Value},
 };
 
@@ -17,7 +17,7 @@ type Profile = HashMap<String, Dict>;
     interface = "org.freedesktop.NetworkManager",
     default_service = "org.freedesktop.NetworkManager",
     default_path = "/org/freedesktop/NetworkManager",
-    gen_async = false
+    gen_blocking = false
 )]
 trait Manager {
     fn get_devices(&self) -> zbus::Result<Vec<Path>>;
@@ -39,7 +39,7 @@ trait Manager {
 #[zbus::proxy(
     interface = "org.freedesktop.NetworkManager.Device",
     default_service = "org.freedesktop.NetworkManager",
-    gen_async = false
+    gen_blocking = false
 )]
 trait Device {
     #[zbus(property)]
@@ -53,7 +53,7 @@ trait Device {
 #[zbus::proxy(
     interface = "org.freedesktop.NetworkManager.Device.Wireless",
     default_service = "org.freedesktop.NetworkManager",
-    gen_async = false
+    gen_blocking = false
 )]
 trait Wireless {
     fn get_all_access_points(&self) -> zbus::Result<Vec<Path>>;
@@ -65,7 +65,7 @@ trait Wireless {
 #[zbus::proxy(
     interface = "org.freedesktop.NetworkManager.AccessPoint",
     default_service = "org.freedesktop.NetworkManager",
-    gen_async = false
+    gen_blocking = false
 )]
 trait AccessPoint {
     #[zbus(property)]
@@ -83,7 +83,7 @@ trait AccessPoint {
 #[zbus::proxy(
     interface = "org.freedesktop.NetworkManager.Settings.Connection",
     default_service = "org.freedesktop.NetworkManager",
-    gen_async = false
+    gen_blocking = false
 )]
 trait Saved {
     fn get_settings(&self) -> zbus::Result<Profile>;
@@ -93,7 +93,7 @@ trait Saved {
 #[zbus::proxy(
     interface = "org.freedesktop.NetworkManager.Connection.Active",
     default_service = "org.freedesktop.NetworkManager",
-    gen_async = false
+    gen_blocking = false
 )]
 trait Active {
     #[zbus(property)]
@@ -161,27 +161,36 @@ impl Network {
     }
 }
 
-fn networks(bus: &Connection, scan: bool) -> Result<Vec<Network>> {
-    let manager = ManagerProxy::new(bus)?;
+async fn networks(bus: &Connection, scan: bool) -> Result<Vec<Network>> {
+    let manager = ManagerProxy::new(bus).await?;
     let mut networks = Vec::new();
-    for path in manager.get_devices()? {
-        let device = DeviceProxy::builder(bus).path(path.clone())?.build()?;
-        if device.device_type()? != 2 {
+    for path in manager.get_devices().await? {
+        let device = DeviceProxy::builder(bus)
+            .path(path.clone())?
+            .build()
+            .await?;
+        if device.device_type().await? != 2 {
             continue;
         }
-        let wifi = WirelessProxy::builder(bus).path(path.clone())?.build()?;
+        let wifi = WirelessProxy::builder(bus)
+            .path(path.clone())?
+            .build()
+            .await?;
         if scan {
             // NetworkManager rate limits scans. Its cache remains usable while a scan runs.
-            if let Err(e) = wifi.request_scan(Dict::new()) {
+            if let Err(e) = wifi.request_scan(Dict::new()).await {
                 tracing::debug!(%e, "Wi-Fi scan deferred");
             }
         }
-        let current = wifi.active_access_point()?;
-        let online = device.state()? == 100;
+        let current = wifi.active_access_point().await?;
+        let online = device.state().await? == 100;
         let mut known = HashMap::new();
-        for profile in device.available_connections()? {
-            let saved = SavedProxy::builder(bus).path(profile.clone())?.build()?;
-            let Ok(mut settings) = saved.get_settings() else {
+        for profile in device.available_connections().await? {
+            let saved = SavedProxy::builder(bus)
+                .path(profile.clone())?
+                .build()
+                .await?;
+            let Ok(mut settings) = saved.get_settings().await else {
                 continue;
             };
             let Some(ssid) = settings
@@ -203,18 +212,21 @@ fn networks(bus: &Connection, scan: bool) -> Result<Vec<Network>> {
             };
             known.insert((ssid, auth), profile);
         }
-        for ap in wifi.get_all_access_points()? {
+        for ap in wifi.get_all_access_points().await? {
             // A BSSID can disappear between enumeration and reading its properties.
-            let read = || -> zbus::Result<_> {
-                let point = AccessPointProxy::builder(bus).path(ap.clone())?.build()?;
-                Ok((
-                    point.ssid()?,
-                    point.strength()?,
-                    point.flags()?,
-                    point.rsn_flags()? | point.wpa_flags()?,
+            let read = async {
+                let point = AccessPointProxy::builder(bus)
+                    .path(ap.clone())?
+                    .build()
+                    .await?;
+                Ok::<_, zbus::Error>((
+                    point.ssid().await?,
+                    point.strength().await?,
+                    point.flags().await?,
+                    point.rsn_flags().await? | point.wpa_flags().await?,
                 ))
             };
-            let Ok((ssid, strength, flags, security)) = read() else {
+            let Ok((ssid, strength, flags, security)) = read.await else {
                 continue;
             };
             if ssid.is_empty() {
@@ -282,42 +294,49 @@ fn profile(network: &Network, password: String) -> Result<Profile> {
     Ok(profile)
 }
 
-fn connect(bus: &Connection, network: &Network, password: String) -> Result<()> {
-    let manager = ManagerProxy::new(bus)?;
+async fn connect(bus: &Connection, network: &Network, password: String) -> Result<()> {
+    let manager = ManagerProxy::new(bus).await?;
     let (active, new_profile) = if let Some(saved) = &network.saved {
         (
-            manager.activate_connection(saved, &network.device, &network.ap)?,
+            manager
+                .activate_connection(saved, &network.device, &network.ap)
+                .await?,
             None,
         )
     } else {
         // Persist only after the access point accepts the credentials.
         let options = Dict::from([("persist".into(), value("volatile")?)]);
-        let (path, active, _) = manager.add_and_activate_connection2(
-            profile(network, password)?,
-            &network.device,
-            &network.ap,
-            options,
-        )?;
+        let (path, active, _) = manager
+            .add_and_activate_connection2(
+                profile(network, password)?,
+                &network.device,
+                &network.ap,
+                options,
+            )
+            .await?;
         (active, Some(path))
     };
     let connection = ActiveProxy::builder(bus)
         .path(active)?
         .cache_properties(zbus::proxy::CacheProperties::No)
-        .build()?;
+        .build()
+        .await?;
     let start = Instant::now();
     loop {
-        match connection.state()? {
+        match connection.state().await? {
             2 => break,
             3 | 4 => bail!("activation failed"),
             _ if start.elapsed() > Duration::from_secs(35) => bail!("activation timed out"),
-            _ => std::thread::sleep(Duration::from_millis(250)),
+            _ => tokio::time::sleep(Duration::from_millis(250)).await,
         }
     }
     if let Some(path) = new_profile {
         SavedProxy::builder(bus)
             .path(path)?
-            .build()?
+            .build()
+            .await?
             .save()
+            .await
             .context("save Wi-Fi profile")?;
     }
     Ok(())
@@ -329,20 +348,15 @@ pub enum Request {
     Connect(Network, String),
 }
 
-pub fn request(job: Request) -> Receiver<Result<Vec<Network>>> {
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let result = (|| {
-            let bus = Connection::system()?;
-            let scan = matches!(job, Request::Scan);
-            if let Request::Connect(network, password) = job {
-                connect(&bus, &network, password)?;
-            }
-            networks(&bus, scan)
-        })();
-        let _ = tx.send(result);
-    });
-    rx
+fn request(services: &crate::services::Services, job: Request) -> Receiver<Result<Vec<Network>>> {
+    services.request(|bus| async move {
+        let bus = bus.get().await?;
+        let scan = matches!(job, Request::Scan);
+        if let Request::Connect(network, password) = job {
+            connect(&bus, &network, password).await?;
+        }
+        networks(&bus, scan).await
+    })
 }
 
 #[derive(Default)]
@@ -357,16 +371,21 @@ pub struct Controller {
 use crate::shell_ui::WifiNotice;
 
 impl Controller {
-    pub fn scan(&mut self, prefs: &crate::shell_ui::Preferences<'_>) {
+    pub fn scan(
+        &mut self,
+        services: &crate::services::Services,
+        prefs: &crate::shell_ui::Preferences<'_>,
+    ) {
         if self.result.is_none() {
             prefs.set_notice(WifiNotice::Scanning);
-            self.result = Some(request(Request::Scan));
+            self.result = Some(request(services, Request::Scan));
             self.refresh = Some(Instant::now() + Duration::from_secs(3));
         }
     }
 
     pub fn join(
         &mut self,
+        services: &crate::services::Services,
         prefs: &crate::shell_ui::Preferences<'_>,
         key: String,
         password: String,
@@ -381,12 +400,15 @@ impl Controller {
         prefs.set_notice(WifiNotice::Connecting);
         prefs.set_working(true);
         self.connecting = true;
-        self.result = Some(request(Request::Connect(network.clone(), password)));
+        self.result = Some(request(
+            services,
+            Request::Connect(network.clone(), password),
+        ));
     }
 
     pub fn timeout(&self, now: Instant) -> Option<Duration> {
         if self.result.is_some() {
-            Some(Duration::from_millis(80))
+            None
         } else if self.visible {
             self.refresh.map(|t| t.saturating_duration_since(now))
         } else {
@@ -394,7 +416,12 @@ impl Controller {
         }
     }
 
-    pub fn update(&mut self, ui: &crate::shell_ui::ShellUi, active: bool) -> bool {
+    pub fn update(
+        &mut self,
+        services: &crate::services::Services,
+        ui: &crate::shell_ui::ShellUi,
+        active: bool,
+    ) -> bool {
         use crate::shell_ui::{Preferences, Section};
         use slint::ComponentHandle;
         use std::sync::mpsc::TryRecvError;
@@ -402,13 +429,13 @@ impl Controller {
         let visible = active && ui.bar.get_radio() == 1 && prefs.get_section() == Section::Wifi;
         let mut dirty = false;
         if visible && !self.visible && !self.connecting {
-            self.scan(&prefs);
+            self.scan(services, &prefs);
             dirty = true;
         }
         self.visible = visible;
         let now = Instant::now();
         if visible && self.result.is_none() && self.refresh.is_some_and(|t| now >= t) {
-            self.result = Some(request(Request::Refresh));
+            self.result = Some(request(services, Request::Refresh));
             self.refresh = Some(now + Duration::from_secs(8));
         }
         let Some(receiver) = &self.result else {

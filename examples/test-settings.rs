@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use zbus::{
-    blocking::connection::Builder,
+    connection::Builder,
     interface,
     zvariant::{OwnedObjectPath as Path, OwnedValue, Value},
 };
@@ -142,7 +142,8 @@ impl Active {
     }
 }
 
-fn main() -> anyhow::Result<()> {
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> anyhow::Result<()> {
     let _bus = Builder::system()?
         .name("org.freedesktop.NetworkManager")?
         .serve_at("/org/freedesktop/NetworkManager", NetworkManager(true))?
@@ -153,8 +154,7 @@ fn main() -> anyhow::Result<()> {
         .serve_at("/saved", ProfileStore)?
         .serve_at("/new", ProfileStore)?
         .serve_at("/active", Active)?
-        .build()?;
-    loop {
-        std::thread::park();
-    }
+        .build()
+        .await?;
+    std::future::pending().await
 }

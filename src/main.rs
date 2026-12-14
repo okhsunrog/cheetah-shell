@@ -25,6 +25,7 @@ mod scene;
 mod scheduler;
 mod sensor;
 mod server;
+mod services;
 mod shell_ui;
 mod sleep;
 mod snapshot;
