@@ -1,6 +1,6 @@
 mod fence;
 use crate::{
-    display::Size,
+    display::{Fallback, Link, Size},
     dqe::{Color, ProfileId, Profiles},
     kms::{Buffers, Kms, Plane},
     state::ShellState,
@@ -23,6 +23,7 @@ use smithay::{
             sync::SyncPoint,
         },
         session::{Event, Session, libseat::LibSeatSession},
+        udev::{UdevBackend, UdevEvent},
     },
     output::Mode,
     reexports::{
@@ -95,6 +96,12 @@ pub struct Phone {
     // request changes. The shell takes `rejected` to restore the preference.
     refused: Option<Size>,
     rejected: Option<Size>,
+    // Set by a hotplug uevent and by a completed switch. The panel can fail
+    // a size after the kernel accepted it, which only link-status reports.
+    hotplug: Rc<Cell<bool>>,
+    fallback: Fallback,
+    // The frame that returns to the previous size is in flight or due.
+    recovering: bool,
     kms: Kms,
     reloading: Option<std::sync::mpsc::Receiver<Option<Profiles>>>,
     buffers: Buffers,
@@ -306,6 +313,26 @@ impl Phone {
                 |event, _, input| input.hardware(event),
             )
             .map_err(|e| anyhow!("register libinput: {e}"))?;
+        let hotplug = Rc::new(Cell::new(false));
+        let device = kms.fd.dev_id()?;
+        let changed = hotplug.clone();
+        match UdevBackend::new(session.seat()) {
+            Ok(monitor) => {
+                if !monitor.device_list().any(|(id, _)| id == device) {
+                    tracing::warn!("udev lists no display device on this seat for hotplug events");
+                }
+                handle
+                    .insert_source(monitor, move |event, _, _| {
+                        if let UdevEvent::Changed { device_id } = event
+                            && device_id == device
+                        {
+                            changed.set(true);
+                        }
+                    })
+                    .map_err(|e| anyhow!("register udev monitor: {e}"))?;
+            }
+            Err(e) => tracing::warn!(%e, "no udev monitor, a failed panel link goes unnoticed"),
+        }
         let resumed = Rc::new(Cell::new(false));
         let activate = resumed.clone();
         let seat_output = output.clone();
@@ -345,6 +372,9 @@ impl Phone {
             reported: mode,
             refused: rejected,
             rejected,
+            hotplug,
+            fallback: Fallback::starting(mode.size(), full),
+            recovering: false,
             kms,
             reloading: None,
             buffers,
@@ -428,6 +458,10 @@ impl Phone {
                 // size. Do not wait for the next frame to free it.
                 tracing::info!(size = ?mode.size(), "panel resolution changed");
                 self.release();
+                // The uevent for a failed switch can precede this session's
+                // view of the completion. Look once more. This is also the
+                // look after the return from a failed link.
+                self.hotplug.set(true);
             }
             self.reported = mode;
         }
@@ -439,6 +473,7 @@ impl Phone {
             let _ = self.light.send(p.clone());
             self.light_key = Some(key);
         }
+        self.check_link();
         self.resize(p, hz);
         let target = crate::display::pick(&self.timings, self.buffers.size(), hz)
             .map_or(self.reported, |index| self.modes[index]);
@@ -487,6 +522,49 @@ impl Phone {
             return;
         }
         tracing::info!(from = ?current, to = ?wanted, "switching panel resolution");
+        // The panel can still fail the size after the kernel accepted it.
+        // Only this requested switch records where to return to, never the
+        // way back.
+        self.fallback.switched(current);
+    }
+
+    /// Read link-status after a hotplug uevent, once no switch is under way.
+    /// The kernel left the previous size running if the panel failed the
+    /// new one. The frame that returns to that size also writes GOOD to
+    /// link-status, which only legacy setCrtc resets in the kernel. The
+    /// completed return leads here once more to read the result.
+    fn check_link(&mut self) {
+        let current = self.buffers.size();
+        if !self.hotplug.get() || self.output.borrow().busy() || current != self.reported.size() {
+            return;
+        }
+        self.hotplug.set(false);
+        let bad = self.kms.link_bad().unwrap_or_else(|e| {
+            tracing::warn!(%e, "read connector link-status");
+            false
+        });
+        let recovered = std::mem::take(&mut self.recovering);
+        match self.fallback.check(bad, current) {
+            Link::Good if recovered => {
+                tracing::info!(size = ?current, "panel link is GOOD again")
+            }
+            Link::Good => {}
+            Link::Return(size) => {
+                tracing::error!(
+                    failed = ?current,
+                    back = ?size,
+                    "the panel did not take the new resolution, returning to the previous one"
+                );
+                self.output.borrow_mut().retrain();
+                self.recovering = true;
+                self.revert(size);
+            }
+            Link::Lost => tracing::error!(
+                size = ?current,
+                after_return = recovered,
+                "connector link-status is BAD and no other resolution is known to work"
+            ),
+        }
     }
 
     /// The panel still shows `size`. Draw for it again and let the shell

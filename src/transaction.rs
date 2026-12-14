@@ -17,6 +17,11 @@ pub enum ModeChange<M> {
     /// Another pixel size on the active CRTC. Only a frame of that size can
     /// carry it.
     Resize(M),
+    /// Enable or change to this mode after the panel failed the previous
+    /// one, and set the connector's link-status back to GOOD. Only legacy
+    /// setCrtc resets that property in the kernel. Writing it makes the
+    /// request a full modeset.
+    Retrain(M),
     Disable,
 }
 
@@ -98,6 +103,7 @@ pub struct Output<M, B, F, P = ()> {
     // buffers until a fresh modeset completes.
     retained: Option<B>,
     stale: bool,
+    retrain: bool,
     color_retry: Retry,
     mode_retry: Retry,
     pub frame_retry: Retry,
@@ -116,6 +122,7 @@ impl<M: Copy + Eq + Extent, B, F, P> Output<M, B, F, P> {
             pending: None,
             retained: None,
             stale: false,
+            retrain: false,
             color_retry: Retry::default(),
             mode_retry: Retry::default(),
             frame_retry: Retry::default(),
@@ -131,6 +138,12 @@ impl<M: Copy + Eq + Extent, B, F, P> Output<M, B, F, P> {
             self.color_retry = Retry::default();
             self.desired_color = color;
         }
+    }
+
+    /// The connector reported a failed link. The next frame also resets
+    /// link-status. This survives power and seat changes until it is sent.
+    pub fn retrain(&mut self) {
+        self.retrain = true;
     }
 
     pub fn busy(&self) -> bool {
@@ -166,8 +179,24 @@ impl<M: Copy + Eq + Extent, B, F, P> Output<M, B, F, P> {
                 color: None,
             });
         }
-        let mode = match self.mode {
-            None if !frame => return None, // never wake onto an old framebuffer
+        if self.mode.is_none() && !frame {
+            return None; // never wake onto an old framebuffer
+        }
+        let mode = if self.retrain && frame {
+            Retrain(self.target)
+        } else {
+            self.change(now, frame)
+        };
+        let color = self
+            .desired_color
+            .filter(|&c| self.color != Some(c) && self.color_retry.ready(now));
+        let changes = Changes { mode, color };
+        (frame || !changes.empty()).then_some(changes)
+    }
+
+    fn change(&self, now: Instant, frame: bool) -> ModeChange<M> {
+        use ModeChange::*;
+        match self.mode {
             None => Enable(self.target),
             // The backend draws every frame for the target size. That frame
             // cannot be shown without the mode, nor the mode without it.
@@ -180,12 +209,7 @@ impl<M: Copy + Eq + Extent, B, F, P> Output<M, B, F, P> {
             }
             Some(old) if old != self.target && self.mode_retry.ready(now) => Switch(self.target),
             Some(_) => Keep,
-        };
-        let color = self
-            .desired_color
-            .filter(|&c| self.color != Some(c) && self.color_retry.ready(now));
-        let changes = Changes { mode, color };
-        (frame || !changes.empty()).then_some(changes)
+        }
     }
 
     /// A rejected ioctl has no event. Isolate optional properties so a bad
@@ -214,6 +238,13 @@ impl<M: Copy + Eq + Extent, B, F, P> Output<M, B, F, P> {
                     let retry = self.mode_retry.failed(now);
                     tracing::warn!(%e, retry, "atomic update rejected, retaining displayed mode");
                     changes.mode = ModeChange::Keep;
+                }
+                Err(e) if matches!(changes.mode, ModeChange::Retrain(_)) => {
+                    // Without the link reset this is the ordinary change. Its
+                    // completion leads to another look at link-status.
+                    tracing::error!(%e, "atomic link recovery rejected, sending the mode alone");
+                    self.retrain = false;
+                    changes.mode = self.change(now, frame);
                 }
                 Err(e) if matches!(changes.mode, ModeChange::Resize(_)) => {
                     tracing::error!(%e, "atomic resolution switch rejected, retaining displayed mode");
@@ -311,7 +342,11 @@ impl<M: Copy + Eq + Extent, B, F, P> Output<M, B, F, P> {
         }
         match tx.changes.mode {
             ModeChange::Keep => {}
-            ModeChange::Enable(mode) | ModeChange::Switch(mode) | ModeChange::Resize(mode) => {
+            ModeChange::Enable(mode)
+            | ModeChange::Switch(mode)
+            | ModeChange::Resize(mode)
+            | ModeChange::Retrain(mode) => {
+                self.retrain &= !matches!(tx.changes.mode, ModeChange::Retrain(_));
                 self.mode = Some(mode);
                 self.known_off = false;
                 self.mode_retry = Retry::default();
@@ -940,5 +975,105 @@ mod tests {
         out.powered = true;
         out.configure(SMALL_FAST, Some(color(1)));
         assert_eq!(out.plan(t, true).unwrap().mode, Enable(SMALL_FAST));
+    }
+
+    fn small(now: Instant) -> SizedOutput {
+        let mut out = full(now);
+        out.configure(SMALL, Some(color(1)));
+        let changes = out.plan(now, true).unwrap();
+        // A requested switch never writes link-status.
+        assert_eq!(changes.mode, Resize(SMALL));
+        out.accepted(
+            now,
+            (),
+            OutputTransaction {
+                changes,
+                frame: Some(("small", 2)),
+            },
+        );
+        assert_eq!(out.complete(), Some(2));
+        out
+    }
+
+    #[test]
+    fn only_the_way_back_from_a_failed_link_resets_it_and_only_once() {
+        let t = Instant::now();
+        let mut out = small(t);
+        // The panel failed SMALL. The backend draws for FULL again.
+        out.retrain();
+        out.configure(FULL, Some(color(1)));
+        // The reset needs the modeset, and that needs a frame of its size.
+        assert_eq!(out.plan(t, false), None);
+        let changes = out.plan(t, true).unwrap();
+        assert_eq!(changes.mode, Retrain(FULL));
+        out.accepted(
+            t,
+            (),
+            OutputTransaction {
+                changes,
+                frame: Some(("back", 3)),
+            },
+        );
+        assert_eq!(out.mode, Some(SMALL));
+        assert_eq!(out.complete(), Some(3));
+        assert_eq!(out.mode, Some(FULL));
+        assert_eq!(out.displayed, Some("back"));
+        assert_eq!(out.plan(t, true).unwrap().mode, Keep);
+        out.configure(SMALL, Some(color(1)));
+        assert_eq!(out.plan(t, true).unwrap().mode, Resize(SMALL));
+        // A reset that has not been sent yet survives sleep. Waking is then
+        // the modeset that carries it.
+        let mut out = small(t);
+        out.retrain();
+        out.configure(FULL, Some(color(1)));
+        out.powered = false;
+        let off = out.plan(t, false).unwrap();
+        assert_eq!(off.mode, Disable);
+        out.accepted(
+            t,
+            (),
+            OutputTransaction {
+                changes: off,
+                frame: None,
+            },
+        );
+        assert_eq!(out.complete(), None);
+        out.powered = true;
+        assert_eq!(out.plan(t, false), None);
+        assert_eq!(out.plan(t, true).unwrap().mode, Retrain(FULL));
+    }
+
+    #[test]
+    fn a_refused_link_reset_still_returns_to_the_previous_size() {
+        let t = Instant::now();
+        let mut out = small(t);
+        out.retrain();
+        out.configure(FULL, Some(color(1)));
+        let changes = out.plan(t, true).unwrap();
+        let mut attempts = vec![];
+        let result = out
+            .attempt(t, changes, true, |delta, _| {
+                attempts.push(delta.mode);
+                anyhow::ensure!(!matches!(delta.mode, Retrain(_)), "full modeset refused");
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(attempts, [Retrain(FULL), Resize(FULL)]);
+        let Attempt::Sent(sent, ()) = result else {
+            panic!("{result:?}")
+        };
+        assert_eq!(sent.mode, Resize(FULL));
+        out.accepted(
+            t,
+            (),
+            OutputTransaction {
+                changes: sent,
+                frame: Some(("back", 3)),
+            },
+        );
+        assert_eq!(out.complete(), Some(3));
+        assert_eq!(out.mode, Some(FULL));
+        // The reset is not offered again with every frame.
+        assert_eq!(out.plan(t, true).unwrap().mode, Keep);
     }
 }

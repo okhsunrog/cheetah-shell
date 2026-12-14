@@ -78,6 +78,11 @@ pub struct Kms {
     out_fence: std::cell::Cell<bool>,
 }
 
+/// Only the way back from a failed link writes link-status.
+fn resets_link<M>(change: &ModeChange<M>) -> bool {
+    matches!(change, ModeChange::Retrain(_))
+}
+
 fn flags<M>(change: &ModeChange<M>, test: bool) -> Flags {
     let mut flags = if test {
         Flags::TEST_ONLY
@@ -118,6 +123,23 @@ impl Kms {
             }
         }
         bail!("missing CRTC ACTIVE value")
+    }
+
+    /// The kernel sets link-status to BAD when the panel did not take a
+    /// commit it had already accepted. For atomic clients it stays BAD
+    /// until a request writes GOOD.
+    pub fn link_bad(&self) -> Result<bool> {
+        let Some(status) = self.connector.ids.get("link-status") else {
+            return Ok(false);
+        };
+        let props = self.fd.get_properties(self.connector.object)?;
+        for (id, value) in &props {
+            if id == status {
+                // DRM_MODE_LINK_STATUS_BAD
+                return Ok(*value == 1);
+            }
+        }
+        Ok(false)
     }
 
     pub fn color_supported(&self) -> bool {
@@ -202,13 +224,20 @@ impl Kms {
         let mut req = AtomicModeReq::new();
         let mut blobs = Blobs::new(&self.fd);
         match changes.mode {
-            Enable(mode) | Switch(mode) | Resize(mode) => {
+            Enable(mode) | Switch(mode) | Resize(mode) | Retrain(mode) => {
                 ensure!(
                     plane.is_none_or(|p| p.size == mode.size()),
                     "framebuffer does not match the mode"
                 );
+                // The core applies GOOD only while the state is BAD. The
+                // change of link-status makes this a full modeset, so the
+                // panel may go through an off/on cycle. A connector without
+                // the property gets the mode alone.
+                if resets_link(&changes.mode) && self.connector.ids.contains_key("link-status") {
+                    self.connector.set(&mut req, "link-status", 0u64)?;
+                }
                 match changes.mode {
-                    Enable(_) => {
+                    Enable(_) | Retrain(_) => {
                         ensure!(plane.is_some(), "enable without a safe frame");
                         self.connector
                             .set(&mut req, "CRTC_ID", u32::from(self.crtc.object))?;
@@ -403,8 +432,14 @@ mod tests {
             ModeChange::Enable(60),
             ModeChange::Switch(120),
             ModeChange::Resize(120),
+            ModeChange::Retrain(60),
             ModeChange::Disable,
         ] {
+            // A link reset is a full modeset and must be allowed as one.
+            assert_eq!(
+                resets_link(&change),
+                matches!(change, ModeChange::Retrain(_))
+            );
             assert_eq!(flags(&change, false), event | Flags::ALLOW_MODESET);
             assert_eq!(
                 flags(&change, true),
@@ -412,5 +447,6 @@ mod tests {
             );
         }
         assert_eq!(flags(&ModeChange::<u8>::Keep, true), Flags::TEST_ONLY);
+        assert!(!resets_link(&ModeChange::<u8>::Keep));
     }
 }

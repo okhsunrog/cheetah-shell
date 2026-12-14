@@ -78,6 +78,49 @@ pub fn resolution(p: &ScreenPrefs, offered: &[Size]) -> Option<Size> {
         .copied()
 }
 
+/// What the connector's link-status asks of the output.
+#[cfg(any(feature = "phone", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Link {
+    Good,
+    /// The panel did not take the last size. Return to this one.
+    Return(Size),
+    /// The link failed and no other size is known to work.
+    Lost,
+}
+
+/// gs-decon accepts a size switch before the panel has taken it. If the
+/// panel then fails, the kernel keeps the old size running with a black
+/// frame, sets link-status to BAD and sends a hotplug uevent. Remember the
+/// size that ran before a requested switch, to return to it once.
+#[cfg(any(feature = "phone", test))]
+pub struct Fallback(Option<Size>);
+
+#[cfg(any(feature = "phone", test))]
+impl Fallback {
+    /// A session that starts below full resolution can still fall back to it.
+    pub fn starting(size: Size, full: Size) -> Self {
+        Self((size != full).then_some(full))
+    }
+
+    /// A requested switch leaves this size.
+    pub fn switched(&mut self, from: Size) {
+        self.0 = Some(from);
+    }
+
+    /// The way back is not a requested switch. A second failure finds
+    /// nothing to return to, so two sizes cannot alternate.
+    pub fn check(&mut self, bad: bool, current: Size) -> Link {
+        if !bad {
+            return Link::Good;
+        }
+        match self.0.take() {
+            Some(size) if size != current => Link::Return(size),
+            _ => Link::Lost,
+        }
+    }
+}
+
 /// Index of the mode of one size for the rate the refresh policy asks for.
 /// A size without that rate gets its nearest one, the faster on a tie.
 #[cfg(any(feature = "phone", test))]
@@ -193,6 +236,32 @@ mod tests {
         assert_eq!(pick(&modes, FULL, 120), Some(1));
         assert_eq!(pick(&[(FULL, 60), (FULL, 120)], FULL, 90), Some(1));
         assert_eq!(pick(&[(FULL, 120), (FULL, 120)], FULL, 120), Some(0));
+    }
+    #[test]
+    fn a_bad_link_returns_once_to_the_size_before_the_switch() {
+        let mut fallback = Fallback::starting(FULL, FULL);
+        assert_eq!(fallback.check(false, FULL), Link::Good);
+        // FULL to SMALL was accepted. Other hotplug events leave it alone.
+        fallback.switched(FULL);
+        assert_eq!(fallback.check(false, SMALL), Link::Good);
+        assert_eq!(fallback.check(true, SMALL), Link::Return(FULL));
+        // Back at FULL the failed size is no fallback.
+        assert_eq!(fallback.check(true, FULL), Link::Lost);
+        assert_eq!(fallback.check(false, FULL), Link::Good);
+        // Each requested switch replaces the size to return to.
+        fallback.switched(FULL);
+        fallback.switched(SMALL);
+        assert_eq!(fallback.check(true, FULL), Link::Return(SMALL));
+        // A session that started at the saved smaller size has the native one.
+        assert_eq!(
+            Fallback::starting(SMALL, FULL).check(true, SMALL),
+            Link::Return(FULL)
+        );
+        assert_eq!(Fallback::starting(FULL, FULL).check(true, FULL), Link::Lost);
+        // Never return to the size that is failing.
+        let mut same = Fallback::starting(FULL, FULL);
+        same.switched(SMALL);
+        assert_eq!(same.check(true, SMALL), Link::Lost);
     }
     #[test]
     fn overnight() {

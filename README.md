@@ -258,6 +258,8 @@ one client over a private socket pair. A single-pixel buffer and viewport
 supply window geometry without EGL. Tests decide when to commit a surface,
 reject a submission and confirm a frame. They inspect events at the client.
 The fixture bypasses KMS, GPU imports, rendering and the main event loop.
+One test changes the output between both panel modes and checks wl_output,
+the fractional scale, the unchanged configure and the routed contact.
 
 The [sequence generator](src/input/sequences.rs) exercises the touch router,
 card and sheet motion, changing window counts and cancellation across
@@ -399,18 +401,21 @@ scale is the display scale times mode width / 1440. The default 3.5
 becomes 2.625 at 1080 × 2340, so sizes in logical pixels stay the same.
 The refresh policy chooses among the rates of the selected size. If the
 switch cannot be applied the panel keeps its mode, the preference returns
-to it and the log has the cause. See the
+to it and the log has the cause. The same happens when the kernel reports
+through the connector's link-status that the panel failed a switch it
+had accepted. The commit that returns to the previous size sets
+link-status back to GOOD. See the
 [transaction notes](docs/0008-output-transactions.md#resolution). The
-switch has unit tests and has not yet run on the panel.
+switch has unit and fixture tests and has not yet run on the panel.
 
-The display file stores the choice as `width` and `height` once the panel
-shows it. Without them the largest size applies. At startup a saved size
-applies if the connector offers it. If it is not offered the panel runs
-at full resolution and the file stays as it is. If it is offered and
-refused, full resolution replaces it in the file. Files from earlier
-versions may contain `reduced`. That key only asked applications for
-smaller buffers on the same panel mode. It is ignored and disappears at
-the next save.
+The display file stores the choice as `width` and `height` once the
+kernel has completed the switch. Without them the largest size applies.
+At startup a saved size applies if the connector offers it. If it is not
+offered the panel runs at full resolution and the file stays as it is. If
+it is offered and refused, full resolution replaces it in the file. Files
+from earlier versions may contain `reduced`. That key only asked
+applications for smaller buffers on the same panel mode. It is ignored and
+disappears at the next save.
 
 Brightness uses the panel sysfs interface. Auto mode claims Light on
 SensorProxy and falls back to the slider if lux is unavailable. The optional
