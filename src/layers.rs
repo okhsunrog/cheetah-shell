@@ -32,6 +32,7 @@ impl WlrLayerShellHandler for Server {
         self.requests.request(crate::scheduler::Reason::Layout);
     }
     fn layer_destroyed(&mut self, surface: ProtocolLayer) {
+        self.layout.remove(surface.wl_surface());
         if let Some(output) = self.output.as_ref() {
             let mut map = layer_map_for_output(output);
             let layer = map
@@ -58,15 +59,30 @@ pub fn commit(output: &Output, surface: &WlSurface) {
     }
 }
 
-pub fn layout(output: &Output, panel: &mut crate::panel::Panel) {
+pub fn layout(
+    output: &Output,
+    panel: &mut crate::panel::Panel,
+    transaction: &mut crate::layout_transaction::LayoutTransaction<WlSurface>,
+) {
     let map = layer_map_for_output(output);
     let scale = panel.pixels_per_logical;
     let zone = map.non_exclusive_zone();
     let app = panel.app;
-    let above = [Layer::Top, Layer::Overlay].into_iter().any(|plane| {
-        map.layers_on(plane)
-            .any(|l| map.layer_geometry(l).is_some_and(|r| !r.is_empty()))
-    });
+    let mut above = false;
+    for layer in map.layers() {
+        let root = layer.wl_surface();
+        if !matches!(layer.layer(), Layer::Top | Layer::Overlay)
+            || map.layer_geometry(layer).is_none_or(|r| r.is_empty())
+        {
+            transaction.remove(root);
+            continue;
+        }
+        above = true;
+        let surface = layer.layer_surface();
+        if let Some(target) = surface.with_pending_state(|s| s.size) {
+            transaction.layer(root, target, surface.current_state().size);
+        }
+    }
     if above && zone.size.h > 0 {
         panel.layer_inset = (app.loc.y + app.size.h
             - (f64::from(zone.loc.y + zone.size.h) * scale).round() as i32)

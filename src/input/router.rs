@@ -60,6 +60,13 @@ impl InputRouter {
         self.forwarded.clear();
         self.touch_time_us = None;
     }
+    pub fn shell_gesture(&self) -> bool {
+        matches!(self.sequence, Sequence::Shell { .. })
+            || self
+                .contact
+                .as_ref()
+                .is_some_and(|c| !matches!(c, Contact::Client))
+    }
     pub fn touching(&self) -> bool {
         !matches!(self.sequence, Sequence::Idle)
     }

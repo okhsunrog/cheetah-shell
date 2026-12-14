@@ -15,6 +15,9 @@ pub enum Reason {
 pub struct Requests(u8);
 
 impl Requests {
+    pub fn merge(&mut self, other: Self) {
+        self.0 |= other.0;
+    }
     pub fn request(&mut self, reason: Reason) {
         self.0 |= 1 << reason as u8;
     }

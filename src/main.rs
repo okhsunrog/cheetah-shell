@@ -43,6 +43,7 @@ mod language;
 mod launcher;
 mod layers;
 mod layout;
+mod layout_transaction;
 mod lock;
 mod session;
 mod settings;
@@ -377,6 +378,7 @@ fn main() -> Result<()> {
                 backend::Backend::Phone(phone) => phone.timeout(now),
                 backend::Backend::Nested(_) | backend::Backend::Headless(_) => None,
             },
+            server.layout.timeout(now).filter(|_| backend.ready()),
             backend.frame_wait(now),
             scheduler.timeout(
                 now,
@@ -447,6 +449,7 @@ fn main() -> Result<()> {
                 shell.router.client_events.clear();
                 server.cancel_touch();
             }
+            server.layout.cancel_wait();
             backend.toggle_power();
             frames.borrow_mut().invalidate();
             shell.toggle_screen_power(server.lock.held());
@@ -644,6 +647,9 @@ fn main() -> Result<()> {
                 backend::Backend::Phone(_) => unreachable!(),
             }
         }
+        if server.layout.timeout(Instant::now()) == Some(Duration::ZERO) {
+            scheduler.request(Reason::Layout);
+        }
         let mut requests = match scheduler.work(Instant::now(), backend.ready()) {
             Work::Idle => continue,
             Work::Callbacks => {
@@ -695,7 +701,25 @@ fn main() -> Result<()> {
         }
         let damage = Rectangle::from_size(size);
         let mut panel = layout(size, rotation, session.beside_camera);
-        layers::layout(&output, &mut panel);
+        layers::layout(&output, &mut panel, &mut server.layout);
+        server.configure_work_area(&panel);
+        if server.lock.held() {
+            server.layout.cancel_wait();
+        } else {
+            let expanding = shell
+                .opening
+                .as_ref()
+                .is_some_and(launcher::Opening::expanding);
+            if server.sync_tasks(&mut shell.wm, expanding) {
+                shell.tasks_changed(shell.motion_time(Instant::now()));
+            }
+            if !server.layout_ready(&shell, &mut requests, Instant::now()) {
+                // Keep scanning out the last frame. Do not bind a render target,
+                // publish routing metadata or consume presentation feedback.
+                display.flush_clients()?;
+                continue;
+            }
+        }
         shell.touch_transform = display_transform(rotation);
         let size = panel.output_size;
         bar.resize(shell_ui::Atlas::new(&panel).with_settings(shell.wm.settings_index().is_some()));
@@ -703,7 +727,6 @@ fn main() -> Result<()> {
         let prefs = bar.bar.global::<shell_ui::Preferences>();
         shell.light.settings_y = (prefs.get_section() == shell_ui::Section::Display)
             .then(|| 66. + f64::from(prefs.get_light_y() + prefs.get_scroll_y()));
-        server.configure_work_area(&panel);
         if server.lock.held() {
             shell.cards = Default::default();
             shell.router.events.clear();
@@ -760,9 +783,6 @@ fn main() -> Result<()> {
             .opening
             .as_ref()
             .is_some_and(launcher::Opening::expanding);
-        if server.sync_tasks(&mut shell.wm, expanding) {
-            shell.tasks_changed(shell.motion_time(Instant::now()));
-        }
         if !expanding && let Some(surface) = server.activation_target.as_ref() {
             if let Some(id) = shell.wm.find_window(|s| s == surface) {
                 shell.wm.activate(id, shell.motion_time(Instant::now()));
@@ -798,7 +818,7 @@ fn main() -> Result<()> {
         } else {
             backend.transform()
         };
-        let immersive = active.is_some_and(|s| server.fullscreen.contains(s))
+        let immersive = active.is_some_and(|s| server.layout.fullscreen(s))
             && shell.opening.is_none()
             && shell.shade.position == 0.
             && shell.drawer.position == 0.;

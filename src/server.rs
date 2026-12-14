@@ -136,7 +136,7 @@ pub struct Server {
     pub foreign: smithay::wayland::xdg_foreign::XdgForeignState,
     pub active: Option<WlSurface>,
     pub editor_surface: Option<WlSurface>,
-    pub fullscreen: std::collections::HashSet<WlSurface>,
+    pub layout: crate::layout_transaction::LayoutTransaction<WlSurface>,
     pub dialogs: Dialogs,
     mapped: std::collections::HashMap<WlSurface, WindowId>,
     next_window: u64,
@@ -232,7 +232,7 @@ impl Server {
             pointer,
             active: None,
             editor_surface: None,
-            fullscreen: Default::default(),
+            layout: Default::default(),
             dialogs: Default::default(),
             mapped: Default::default(),
             next_window: 1,
@@ -645,11 +645,8 @@ impl Server {
         }
     }
     fn set_fullscreen(&mut self, top: &ToplevelSurface, enabled: bool) {
-        if enabled {
-            self.fullscreen.insert(top.wl_surface().clone());
-        } else {
-            self.fullscreen.remove(top.wl_surface());
-        }
+        let changed = self.layout.requested(top.wl_surface()) != enabled;
+        self.layout.request_fullscreen(top.wl_surface(), enabled);
         if let Some((normal, scanout)) = &self.feedback {
             with_states(top.wl_surface(), |state| {
                 if let Some(fb) =
@@ -668,17 +665,52 @@ impl Server {
         });
         self.configure_window(top);
         if top.is_initial_configure_sent() {
-            top.send_configure();
+            let serial = top.send_configure();
+            if changed {
+                self.layout.configure(top.wl_surface(), serial);
+            }
         }
         self.requests.request(crate::scheduler::Reason::Layout);
     }
-    fn configure_windows(&self) {
+    fn configure_windows(&mut self) {
         for top in self.xdg.toplevel_surfaces() {
             self.configure_window(top);
-            if top.is_initial_configure_sent() {
-                top.send_pending_configure();
+            if top.is_initial_configure_sent()
+                && let Some(serial) = top.send_pending_configure()
+                && self.mapped.contains_key(top.wl_surface())
+            {
+                self.layout.configure(top.wl_surface(), serial);
             }
         }
+    }
+
+    pub fn layout_ready(
+        &mut self,
+        shell: &crate::state::ShellState,
+        work: &mut crate::scheduler::Requests,
+        now: std::time::Instant,
+    ) -> bool {
+        let lift = &shell.wm.lift;
+        let tasks = shell.wm.tasks();
+        let visible = |surface: &WlSurface| {
+            tasks.iter().enumerate().any(|(i, task)| {
+                let Some(root) = task.surface() else {
+                    return false;
+                };
+                shell.card_visible(i)
+                    && (root == surface
+                        || self
+                            .dialogs
+                            .get(root)
+                            .is_some_and(|children| children.contains(surface)))
+            })
+        };
+        let interactive = shell.covered
+            || lift.animating()
+            || shell.shade.animating()
+            || shell.drawer.animating()
+            || shell.router.shell_gesture();
+        self.layout.ready(now, work, visible, interactive)
     }
     fn configure_window(&self, top: &ToplevelSurface) {
         let edge =
@@ -691,7 +723,7 @@ impl Server {
                 .set(edge);
         });
         let Some(panel) = self.panel else { return };
-        let panel = if self.fullscreen.contains(top.wl_surface()) {
+        let panel = if self.layout.requested(top.wl_surface()) {
             panel.fullscreen()
         } else {
             panel
@@ -743,6 +775,7 @@ impl Server {
     }
     fn unmap(&mut self, surface: &WlSurface) {
         if self.mapped.remove(surface).is_some() {
+            self.layout.remove(surface);
             self.topology_changed = true;
         }
     }
@@ -840,7 +873,7 @@ impl CompositorHandler for Server {
         {
             self.cancel_touch();
         }
-        self.fullscreen.remove(surface);
+        self.layout.remove(surface);
         self.requests.request(crate::scheduler::Reason::Layout);
     }
     fn commit(&mut self, surface: &WlSurface) {
@@ -856,8 +889,19 @@ impl CompositorHandler for Server {
             .iter()
             .find(|t| t.wl_surface() == surface)
         {
+            let serial = with_states(surface, |states| {
+                states
+                    .data_map
+                    .get::<smithay::wayland::shell::xdg::XdgToplevelSurfaceData>()
+                    .and_then(|state| state.lock().ok()?.current_serial)
+            });
+            self.layout.committed(surface, serial);
             self.configure_window(top);
-            top.send_pending_configure();
+            if let Some(serial) = top.send_pending_configure()
+                && self.mapped.contains_key(surface)
+            {
+                self.layout.configure(surface, serial);
+            }
             if window_geometry(surface).is_empty() {
                 self.unmap(surface);
             } else if !self.mapped.contains_key(surface) {
@@ -896,7 +940,7 @@ impl DmabufHandler for Server {
         _: &DmabufGlobal,
     ) -> Option<smithay::wayland::dmabuf::DmabufFeedback> {
         self.feedback.as_ref().map(|(normal, direct)| {
-            if self.fullscreen.contains(surface) {
+            if self.layout.requested(surface) {
                 direct.clone()
             } else {
                 normal.clone()
@@ -993,7 +1037,7 @@ impl XdgShellHandler for Server {
     }
     fn toplevel_destroyed(&mut self, top: ToplevelSurface) {
         self.unmap(top.wl_surface());
-        self.fullscreen.remove(top.wl_surface());
+        self.layout.remove(top.wl_surface());
         self.requests.request(crate::scheduler::Reason::Layout);
     }
     fn new_popup(&mut self, popup: PopupSurface, positioner: PositionerState) {

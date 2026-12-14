@@ -65,6 +65,7 @@ struct Window {
 struct Client {
     levels: bool,
     callback_only: bool,
+    stall_resize: bool,
     done: bool,
     windows: Vec<Option<Window>>,
 }
@@ -138,6 +139,9 @@ impl Dispatch<xdg_surface::XdgSurface, usize> for Client {
         if let xdg_surface::Event::Configure { serial } = event
             && let Some(window) = &s.windows[*index]
         {
+            if s.stall_resize && window.frame > 0 {
+                return;
+            }
             surface.ack_configure(serial);
             if window.frame == 0 {
                 s.draw(*index, q);
@@ -264,6 +268,7 @@ fn main() -> anyhow::Result<()> {
     let mut s = Client {
         levels,
         windows: Vec::new(),
+        stall_resize: std::env::args().any(|a| a == "--stall-resize"),
         callback_only: std::env::args().any(|a| a == "--callback-only"),
         done: false,
     };

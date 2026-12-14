@@ -33,8 +33,15 @@ use wayland_protocols::{
     xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base},
 };
 
+use wayland_protocols_wlr::layer_shell::v1::client::{
+    zwlr_layer_shell_v1 as layer_shell, zwlr_layer_surface_v1 as layer,
+};
+
 #[derive(Default)]
 struct Client {
+    compositor: Option<wl_compositor::WlCompositor>,
+    layers: Option<layer_shell::ZwlrLayerShellV1>,
+    layer_configures: Vec<(u32, i32, i32)>,
     synced: bool,
     serials: Vec<u32>,
     size: (i32, i32),
@@ -71,11 +78,11 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Client {
         {
             match interface.as_str() {
                 "wl_compositor" => {
-                    s.surface = Some(
-                        r.bind::<wl_compositor::WlCompositor, _, _>(name, 1, q, ())
-                            .create_surface(q, ()),
-                    )
+                    let compositor = r.bind::<wl_compositor::WlCompositor, _, _>(name, 1, q, ());
+                    s.surface = Some(compositor.create_surface(q, ()));
+                    s.compositor = Some(compositor);
                 }
+                "zwlr_layer_shell_v1" => s.layers = Some(r.bind(name, 1, q, ())),
                 "wl_seat" => {
                     let seat = r.bind::<wl_seat::WlSeat, _, _>(name, 1, q, ());
                     seat.get_touch(q, ());
@@ -277,10 +284,14 @@ impl Fixture {
 
     fn submit(&mut self) -> FrameId {
         self.server.sync_tasks(&mut self.input.wm, false);
+        assert!(
+            self.server
+                .layout_ready(&self.input, &mut Default::default(), self.start)
+        );
         let active = self.input.wm.active().unwrap().surface().unwrap();
         let plan = self.input.focus_plan(&self.server.dialogs, None);
         self.server.apply_focus(&plan, 0);
-        self.input.immersive = self.server.fullscreen.contains(active);
+        self.input.immersive = self.server.layout.fullscreen(active);
         assert!(self.input.immersive);
         let scene = SceneSnapshot::build(
             &self.input,
@@ -512,4 +523,147 @@ fn a_pending_or_rejected_banner_cannot_steal_touch() {
     f.send(6, Touch::Up(slot));
     assert!(f.input.router.events.is_empty());
     assert!(f.client.touch.is_empty());
+}
+
+delegate_noop!(Client: ignore layer_shell::ZwlrLayerShellV1);
+impl Dispatch<layer::ZwlrLayerSurfaceV1, ()> for Client {
+    fn event(
+        s: &mut Self,
+        _: &layer::ZwlrLayerSurfaceV1,
+        e: layer::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let layer::Event::Configure {
+            serial,
+            width,
+            height,
+        } = e
+        {
+            s.layer_configures
+                .push((serial, width as i32, height as i32));
+        }
+    }
+}
+
+impl Fixture {
+    fn layout_ready(&mut self, ms: u64) -> bool {
+        self.server.layout_ready(
+            &self.input,
+            &mut Default::default(),
+            self.start + Duration::from_millis(ms),
+        )
+    }
+    fn commit_top(&mut self, serial: u32) {
+        self.client.role.as_ref().unwrap().ack_configure(serial);
+        self.client.surface.as_ref().unwrap().commit();
+        self.sync();
+    }
+}
+
+#[test]
+fn fullscreen_reversal_waits_for_the_latest_committed_serial() {
+    let mut f = Fixture::new();
+    f.map_fullscreen();
+    let shown = f.submit();
+    assert!(f.server.frames.borrow_mut().complete(shown));
+    let root = f.server.active.clone().unwrap();
+    let top = f.client.top.clone().unwrap();
+    top.unset_fullscreen();
+    f.sync();
+    let old = *f.client.serials.last().unwrap();
+    assert!(!f.layout_ready(0));
+    assert!(f.server.layout.fullscreen(&root));
+    top.set_fullscreen(None);
+    f.sync();
+    let new = *f.client.serials.last().unwrap();
+    assert_ne!(old, new);
+    f.commit_top(old);
+    assert!(!f.layout_ready(50));
+    f.client.role.as_ref().unwrap().ack_configure(new);
+    f.sync();
+    assert!(!f.layout_ready(60));
+    f.client.surface.as_ref().unwrap().commit();
+    f.sync();
+    assert!(f.layout_ready(70));
+    assert!(f.server.layout.fullscreen(&root));
+    assert_eq!(f.server.frames.borrow().shown_id(), Some(shown));
+    top.unset_fullscreen();
+    f.sync();
+    assert!(!f.layout_ready(80));
+    f.commit_top(*f.client.serials.last().unwrap());
+    assert!(f.layout_ready(90));
+    assert!(!f.server.layout.fullscreen(&root));
+}
+
+#[test]
+fn rotation_waits_for_keyboard_and_application_commits() {
+    let mut f = Fixture::new();
+    f.map_fullscreen();
+    let frame = f.submit();
+    assert!(f.server.frames.borrow_mut().complete(frame));
+    let q = f.queue.handle();
+    let surface = f.client.compositor.as_ref().unwrap().create_surface(&q, ());
+    let keyboard = f.client.layers.as_ref().unwrap().get_layer_surface(
+        &surface,
+        None,
+        layer_shell::Layer::Overlay,
+        "keyboard".into(),
+        &q,
+        (),
+    );
+    keyboard.set_anchor(layer::Anchor::Bottom | layer::Anchor::Left | layer::Anchor::Right);
+    keyboard.set_size(0, 100);
+    keyboard.set_exclusive_zone(100);
+    surface.commit();
+    f.sync();
+    let (serial, w, h) = *f.client.layer_configures.last().unwrap();
+    keyboard.ack_configure(serial);
+    let viewport = f
+        .client
+        .viewporter
+        .as_ref()
+        .unwrap()
+        .get_viewport(&surface, &q, ());
+    viewport.set_destination(w, h);
+    let buffer =
+        f.client
+            .buffers
+            .as_ref()
+            .unwrap()
+            .create_u32_rgba_buffer(0, 0, 0, u32::MAX, &q, ());
+    surface.attach(Some(&buffer), 0, 0);
+    surface.commit();
+    f.sync();
+    let output = f.server.output.clone().unwrap();
+    let mut portrait = f.server.panel.unwrap();
+    crate::layers::layout(&output, &mut portrait, &mut f.server.layout);
+    assert!(portrait.layer_inset > 0);
+    f.server.configure_work_area(&portrait);
+    f.sync();
+    assert!(!f.layout_ready(0));
+    f.commit_top(*f.client.serials.last().unwrap());
+    assert!(f.layout_ready(10));
+
+    let mut landscape = Panel::new((3120, 1440).into(), Rotation::Right, true);
+    output.change_current_state(None, Some(Rotation::Right.transform()), None, None);
+    smithay::desktop::layer_map_for_output(&output).arrange();
+    crate::layers::layout(&output, &mut landscape, &mut f.server.layout);
+    f.server.configure_work_area(&landscape);
+    f.sync();
+    let (next, width, height) = *f.client.layer_configures.last().unwrap();
+    assert_ne!(next, serial);
+    assert_ne!(width, w);
+    f.commit_top(*f.client.serials.last().unwrap());
+    assert!(!f.layout_ready(20));
+    keyboard.ack_configure(next);
+    f.sync();
+    crate::layers::layout(&output, &mut landscape, &mut f.server.layout);
+    assert!(!f.layout_ready(40));
+    viewport.set_destination(width, height);
+    surface.commit();
+    f.sync();
+    crate::layers::layout(&output, &mut landscape, &mut f.server.layout);
+    assert!(f.layout_ready(50));
 }

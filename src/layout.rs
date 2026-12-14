@@ -114,12 +114,8 @@ impl ShellFrame {
         });
         let mut settings = None;
         let mut placements = Vec::new();
-        if !s.covered && shade_position < 1. && s.drawer.position < 1. && lift.scale() >= 0.001 {
-            for (index, task) in s.wm.tasks().iter().enumerate() {
-                let center = lift.center_x(index);
-                if center + lift.scale() / 2. <= 0. || center - lift.scale() / 2. >= 1. {
-                    continue;
-                }
+        for (index, task) in s.wm.tasks().iter().enumerate() {
+            if s.card_visible(index) {
                 let bounds = crate::recents::bounds(lift, &panel, index, task.surface());
                 if task.surface().is_none() {
                     settings = Some(bounds);
@@ -207,5 +203,20 @@ impl ShellFrame {
             .iter()
             .find(|c| c.bounds.to_f64().contains(pixel))
             .map(|c| c.task)
+    }
+}
+
+impl ShellState {
+    /// Use the same visibility rule for layout waits and frame construction.
+    pub fn card_visible(&self, index: usize) -> bool {
+        let lift = &self.wm.lift;
+        let zoom = lift.scale();
+        let center = lift.center_x(index);
+        !self.covered
+            && (self.preview() || self.shade.position < 1.)
+            && self.drawer.position < 1.
+            && zoom >= 0.001
+            && center + zoom / 2. > 0.
+            && center - zoom / 2. < 1.
     }
 }

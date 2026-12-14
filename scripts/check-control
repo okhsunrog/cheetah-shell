@@ -107,3 +107,24 @@ ctl quit
 wait "$pid"
 pid=
 [[ ! -e $runtime/cheetah-test.sock ]]
+if grep -q 'layout deadline reached' "$artifacts/session.log"; then
+    echo "responsive clients unexpectedly hit the layout deadline" >&2
+    exit 1
+fi
+
+# A static client ignores all configures after mapping. With no client frame
+# traffic and a paused animation clock, the layout timer must wake the loop.
+"$target/cheetah-shell" --test-mode -- "$target/examples/frame-client" --levels --stall-resize >"$artifacts/stall.log" 2>&1 &
+pid=$!
+for i in {1..300}; do
+    kill -0 "$pid" || { tail "$artifacts/stall.log"; exit 1; }
+    if [[ -S $runtime/cheetah-test.sock ]] && ctl inspect | jq -e '.fullscreen' >/dev/null; then break; fi
+    sleep .05
+done
+ctl pause | jq -e '.fullscreen'
+timeout 5s "$target/cheetahctl" rotate 90 | jq -e '.paused and .width == 3120'
+ctl inspect scene | jq -e '.output == [3120,1440]'
+ctl quit
+wait "$pid"
+pid=
+[[ $(grep -c 'layout deadline reached' "$artifacts/stall.log") == 1 ]]
