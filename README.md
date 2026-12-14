@@ -106,7 +106,7 @@ nix develop -c cargo clippy --locked --all-targets -- -D warnings
 
 The nested output advertises its scale through wl_output and fractional-scale-v1. Windows with a minimum size wider than the phone receive a larger logical work area with the same aspect ratio and a corresponding surface scale. Window placement and hit testing use the xdg window geometry.
 
-App content receives native Wayland touch and keyboard events. A desktop mouse uses the same shell gestures. The shell starts Squeekboard on its own socket for text-input-v3 clients. Swipe inward from either edge for Back. The default key is Escape. Set `CHEETAH_BACK_KEY=Alt+Left` for browser-style navigation. The quick-settings rotation tile freezes the current orientation. The power button toggles the CRTC and the volume buttons change the default sink.
+App content receives native Wayland touch and keyboard events. A desktop mouse uses the same shell gestures. The shell starts Squeekboard on its own socket for text-input-v3 clients. Swipe inward from either edge for Back. The default key is Escape. Set `CHEETAH_BACK_KEY=Alt+Left` for browser-style navigation. The quick-settings rotation tile freezes the current orientation. A short Power press only toggles the display. On the phone, tap Sleep in quick settings to request suspend through logind after the panel turns off. Disconnect USB and stop wireless charging first. The volume buttons change the default sink.
 
 ## Native phone session
 

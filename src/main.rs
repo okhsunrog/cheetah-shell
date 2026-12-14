@@ -27,6 +27,7 @@ use scheduler::{FrameScheduler, Reason, Work};
 mod sensor;
 mod server;
 mod shell_ui;
+mod sleep;
 mod snapshot;
 mod status;
 
@@ -190,6 +191,8 @@ fn main() -> Result<()> {
     let mut hour = display::current_hour();
     let mut scene = scene::Scene::new(backend.renderer())?;
     let mut session = session::Session::new(beside_camera);
+    let mut sleep = sleep::ManualSleep::default();
+    bar.bar.set_can_sleep(native);
     bar.bar.set_beside_camera(beside_camera);
     let mut display = Display::<Server>::new()?;
     let mut dh = display.handle();
@@ -336,6 +339,7 @@ fn main() -> Result<()> {
         scheduler.collect(&mut input.requests);
         scheduler.collect(&mut server.requests);
         let timeout = [
+            sleep.timeout(now, session.sleep_requested),
             #[cfg(feature = "phone")]
             match &backend {
                 backend::Backend::Phone(phone) => phone.timeout(now),
@@ -378,7 +382,20 @@ fn main() -> Result<()> {
         if let Some(timestamp) = input.presented.take() {
             scheduler.presented(timestamp);
         }
-        if std::mem::take(&mut input.power_toggle) {
+        let power = std::mem::take(&mut input.power_toggle);
+        let request = std::mem::take(&mut session.sleep_requested);
+        let toggle = sleep.step(
+            Instant::now(),
+            native && request && !server.lock.held() && !input.covered,
+            power,
+            input.dark,
+        );
+        if bar.bar.get_sleep_failed() != sleep.failed() {
+            bar.bar.set_sleep_failed(sleep.failed());
+            bar.invalidate_chrome();
+            scheduler.request(Reason::Shell);
+        }
+        if toggle {
             if !input.dark && !server.lock.held() {
                 input.volume_until = None;
                 input.cancel(Instant::now());
@@ -396,6 +413,9 @@ fn main() -> Result<()> {
             backend.toggle_power();
             frames.borrow_mut().invalidate();
             input.toggle_screen_power(server.lock.held());
+            if sleep.failed() && !input.covered && !server.lock.held() {
+                input.shade.open(Instant::now());
+            }
             scheduler.invalidate();
         }
         server.lock.confirm_shown(frames.borrow().shown_id());

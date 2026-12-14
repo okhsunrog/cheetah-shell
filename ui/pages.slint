@@ -99,6 +99,9 @@ export component ShadePage inherits Rectangle {
     in property <string> message;
     in property <bool> beside-camera; callback toggle-bar();
     in property <bool> rotation-locked; callback toggle-rotation();
+    in property <bool> can-sleep;
+    in property <bool> sleep-failed;
+    callback sleep-now();
     callback toggle-wifi(); callback toggle-sound(); callback close();
     background: Theme.surface;
     property <length> pad: Theme.page-margin;
@@ -120,10 +123,36 @@ export component ShadePage inherits Rectangle {
     }
     rotate := Rectangle {
         accessible-role: button; accessible-label: @tr("Auto-rotate"); accessible-action-default => {root.toggle-rotation();}
-        x: root.pad; y: tiles.y + tiles.height + 10px; height: 44px; width: tiles.width; border-radius: Theme.corner-medium;
+        x: root.pad; y: tiles.y + tiles.height + 10px; height: 44px; width: tiles.width - (root.can-sleep ? min(120px, tiles.width * 0.32) + 10px : 0px); border-radius: Theme.corner-medium;
         background: root.rotation-locked ? Theme.surface-container : Theme.primary-container;
         Text { text: root.rotation-locked ? @tr("Auto-rotate off") : @tr("Auto-rotate on"); horizontal-alignment: center; vertical-alignment: center; color: root.rotation-locked ? Theme.on-surface : #102b30; }
         TouchArea { clicked => { root.toggle-rotation(); } }
+    }
+    if root.can-sleep : Rectangle {
+        x: rotate.x + rotate.width + 10px; y: rotate.y;
+        width: tiles.x + tiles.width - self.x; height: rotate.height;
+        background: sleep-touch.pressed ? Theme.primary-container : Theme.surface-container;
+        border-radius: Theme.corner-medium;
+        accessible-role: button;
+        accessible-label: root.sleep-failed ? @tr("Sleep unavailable") : @tr("Sleep");
+        accessible-action-default => { root.sleep-now(); }
+        HorizontalLayout {
+            height: root.sleep-failed ? parent.height : 20px;
+            y: (parent.height - self.height) / 2;
+            alignment: center; spacing: 7px;
+            if !root.sleep-failed : Image {
+                width: 19px; height: 19px;
+                source: @image-url("icons/sleep.svg");
+                colorize: sleep-touch.pressed ? #102b30 : Theme.on-surface;
+            }
+            Text {
+                text: root.sleep-failed ? @tr("Sleep unavailable") : @tr("Sleep");
+                font-size: root.sleep-failed ? 12px : 15px;
+                horizontal-alignment: center; wrap: word-wrap;
+                color: sleep-touch.pressed ? #102b30 : Theme.on-surface;
+            }
+        }
+        sleep-touch := TouchArea { clicked => { root.sleep-now(); } }
     }
     placement := Rectangle {
         x: root.pad; y: rotate.y + rotate.height + 8px; width: tiles.width; height: 44px;

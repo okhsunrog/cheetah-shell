@@ -166,6 +166,9 @@ export component GestureBar inherits Window {
         if !root.launch-tile.has-icon : Text { text: root.launch-tile.initial; color: #173c36; font-size: 25px; font-weight: 650; }
     }
     in property <bool> rotation-locked;
+    in property <bool> can-sleep;
+    in property <bool> sleep-failed;
+    callback sleep-now();
     callback toggle-rotation(); callback toggle-wifi(); callback toggle-sound(); callback close-shade();
     in property <[AppTile]> shortcuts;
     in property <[AppTile]> suggestions;
@@ -229,6 +232,8 @@ export component GestureBar inherits Window {
         message:root.settings-message;
         beside-camera: root.beside-camera; toggle-bar => {root.toggle-bar();}
         rotation-locked: root.rotation-locked; toggle-rotation => {root.toggle-rotation();}
+        can-sleep: root.can-sleep; sleep-failed: root.sleep-failed;
+        sleep-now => { root.sleep-now(); }
         toggle-wifi => {root.toggle-wifi();} toggle-sound => {root.toggle-sound();} close => {root.close-shade();}
     }
 }

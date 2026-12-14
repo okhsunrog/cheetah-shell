@@ -136,6 +136,7 @@ pub enum Action {
     Pin(usize),
     Expand,
     Rotate,
+    Sleep,
     ToggleBar,
     ToggleWakeScreen,
     Toggle(Toggle),
@@ -310,6 +311,7 @@ pub fn render_bar(
         on!(on_launch(tile,x,y,size) => Action::Launch(tile, [x,y,size]));
         on!(on_toggle_bar() => Action::ToggleBar);
         on!(on_toggle_rotation() => Action::Rotate);
+        on!(on_sleep_now() => Action::Sleep);
         on!(on_toggle_wifi() => Action::Toggle(Toggle::Wifi));
         on!(on_toggle_sound() => Action::Toggle(Toggle::Sound));
         on!(on_close_shade() => Action::Close);

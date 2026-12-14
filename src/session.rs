@@ -30,6 +30,7 @@ pub fn app_id(s: &WlSurface) -> Option<String> {
 #[derive(Default)]
 pub struct Session {
     pub beside_camera: bool,
+    pub sleep_requested: bool,
     children: Vec<Child>,
     settings: Option<Receiver<Settings>>,
     wifi: crate::wifi::Controller,
@@ -241,6 +242,11 @@ impl Session {
                 Action::Search => ui.update_page(0),
                 Action::Page(n) => ui.update_page(ui.bar.get_page() + n),
                 Action::Close => input.shade.close(now),
+                Action::Sleep => {
+                    if ui.bar.get_can_sleep() && input.shade.position >= 0.99 && !input.dark {
+                        self.sleep_requested = true;
+                    }
+                }
                 Action::Expand => {
                     if input.drawer.position >= 0.99 {
                         input.drawer.close(now);

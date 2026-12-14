@@ -31,6 +31,12 @@ msgstr "Звук"
 msgid "Auto-rotate"
 msgstr "Автоповорот"
 
+msgid "Sleep"
+msgstr "Сон"
+
+msgid "Sleep unavailable"
+msgstr "Переход в сон недоступен"
+
 msgid "Auto-rotate off"
 msgstr "Автоповорот выключен"
 
