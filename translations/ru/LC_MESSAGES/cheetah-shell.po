@@ -804,3 +804,27 @@ msgstr "Скорость USB"
 
 msgid "Negotiated power"
 msgstr "Согласовано"
+
+msgid "USB communication"
+msgstr "Обмен данными USB"
+
+msgid "No USB suspend"
+msgstr "Без приостановки USB"
+
+msgid "Cable latency"
+msgstr "Задержка кабеля"
+
+msgid "{} ns"
+msgstr "{} нс"
+
+msgid "Cable VDO 1"
+msgstr "VDO кабеля 1"
+
+msgid "Cable VDO 2"
+msgstr "VDO кабеля 2"
+
+msgid "Cooling down"
+msgstr "Охлаждение"
+
+msgid "Waiting for Qi"
+msgstr "Ожидание Qi"

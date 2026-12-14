@@ -172,8 +172,7 @@ fn model((v, s): &Snapshot, ru: bool) -> (BatteryData, Vec<PowerOffer>, Vec<Powe
             .unwrap_or_else(|| "—".into())
     };
     let id = |k: &str, shift: u32| -> S {
-        n(k).filter(|x| *x != 0)
-            .map(|x| format!("{:04X}", (x >> shift) & 65535).into())
+        n(k).map(|x| format!("{:04X}", (x >> shift) & 65535).into())
             .unwrap_or_else(|| "—".into())
     };
     let rev = |k: &str| -> S {
@@ -338,6 +337,9 @@ fn model((v, s): &Snapshot, ru: bool) -> (BatteryData, Vec<PowerOffer>, Vec<Powe
         request: request.into(),
         requested_w: watts("pd.voltage_now", "pd.current_now", false),
         rdo: hex("pd.contract_rdo"),
+        usb_comm: raw & (1 << 25) != 0,
+        no_suspend: raw & (1 << 24) != 0,
+        irq_wait: label("wcin") == "waiting" && b("rx.present") && !b("usb.present"),
         limited: sources.iter().any(|o| o.limited),
         mismatch: raw & (1 << 26) != 0,
         flags: format!(
@@ -363,6 +365,10 @@ fn model((v, s): &Snapshot, ru: bool) -> (BatteryData, Vec<PowerOffer>, Vec<Powe
         cable: n("cable.id_header").is_some_and(|h| h != 0),
         cable_vid: id("cable.id_header", 0),
         cable_pid: id("cable.product", 16),
+        cable_header: hex("cable.id_header"),
+        cable_product: hex("cable.product"),
+        cable_revision: rev("cable.usb_power_delivery_revision"),
+        cable_cert: hex("cable.cert_stat"),
         cable_vdo: hex("cable.product_type_vdo1"),
         cable_vdo2: hex("cable.product_type_vdo2"),
         ..Default::default()
@@ -383,6 +389,15 @@ fn cable(d: &mut BatteryData, header: u32, word: u32) {
             }
             d.cable_known = true;
             d.epr = v.epr_capable();
+            d.hw_fw = format!("{} / {}", v.hw_version(), v.fw_version()).into();
+            let latency = v.cable_latency().code();
+            d.latency = match latency {
+                1 => "<10".into(),
+                2..=7 => format!("{}–{}", (latency - 1) * 10, latency * 10).into(),
+                8 if !d.cable_active => ">70".into(),
+                8..=10 if d.cable_active => format!("{}", (latency as u16 - 7) * 1000).into(),
+                _ => S::default(),
+            };
             d.cable_amps = v.max_vbus_current().map_or(0, |x| (x.value / 1000) as i32);
             d.cable_volts = (v.effective_max_vbus_voltage().value / 1000) as i32;
         }};
@@ -442,6 +457,15 @@ mod tests {
         assert!(b.watts.starts_with("+3,16"));
         assert_eq!(b.soh.as_str(), "≈ 91%");
         assert!(!b.cable);
+        d.0.insert("cable.id_header".into(), 0x18000000);
+        d.0.insert("cable.product".into(), 0);
+        d.0.insert("cable.product_type_vdo1".into(), 0x82042);
+        d.1.insert("cable.usb_power_delivery_revision".into(), "3.0".into());
+        let c = model(&d, true).0;
+        assert!(c.cable_known && !c.epr);
+        assert_eq!(c.cable_pid.as_str(), "0000");
+        assert_eq!(c.latency.as_str(), "<10");
+        assert_eq!(c.cable_plug.as_str(), "USB 3.2 / USB4 Gen 2");
         assert!(model(&d, false).0.dc_w.starts_with("5.82"));
         d.0.remove("pd.contract_rdo");
         assert_eq!(model(&d, false).0.selected, 0);

@@ -17,6 +17,8 @@ export struct ScreenPrefs {
     hdr: int, intensity: int, hz: int, density: int, depth: int, reduced: int,
 }
 export struct BatteryData {
+    cable-header: string, cable-product: string, cable-revision: string, cable-cert: string,
+    hw-fw: string, latency: string, usb-comm: bool, no-suspend: bool, irq-wait: bool,
     cable-plug: string, negotiated: string, rectifier: string, health-known: bool, flags: string, mismatch: bool, reason: int,
     watts: string,
     volts: string,
@@ -293,7 +295,9 @@ component BatteryPanel inherits VerticalLayout {
         root.d.source == 1 ? "USB-C" : root.d.source == 4 ? "Qi EPP" : root.d.source == 5 ? "Qi" :
         root.d.host ? "USB OTG" : @tr("On battery");
     private property <string> status: root.d.paused ? @tr("Charging paused") : root.d.held ? @tr("Limit reached") :
-        root.d.fault ? @tr("Remove and replace on pad") : root.d.charging ? @tr("Charging") :
+        root.d.fault ? @tr("Remove and replace on pad") :
+        root.d.thermal >= 26 && root.connected ? @tr("Cooling down") :
+        root.d.irq-wait ? @tr("Waiting for Qi") : root.d.charging ? @tr("Charging") :
         root.d.reason == 1 ? @tr("Full") : root.d.reason == 2 ? @tr("Discharging") : @tr("Not charging");
     spacing: 5px;
     if !PowerUi.ready : Hint { text: PowerUi.failed ? @tr("Power service unavailable") : @tr("Reading battery…"); }
@@ -450,6 +454,8 @@ component BatteryPanel inherits VerticalLayout {
         Label { text: @tr("Contract details"); }
         Fact { title: "RDO"; value: root.d.rdo; }
         if root.d.source == 3 : Fact { title: "PPS · APDO"; value: root.d.flags; }
+        if root.d.selected > 0 : Fact { title: @tr("USB communication"); value: root.d.usb-comm ? @tr("Yes") : @tr("No"); }
+        if root.d.selected > 0 : Fact { title: @tr("No USB suspend"); value: root.d.no-suspend ? @tr("Yes") : @tr("No"); }
         if root.d.mismatch : Hint { text: @tr("Source does not meet the requested power."); }
         Label { text: @tr("Pixel sink capabilities"); }
         SupplyList { items: PowerUi.sinks; }
@@ -478,8 +484,14 @@ component BatteryPanel inherits VerticalLayout {
         if root.d.cable-known && root.d.cable-volts > 0 : Fact { title: @tr("Maximum voltage"); value: @tr("{} V",root.d.cable-volts); }
         if root.d.cable-known : Fact { title: "EPR"; value: root.d.epr ? @tr("Yes") : @tr("No"); }
         if root.d.cable-known : Fact { title: @tr("USB speed"); value: root.d.cable-plug; }
-        Fact { title: "Cable VDO 1"; value: root.d.cable-vdo; }
-        if root.d.cable-active : Fact { title: "Cable VDO 2"; value: root.d.cable-vdo2; }
+        Fact { title: @tr("PD revision"); value: root.d.cable-revision; }
+        if root.d.cable-known : Fact { title: "HW / FW"; value: root.d.hw-fw; }
+        if root.d.latency != "" : Fact { title: @tr("Cable latency"); value: @tr("{} ns",root.d.latency); }
+        Fact { title: "ID Header"; value: root.d.cable-header; }
+        Fact { title: "Product VDO"; value: root.d.cable-product; }
+        Fact { title: "Cert Stat"; value: root.d.cable-cert; }
+        Fact { title: @tr("Cable VDO 1"); value: root.d.cable-vdo; }
+        if root.d.cable-active : Fact { title: @tr("Cable VDO 2"); value: root.d.cable-vdo2; }
         }
     }
 }
