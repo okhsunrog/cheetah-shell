@@ -349,8 +349,8 @@ msgstr "Исходный"
 msgid "Custom"
 msgstr "Свой профиль"
 
-msgid "Display scale and refresh rate"
-msgstr "Масштаб и частота обновления"
+msgid "Resolution, scale and refresh rate"
+msgstr "Разрешение, масштаб и частота обновления"
 
 msgid "HDR video"
 msgstr "Видео HDR"

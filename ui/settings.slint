@@ -700,7 +700,7 @@ export component SettingsPage inherits Rectangle {
                     clicked => { Preferences.section = Section.colors; } }
                 Row { title: @tr("Night Light"); subtitle: Preferences.night-active ? @tr("On") : @tr("Off");
                     clicked => { Preferences.section = Section.night; } }
-                Row { title: @tr("Size and motion"); subtitle: @tr("Display scale and refresh rate");
+                Row { title: @tr("Size and motion"); subtitle: @tr("Resolution, scale and refresh rate");
                     clicked => { Preferences.section = Section.motion; } }
                 Label { text: @tr("HDR video"); }
                 Row { title: @tr("Enhanced HDR brightness"); toggle: true; checked: Preferences.screen.hdr == 1;
