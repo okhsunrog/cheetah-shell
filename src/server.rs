@@ -155,7 +155,7 @@ pub struct Server {
 impl Server {
     pub fn new(
         dh: &DisplayHandle,
-        renderer: &GlesRenderer,
+        renderer: Option<&GlesRenderer>,
         timers: smithay::reexports::calloop::LoopHandle<'static, Self>,
         scanout: Option<(u64, smithay::backend::allocator::format::FormatSet)>,
         frames: crate::presentation::DisplayedScene,
@@ -183,30 +183,31 @@ impl Server {
         XdgDecorationState::new::<Self>(dh);
         ViewporterState::new::<Self>(dh);
         let mut dmabuf = DmabufState::new();
-        let formats = renderer.dmabuf_formats();
         let mut surface_feedback = None;
-        if formats.iter().next().is_some() {
-            let device = EGLDevice::device_for_display(renderer.egl_context().display())
-                .and_then(|gpu| gpu.render_device_path().or_else(|_| gpu.drm_device_path()))
-                .ok()
-                .and_then(|path| std::fs::metadata(path).ok());
-            if let Some(device) = device {
-                let feedback =
-                    DmabufFeedbackBuilder::new(device.rdev(), formats.clone()).build()?;
-                if let Some((kms, plane)) = scanout {
-                    use smithay::reexports::wayland_protocols::wp::linux_dmabuf::zv1::server::zwp_linux_dmabuf_feedback_v1::TrancheFlags;
-                    let compatible = formats
-                        .intersection(&plane)
-                        .copied()
-                        .filter(|f| f.modifier != smithay::backend::allocator::Modifier::Invalid);
-                    let direct = DmabufFeedbackBuilder::new(device.rdev(), formats.clone())
-                        .add_preference_tranche(kms, Some(TrancheFlags::Scanout), compatible)
-                        .build()?;
-                    surface_feedback = Some((feedback.clone(), direct));
+        if let Some(renderer) = renderer {
+            let formats = renderer.dmabuf_formats();
+            if formats.iter().next().is_some() {
+                let device = EGLDevice::device_for_display(renderer.egl_context().display())
+                    .and_then(|gpu| gpu.render_device_path().or_else(|_| gpu.drm_device_path()))
+                    .ok()
+                    .and_then(|path| std::fs::metadata(path).ok());
+                if let Some(device) = device {
+                    let feedback =
+                        DmabufFeedbackBuilder::new(device.rdev(), formats.clone()).build()?;
+                    if let Some((kms, plane)) = scanout {
+                        use smithay::reexports::wayland_protocols::wp::linux_dmabuf::zv1::server::zwp_linux_dmabuf_feedback_v1::TrancheFlags;
+                        let compatible = formats.intersection(&plane).copied().filter(|f| {
+                            f.modifier != smithay::backend::allocator::Modifier::Invalid
+                        });
+                        let direct = DmabufFeedbackBuilder::new(device.rdev(), formats.clone())
+                            .add_preference_tranche(kms, Some(TrancheFlags::Scanout), compatible)
+                            .build()?;
+                        surface_feedback = Some((feedback.clone(), direct));
+                    }
+                    dmabuf.create_global_with_default_feedback::<Self>(dh, &feedback);
+                } else {
+                    dmabuf.create_global::<Self>(dh, formats);
                 }
-                dmabuf.create_global_with_default_feedback::<Self>(dh, &feedback);
-            } else {
-                dmabuf.create_global::<Self>(dh, formats);
             }
         }
         Ok(Self {
@@ -587,7 +588,9 @@ impl Server {
                     s.states.unset(xdg_toplevel::State::Activated);
                 }
             });
-            top.send_pending_configure();
+            if top.is_initial_configure_sent() {
+                top.send_pending_configure();
+            }
         }
     }
     pub fn reload_edge_apps(&mut self) -> bool {
@@ -650,13 +653,17 @@ impl Server {
             }
         });
         self.configure_window(top);
-        top.send_configure();
+        if top.is_initial_configure_sent() {
+            top.send_configure();
+        }
         self.requests.request(crate::scheduler::Reason::Layout);
     }
     fn configure_windows(&self) {
         for top in self.xdg.toplevel_surfaces() {
             self.configure_window(top);
-            top.send_pending_configure();
+            if top.is_initial_configure_sent() {
+                top.send_pending_configure();
+            }
         }
     }
     fn configure_window(&self, top: &ToplevelSurface) {
@@ -812,6 +819,14 @@ impl CompositorHandler for Server {
         {
             self.configure_window(top);
             top.send_pending_configure();
+        } else if let Some(popup) = self
+            .xdg
+            .popup_surfaces()
+            .iter()
+            .find(|p| p.wl_surface() == surface)
+            && !popup.is_initial_configure_sent()
+        {
+            let _ = popup.send_configure();
         }
         self.requests.request(crate::scheduler::Reason::Client);
     }
@@ -875,7 +890,9 @@ delegate_fractional_scale!(Server);
 impl XdgDecorationHandler for Server {
     fn new_decoration(&mut self, top: ToplevelSurface) {
         top.with_pending_state(|s| s.decoration_mode = Some(Mode::ServerSide));
-        top.send_pending_configure();
+        if top.is_initial_configure_sent() {
+            top.send_pending_configure();
+        }
     }
     fn request_mode(&mut self, top: ToplevelSurface, _: Mode) {
         self.new_decoration(top);
@@ -898,9 +915,9 @@ impl XdgShellHandler for Server {
     fn xdg_shell_state(&mut self) -> &mut XdgShellState {
         &mut self.xdg
     }
-    fn new_toplevel(&mut self, surface: ToplevelSurface) {
-        self.configure_window(&surface);
-        surface.send_configure();
+    fn new_toplevel(&mut self, _: ToplevelSurface) {
+        // Initial configure is a reply to the first bufferless commit. Requests
+        // before that (including fullscreen) only update pending state.
     }
     fn fullscreen_request(
         &mut self,
@@ -914,12 +931,16 @@ impl XdgShellHandler for Server {
     }
     fn parent_changed(&mut self, top: ToplevelSurface) {
         self.configure_window(&top);
-        top.send_pending_configure();
+        if top.is_initial_configure_sent() {
+            top.send_pending_configure();
+        }
         self.requests.request(crate::scheduler::Reason::Layout);
     }
     fn app_id_changed(&mut self, surface: ToplevelSurface) {
         self.configure_window(&surface);
-        surface.send_pending_configure();
+        if surface.is_initial_configure_sent() {
+            surface.send_pending_configure();
+        }
         self.requests.request(crate::scheduler::Reason::Layout);
     }
     fn toplevel_destroyed(&mut self, _: ToplevelSurface) {
@@ -931,7 +952,6 @@ impl XdgShellHandler for Server {
         if let Err(e) = self.popups.track_popup(popup.clone().into()) {
             tracing::warn!(%e, "track popup");
         }
-        let _ = popup.send_configure();
     }
     fn grab(&mut self, surface: PopupSurface, seat: WlSeat, serial: Serial) {
         use smithay::desktop::{
@@ -1000,3 +1020,6 @@ impl smithay::wayland::output::OutputHandler for Server {}
 smithay::delegate_output!(Server);
 
 smithay::delegate_presentation!(Server);
+
+#[cfg(test)]
+mod fixture;

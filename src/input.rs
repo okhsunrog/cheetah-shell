@@ -105,6 +105,15 @@ enum Contact {
         open: bool,
     },
 }
+/// Locations are normalized to the whole, unrotated output, as in libinput.
+#[derive(Clone, Copy, Debug)]
+pub enum Touch {
+    Down(TouchSlot, [f64; 2]),
+    Motion(TouchSlot, [f64; 2]),
+    Up(TouchSlot),
+    Cancel,
+    Frame,
+}
 pub struct Input {
     pub cards: crate::recents::Overlay,
     pub reload_edges: bool,
@@ -204,6 +213,32 @@ impl Input {
             touch_time_us: None,
             close: false,
         }
+    }
+    pub fn configure_geometry(
+        &mut self,
+        panel: &crate::panel::Panel,
+        atlas: crate::shell_ui::Atlas,
+    ) {
+        let size = panel.output_size;
+        self.lift.rise = atlas.rise() as f64 / panel.app.size.h as f64;
+        self.lift.shelf = atlas.overview_shelf() as f64 / panel.app.size.h as f64;
+        self.pins_top = atlas.pins_top() as f64 / panel.app.size.h as f64;
+        self.pins_height = (80. * atlas.scale).round() / panel.app.size.h as f64;
+        // Keep the gesture target generous independently of the visible ink.
+        let half_target = (90. * panel.pixels_per_logical).round() as i32;
+        self.handle_x = [size.w / 2 - half_target, size.w / 2 + half_target]
+            .map(|x| f64::from(x - panel.app.loc.x) / f64::from(panel.app.size.w));
+        self.height_dp = f64::from(panel.app.size.h) / panel.pixels_per_logical;
+        self.light.width = panel.app.size.w as f64 / panel.pixels_per_logical;
+        self.handle_top = 1. - crate::gesture::NAVIGATION_HEIGHT_DP / self.height_dp;
+        self.side_status = panel.side_status;
+        self.immersive = false;
+        self.viewport = [
+            panel.app.loc.x as f64 / size.w as f64,
+            panel.app.loc.y as f64 / size.h as f64,
+            panel.app.size.w as f64 / size.w as f64,
+            panel.app.size.h as f64 / size.h as f64,
+        ];
     }
     fn content(&self, x: f64, y: f64) -> [f64; 2] {
         let p = self.touch_transform.transform_point_in(
@@ -617,7 +652,7 @@ impl Input {
                 if self.moved && !modal {
                     self.lift.up(now);
                 } else {
-                    self.lift.cancel();
+                    self.lift.cancel(now);
                     if !self.moved
                         && let Some(point) = self.cards.hit(start)
                     {
@@ -746,7 +781,7 @@ impl Input {
             Some(Contact::HomeEdge { shade: false, .. } | Contact::Launcher { .. }) => {
                 self.drawer.cancel(now)
             }
-            Some(Contact::Navigation { .. } | Contact::Card { .. }) => self.lift.cancel(),
+            Some(Contact::Navigation { .. } | Contact::Card { .. }) => self.lift.cancel(now),
             _ => {}
         }
         self.touch_slot = None;
@@ -760,11 +795,36 @@ impl Input {
         }
     }
     fn touch_input<B: InputBackend>(&mut self, event: InputEvent<B>) {
-        match event {
-            InputEvent::TouchDown { event } => {
-                self.touch_time_us = Some(event.time());
-                let slot = event.slot();
-                let p = self.content(event.x_transformed(1), event.y_transformed(1));
+        let (sample, us) = match event {
+            InputEvent::TouchDown { event } => (
+                Touch::Down(
+                    event.slot(),
+                    [event.x_transformed(1), event.y_transformed(1)],
+                ),
+                event.time(),
+            ),
+            InputEvent::TouchMotion { event } => (
+                Touch::Motion(
+                    event.slot(),
+                    [event.x_transformed(1), event.y_transformed(1)],
+                ),
+                event.time(),
+            ),
+            InputEvent::TouchUp { event } => (Touch::Up(event.slot()), event.time()),
+            InputEvent::TouchCancel { event } => (Touch::Cancel, event.time()),
+            InputEvent::TouchFrame { .. } => (Touch::Frame, 0),
+            _ => return,
+        };
+        self.touch(sample, us, event_instant(us));
+    }
+    pub fn touch(&mut self, sample: Touch, us: u64, now: Instant) {
+        if matches!(sample, Touch::Down(..) | Touch::Motion(..) | Touch::Up(_)) {
+            self.touch_time_us = Some(us);
+        }
+        let time = (us / 1000) as u32;
+        match sample {
+            Touch::Down(slot, [x, y]) => {
+                let p = self.content(x, y);
                 if self.locked
                     || !self.app_slots.is_empty()
                     || (self.contact.is_none()
@@ -779,56 +839,48 @@ impl Input {
                         .then_some(p);
                     self.app_slots.push(slot);
                     self.client_events
-                        .push(ClientEvent::TouchDown(slot, p, event.time_msec()));
+                        .push(ClientEvent::TouchDown(slot, p, time));
                 } else if self.touch_slot.is_none() && self.contact.is_none() {
                     self.touch_slot = Some(slot);
                     self.pointer = p;
-                    self.down(p, event_instant(event.time()));
+                    self.down(p, now);
                 }
             }
-            InputEvent::TouchMotion { event } => {
-                self.touch_time_us = Some(event.time());
-                let slot = event.slot();
-                let p = self.content(event.x_transformed(1), event.y_transformed(1));
+            Touch::Motion(slot, [x, y]) => {
+                let p = self.content(x, y);
                 if self.app_slots.contains(&slot) {
                     if let Some(start) = self.back_start {
                         let inward = (p[0] - start[0]) * if start[0] < 0.5 { 1. } else { -1. };
                         if (p[1] - start[1]).abs() > 0.04 {
                             self.back_start = None;
                         } else if inward > 0.15 {
-                            self.client_events.extend([
-                                ClientEvent::TouchCancel,
-                                ClientEvent::Back(event.time_msec()),
-                            ]);
+                            self.client_events
+                                .extend([ClientEvent::TouchCancel, ClientEvent::Back(time)]);
                             self.back_start = None;
                             self.app_slots.clear();
                             return;
                         }
                     }
                     self.client_events
-                        .push(ClientEvent::TouchMotion(slot, p, event.time_msec()));
+                        .push(ClientEvent::TouchMotion(slot, p, time));
                 } else if self.touch_slot == Some(slot) {
                     self.pointer = p;
-                    self.motion(p, event_instant(event.time()));
+                    self.motion(p, now);
                 }
             }
-            InputEvent::TouchUp { event } => {
-                self.touch_time_us = Some(event.time());
-                let slot = event.slot();
+            Touch::Up(slot) => {
                 if let Some(i) = self.app_slots.iter().position(|s| *s == slot) {
                     self.app_slots.swap_remove(i);
                     self.back_start = None;
-                    self.client_events
-                        .push(ClientEvent::TouchUp(slot, event.time_msec()));
+                    self.client_events.push(ClientEvent::TouchUp(slot, time));
                 } else if self.touch_slot == Some(slot) {
                     self.touch_slot = None;
-                    self.up(event_instant(event.time()));
+                    self.up(now);
                     self.client_events.push(ClientEvent::Leave);
                 }
             }
-            InputEvent::TouchCancel { event } => self.cancel(event_instant(event.time())),
-            InputEvent::TouchFrame { .. } => self.client_events.push(ClientEvent::TouchFrame),
-            _ => {}
+            Touch::Cancel => self.cancel(now),
+            Touch::Frame => self.client_events.push(ClientEvent::TouchFrame),
         }
     }
 
@@ -1277,3 +1329,6 @@ fn cover_consumes_taps_and_rejects_short_or_sideways_swipes() {
     input.up(now);
     assert!(!input.covered);
 }
+
+#[cfg(test)]
+mod sequences;

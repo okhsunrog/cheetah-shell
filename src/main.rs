@@ -205,7 +205,7 @@ fn main() -> Result<()> {
     };
     let mut server = Server::new(
         &dh,
-        backend.renderer(),
+        Some(backend.renderer()),
         protocol_events.handle(),
         scanout,
         frames.clone(),
@@ -656,28 +656,10 @@ fn main() -> Result<()> {
         input.touch_transform = display_transform(rotation);
         let size = panel.output_size;
         bar.resize(shell_ui::Atlas::new(&panel).with_settings(input.settings_index.is_some()));
-        input.lift.rise = bar.atlas.rise() as f64 / panel.app.size.h as f64;
-        input.lift.shelf = bar.atlas.overview_shelf() as f64 / panel.app.size.h as f64;
-        input.pins_top = bar.atlas.pins_top() as f64 / panel.app.size.h as f64;
-        input.pins_height = (80. * bar.atlas.scale).round() / panel.app.size.h as f64;
-        // Keep the gesture target generous independently of the visible ink.
-        let half_target = (90. * panel.pixels_per_logical).round() as i32;
-        input.handle_x = [size.w / 2 - half_target, size.w / 2 + half_target]
-            .map(|x| f64::from(x - panel.app.loc.x) / f64::from(panel.app.size.w));
-        input.height_dp = f64::from(panel.app.size.h) / panel.pixels_per_logical;
-        input.light.width = panel.app.size.w as f64 / panel.pixels_per_logical;
+        input.configure_geometry(&panel, bar.atlas);
         let prefs = bar.bar.global::<shell_ui::Preferences>();
         input.light.settings_y = (prefs.get_section() == shell_ui::Section::Display)
             .then(|| 66. + f64::from(prefs.get_light_y() + prefs.get_scroll_y()));
-        input.handle_top = 1. - gesture::NAVIGATION_HEIGHT_DP / input.height_dp;
-        input.side_status = panel.side_status;
-        input.immersive = false;
-        input.viewport = [
-            panel.app.loc.x as f64 / size.w as f64,
-            panel.app.loc.y as f64 / size.h as f64,
-            panel.app.size.w as f64 / size.w as f64,
-            panel.app.size.h as f64 / size.h as f64,
-        ];
         server.configure_work_area(&panel);
         if server.lock.held() {
             input.cards = Default::default();

@@ -500,9 +500,9 @@ impl Lift {
             && g.overview_armed)
             .then(|| (g.still + HOLD).saturating_duration_since(now))
     }
-    pub fn cancel(&mut self) {
+    pub fn cancel(&mut self, now: Instant) {
         if let Some(g) = self.grab.take() {
-            self.settle(self.mode, g.row.round(), [0.; 2], Instant::now());
+            self.settle(self.mode, g.row.round(), [0.; 2], now);
         }
     }
 }
@@ -533,7 +533,7 @@ mod tests {
             assert!((d.card_offset(1) - dy).abs() < 1e-8);
             assert_eq!(d.card_offset(0), 0.);
             if cancel {
-                d.cancel();
+                d.cancel(t);
             } else {
                 d.up(release);
             }
@@ -698,7 +698,7 @@ mod tests {
         assert_eq!(d.progress, 0.);
         d.down(0.5, 0.98, 850., t);
         d.motion(0.5, 0.82, t);
-        d.cancel();
+        d.cancel(t);
         d.animate(t + Duration::from_secs(2));
         assert_eq!(d.progress, 0.);
     }
