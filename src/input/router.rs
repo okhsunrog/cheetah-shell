@@ -13,7 +13,7 @@ enum Sequence {
     },
     Client {
         slots: Vec<TouchSlot>,
-        back: Option<[f64; 2]>,
+        back: Option<super::recognition::Back>,
     },
 }
 
@@ -23,7 +23,7 @@ pub struct InputRouter {
     forwarded: std::collections::HashSet<super::Keycode>,
     pub(super) pointer: [f64; 2],
     pub(super) contact: Option<Contact>,
-    pub(super) moved: bool,
+    pub(super) movement: super::recognition::Movement,
     pub events: Vec<ShellEvent>,
     pub client_events: Vec<ClientEvent>,
     pub access: Vec<crate::accessibility::Event>,
@@ -112,10 +112,9 @@ impl InputRouter {
                         return Dispatch::Down(p);
                     }
                     Sequence::Idle => {
-                        let edge = !(0.045..=0.955).contains(&p[0]);
                         self.sequence = Sequence::Client {
                             slots: vec![slot],
-                            back: (!locked && edge).then_some(p),
+                            back: super::recognition::Back::begin(p, locked),
                         };
                     }
                     Sequence::Client { slots, back } if !slots.contains(&slot) => {
@@ -130,15 +129,10 @@ impl InputRouter {
             Touch::Motion(slot, p) => match &mut self.sequence {
                 Sequence::Shell { slot: id, .. } if *id == slot => return Dispatch::Motion(p),
                 Sequence::Client { slots, back } if slots.contains(&slot) => {
-                    if let Some(start) = *back {
-                        let inward = (p[0] - start[0]) * if start[0] < 0.5 { 1. } else { -1. };
-                        if (p[1] - start[1]).abs() > 0.04 {
-                            *back = None;
-                        } else if inward > 0.15 {
-                            self.cancel_touch();
-                            self.client_events.push(ClientEvent::Back(time));
-                            return Dispatch::Consumed;
-                        }
+                    if super::recognition::Back::claim(back, p) {
+                        self.cancel_touch();
+                        self.client_events.push(ClientEvent::Back(time));
+                        return Dispatch::Consumed;
                     }
                     self.client_events
                         .push(ClientEvent::TouchMotion(slot, p, time));
@@ -172,6 +166,45 @@ impl InputRouter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn back_cancels_the_client_once_before_sending_the_key() {
+        for x in [0.01, 0.99] {
+            let mut router = InputRouter::default();
+            let a = Some(0).into();
+            router.route(Touch::Down(a, [x, 0.5]), true, false, 1);
+            router.route(Touch::Motion(a, [0.5, 0.5]), false, false, 2);
+            router.route(Touch::Motion(a, [0.6, 0.5]), false, false, 3);
+            router.route(Touch::Up(a), false, false, 4);
+            assert!(matches!(
+                router.client_events.as_slice(),
+                [
+                    ClientEvent::TouchDown(_, _, 1),
+                    ClientEvent::TouchCancel,
+                    ClientEvent::Back(2)
+                ]
+            ));
+        }
+    }
+
+    #[test]
+    fn a_second_finger_permanently_disarms_back() {
+        let mut router = InputRouter::default();
+        let a = Some(0).into();
+        let b = Some(1).into();
+        router.route(Touch::Down(a, [0.01, 0.5]), true, false, 1);
+        router.route(Touch::Down(b, [0.9, 0.5]), false, false, 2);
+        router.route(Touch::Up(b), false, false, 3);
+        router.client_events.clear();
+        router.route(Touch::Motion(a, [0.5, 0.5]), false, false, 4);
+        router.route(Touch::Up(a), false, false, 5);
+        assert!(matches!(
+            router.client_events.as_slice(),
+            [
+                ClientEvent::TouchMotion(_, _, 4),
+                ClientEvent::TouchUp(_, 5)
+            ]
+        ));
+    }
 
     #[test]
     fn a_second_finger_cannot_steal_a_shell_gesture() {
