@@ -1,0 +1,157 @@
+//! Build the next scene only when both the output and client layout permit it.
+use super::Compositor;
+use crate::{
+    launcher, layers, layout,
+    panel::Panel,
+    recents,
+    scheduler::{Reason, Requests},
+    shell_ui,
+    snapshot::SceneSnapshot,
+};
+use anyhow::Result;
+use slint::ComponentHandle as _;
+use std::{rc::Rc, time::Instant};
+
+pub(super) struct PreparedFrame {
+    pub started: Instant,
+    pub panel: Panel,
+    pub requests: Requests,
+    pub snapshot: Rc<SceneSnapshot>,
+}
+
+impl Compositor {
+    pub(super) fn prepare(&mut self, mut requests: Requests) -> Result<Option<PreparedFrame>> {
+        let started = Instant::now();
+        let Some(mut panel) = self.configure_geometry(&mut requests) else {
+            return Ok(None);
+        };
+        layers::layout(&self.output.wayland, &mut panel, &mut self.server.layout);
+        self.server.configure_work_area(&panel);
+        if self.server.lock.held() {
+            self.server.layout.cancel_wait();
+        } else {
+            let expanding = self
+                .shell
+                .opening
+                .as_ref()
+                .is_some_and(launcher::Opening::expanding);
+            if self.server.sync_tasks(&mut self.shell.wm, expanding) {
+                self.shell
+                    .tasks_changed(self.shell.motion_time(Instant::now()));
+            }
+            if !self
+                .server
+                .layout_ready(&self.shell, &mut requests, Instant::now())
+            {
+                // Keep scanning out the last frame. Do not bind a render target,
+                // publish routing metadata or consume presentation feedback.
+                return Ok(None);
+            }
+        }
+        self.shell.touch_transform = self.output.transform();
+        self.bar.resize(
+            shell_ui::Atlas::new(&panel).with_settings(self.shell.wm.settings_index().is_some()),
+        );
+        self.shell.configure_geometry(&panel, self.bar.atlas);
+        let prefs = self.bar.bar.global::<shell_ui::Preferences>();
+        self.shell.light.settings_y = (prefs.get_section() == shell_ui::Section::Display)
+            .then(|| 66. + f64::from(prefs.get_light_y() + prefs.get_scroll_y()));
+        if self.server.lock.held() {
+            self.shell.cards = Default::default();
+            self.shell.router.events.clear();
+            return Ok(Some(PreparedFrame {
+                started,
+                panel,
+                requests,
+                snapshot: Rc::new(SceneSnapshot::lock(self.server.lock.surface(), &panel)),
+            }));
+        }
+        let snapshot = self.desktop_scene(&panel, &mut requests)?;
+        Ok(Some(PreparedFrame {
+            started,
+            panel,
+            requests,
+            snapshot: Rc::new(snapshot),
+        }))
+    }
+
+    fn desktop_scene(&mut self, panel: &Panel, requests: &mut Requests) -> Result<SceneSnapshot> {
+        let expanding = self
+            .shell
+            .opening
+            .as_ref()
+            .is_some_and(launcher::Opening::expanding);
+        if !expanding && let Some(surface) = self.server.activation_target.as_ref() {
+            if let Some(id) = self.shell.wm.find_window(|s| s == surface) {
+                self.shell
+                    .wm
+                    .activate(id, self.shell.motion_time(Instant::now()));
+                self.shell.drawer = Default::default();
+                self.server.activation_target = None;
+            } else if !smithay::reexports::wayland_server::Resource::is_alive(surface) {
+                self.server.activation_target = None;
+            }
+        }
+        if self
+            .session
+            .focus_launch(&self.dh, &mut self.shell, &mut self.bar)
+        {
+            self.bar.bar.set_launch_notice(shell_ui::LaunchNotice::None);
+            self.bar.invalidate_chrome();
+        }
+        if recents::update(&mut self.shell, &mut self.bar, panel) {
+            self.bar.invalidate_chrome();
+        }
+        #[cfg(feature = "phone")]
+        {
+            self.shell.editing = self.output.native && self.bar.editing();
+        }
+        let plan = self
+            .shell
+            .focus_plan(&self.server.dialogs, self.server.editor_surface.as_ref());
+        let active = plan.active.as_ref();
+        if self
+            .server
+            .apply_focus(&plan, self.start.elapsed().as_millis() as u32)
+        {
+            self.shell.router.forget_client_touch();
+        }
+        if self.probes.bench && self.shell.wm.tasks().iter().any(|t| t.surface().is_some()) {
+            // Same fullscreen-to-overview trajectory on every run.
+            self.shell.wm.lift.progress = 0.5
+                - 0.5 * (self.probes.intervals.len() as f64 * std::f64::consts::TAU / 120.).cos();
+        }
+        self.scene.transform = if self.output.native {
+            self.output.transform().invert()
+        } else {
+            self.backend.transform()
+        };
+        let immersive = active.is_some_and(|s| self.server.layout.fullscreen(s))
+            && self.shell.opening.is_none()
+            && self.shell.shade.position == 0.
+            && self.shell.drawer.position == 0.;
+        self.shell.immersive = immersive;
+        // Leave hidden chrome pending while an immersive client owns the screen.
+        if !immersive || self.shell.overlays() {
+            let revision = self.bar.revision;
+            self.bar.paint_pending(self.backend.renderer())?;
+            if self.bar.revision != revision {
+                requests.request(Reason::Shell);
+            }
+        }
+        let layout = layout::ShellFrame::new(
+            &self.shell,
+            *panel,
+            self.bar.atlas,
+            self.bar.revision,
+            self.bar.list_offset(),
+            self.bar.list_inset,
+        );
+        Ok(SceneSnapshot::build(
+            &self.shell,
+            layout,
+            &self.server.dialogs,
+            &self.output.wayland,
+        ))
+    }
+}

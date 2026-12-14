@@ -96,7 +96,7 @@ impl Editor {
     pub fn connect(
         &self,
         socket: UnixStream,
-        events: &LoopHandle<'_, crate::ShellState>,
+        events: &LoopHandle<'_, crate::state::ShellState>,
     ) -> Result<()> {
         let (send, receive) = channel::channel();
         events

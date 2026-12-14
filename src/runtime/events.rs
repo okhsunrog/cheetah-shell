@@ -1,0 +1,264 @@
+//! Dispatch device events, run shell actions, then process client commits.
+use super::Compositor;
+#[cfg(feature = "phone")]
+use crate::backend::Backend;
+use crate::{
+    display,
+    input::{self, control::Control},
+    scheduler::Reason,
+    shell_ui, wm,
+};
+use anyhow::Result;
+use slint::ComponentHandle as _;
+use std::time::{Duration, Instant};
+
+impl Compositor {
+    pub(super) fn dispatch(&mut self) -> Result<()> {
+        #[cfg(feature = "phone")]
+        if let Backend::Phone(phone) = &self.backend {
+            phone.flush_state()?;
+        }
+        let now = Instant::now();
+        self.collect_requests();
+        let timeout = self.next_timeout(now);
+        self.events.dispatch(Some(timeout), &mut self.shell)?;
+        self.after_dispatch()
+    }
+    fn next_timeout(&self, now: Instant) -> Duration {
+        let timeout = [
+            Some(self.next_status.saturating_duration_since(now)),
+            self.sleep.timeout(now, self.session.sleep_requested),
+            #[cfg(feature = "phone")]
+            match &self.backend {
+                Backend::Phone(phone) => phone.timeout(now),
+                Backend::Nested(_) | Backend::Headless(_) => None,
+            },
+            self.server
+                .layout
+                .timeout(now)
+                .filter(|_| self.backend.ready()),
+            self.backend.frame_wait(now),
+            self.scheduler.timeout(
+                now,
+                self.backend.ready(),
+                self.backend.refresh(),
+                self.shell.animating(&self.bar),
+            ),
+            self.shell.hold_wait(now),
+            self.probes.capture.as_ref().map(|_| Duration::from_secs(1)),
+            slint::platform::duration_until_next_timer_update(),
+            self.notices.timeout(),
+            self.shell
+                .router
+                .volume_key
+                .map(|(_, due, _)| due.saturating_duration_since(now)),
+            self.shell
+                .volume_until
+                .filter(|_| !self.shell.audio_held())
+                .map(|t| t.saturating_duration_since(now)),
+            self.shell
+                .opening
+                .as_ref()
+                .filter(|o| o.waiting())
+                .map(|o| o.deadline().saturating_duration_since(now)),
+            if self.shell.locked {
+                None
+            } else {
+                self.session.timeout(now)
+            },
+        ]
+        .into_iter()
+        .flatten()
+        .min();
+        timeout.expect("periodic status deadline")
+    }
+    fn after_dispatch(&mut self) -> Result<()> {
+        #[cfg(feature = "phone")]
+        if let Some(timestamp) = self.shell.presented.take() {
+            self.scheduler.presented(timestamp);
+        }
+        if let Some(ctl) = &mut self.probes.control {
+            Control::dispatch(
+                ctl,
+                &mut self.shell,
+                &mut self.backend,
+                &mut self.output.forced_rotation,
+            );
+        }
+        self.update_power();
+        self.route_events()
+    }
+    fn update_power(&mut self) {
+        let power = std::mem::take(&mut self.shell.router.power_toggle);
+        let request = std::mem::take(&mut self.session.sleep_requested);
+        let toggle = self.sleep.step(
+            Instant::now(),
+            self.output.native && request && !self.server.lock.held() && !self.shell.covered,
+            power,
+            self.shell.dark,
+        );
+        if self.bar.bar.get_sleep_failed() != self.sleep.failed() {
+            self.bar.bar.set_sleep_failed(self.sleep.failed());
+            self.bar.invalidate_chrome();
+            self.scheduler.request(Reason::Shell);
+        }
+        if toggle {
+            if !self.shell.dark && !self.server.lock.held() {
+                self.shell.volume_until = None;
+                self.shell.cancel(Instant::now());
+                self.shell.router.events.clear();
+                self.shell.router.reset_client();
+                self.shell.shade = Default::default();
+                self.shell.cards = Default::default();
+                self.server.clear_focus();
+            }
+            if self.server.lock.held() {
+                self.shell.cancel(Instant::now());
+                self.shell.router.client_events.clear();
+                self.server.cancel_touch();
+            }
+            self.server.layout.cancel_wait();
+            self.backend.toggle_power();
+            self.frames.borrow_mut().invalidate();
+            self.shell.toggle_screen_power(self.server.lock.held());
+            if self.sleep.failed() && !self.shell.covered && !self.server.lock.held() {
+                self.shell.shade.open(Instant::now());
+            }
+            self.scheduler.invalidate();
+        }
+        self.server
+            .lock
+            .confirm_shown(self.frames.borrow().shown_id());
+        self.shell.repeat_volume(Instant::now());
+        if self.covered != self.shell.covered {
+            self.covered = self.shell.covered;
+            self.bar
+                .bar
+                .global::<shell_ui::SystemUi>()
+                .set_covered(self.covered);
+            self.bar.invalidate_chrome();
+            self.scene.invalidate();
+            self.scheduler.request(Reason::Shell);
+        }
+        if !self.shell.audio_held() && self.shell.volume_until.is_some_and(|t| Instant::now() >= t)
+        {
+            self.shell.volume_until = None;
+            self.scene.invalidate();
+            self.scheduler.request(Reason::Shell);
+        }
+    }
+    fn route_events(&mut self) -> Result<()> {
+        self.protocol_events
+            .dispatch(Duration::ZERO, &mut self.server)?;
+        self.server.update_inhibitors();
+        let activity = self.shell.router.activity;
+        if activity {
+            self.server.notify_activity();
+        }
+        self.bar.access.update(&self.shell);
+        for e in self.shell.router.access.drain(..) {
+            self.bar
+                .access_event(e, self.server.lock.held() || self.covered);
+        }
+        for event in self.shell.router.client_events.drain(..) {
+            if !self.covered || self.server.lock.held() {
+                self.server
+                    .client_event(event, self.start.elapsed().as_millis() as u32);
+            }
+        }
+
+        Ok(())
+    }
+    pub(super) fn update_shell(&mut self) {
+        if Instant::now() >= self.next_status {
+            self.output.hour = display::current_hour();
+            self.server
+                .activation
+                .retain_tokens(|_, t| t.timestamp.elapsed().as_secs() < 10);
+            if self.server.reload_edge_apps() {
+                self.scheduler.request(Reason::Layout);
+            }
+            if self.bar.refresh(self.shell.wm.lift.in_overview()) {
+                self.scheduler.request(Reason::Layout);
+            }
+            self.next_status = Instant::now() + Duration::from_secs(5);
+        }
+        let now = Instant::now();
+        let animate = self.shell.take_step()
+            || self.backend.ready()
+                && self.shell.animating(&self.bar)
+                && self.scheduler.sample_animation(now, self.backend.refresh());
+        if animate {
+            let now = self.shell.motion_time(now);
+            self.shell.drawer.tick(now);
+            self.shell.shade.tick(now);
+        }
+        if self.covered {
+            self.shell.router.events.retain(|e| {
+                matches!(
+                    e,
+                    input::ShellEvent::Volume(_)
+                        | input::ShellEvent::VolumeTo(_)
+                        | input::ShellEvent::Mute
+                )
+            });
+            self.bar.actions.borrow_mut().clear();
+        }
+        if !self.server.lock.held()
+            && self.session.update(
+                &mut self.bar,
+                &mut self.shell,
+                &self.socket,
+                &mut self.server.activation,
+            )
+        {
+            self.scheduler.request(Reason::Shell);
+        }
+        self.notices.update(&mut self.shell, &mut self.bar);
+        let now = Instant::now();
+        if (animate || self.shell.hold_wait(now) == Some(Duration::ZERO))
+            && self.shell.wm.lift.animate(self.shell.motion_time(now))
+        {
+            self.scheduler.request(Reason::Animation);
+        }
+        #[cfg(feature = "phone")]
+        if let Some(h) = &mut self.feedback {
+            h.update(&self.shell);
+        }
+
+        if std::mem::take(&mut self.shell.reload_edges) && self.server.reload_edge_apps() {
+            self.scheduler.request(Reason::Layout);
+        }
+        match self.shell.wm.take_close() {
+            Some(wm::Content::Settings) => {
+                self.shell
+                    .tasks_changed(self.shell.motion_time(Instant::now()));
+                self.bar.reset_settings();
+                self.scheduler.request(Reason::Shell);
+            }
+            Some(wm::Content::Window(_, surface)) => self.server.request_close(&surface),
+            None => {}
+        }
+    }
+    pub(super) fn dispatch_clients(&mut self) -> Result<()> {
+        self.server.accept(&self.listener, &mut self.dh)?;
+        self.display.dispatch_clients(&mut self.server)?;
+        if self.shell.locked != self.server.lock.held() {
+            self.bar.reset_settings();
+            self.bar.invalidate_settings();
+            self.shell.opening = None;
+            self.scene.invalidate();
+            self.shell.cancel(Instant::now());
+            self.shell.router.events.clear();
+            self.shell.router.reset_client();
+            self.shell.locked = self.server.lock.held();
+            self.bar.access.update(&self.shell);
+            self.scheduler.request(Reason::Output);
+        }
+        self.server.import_buffers(self.backend.renderer());
+        self.display.flush_clients()?;
+        self.collect_requests();
+
+        Ok(())
+    }
+}

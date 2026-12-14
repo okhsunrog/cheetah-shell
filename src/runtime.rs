@@ -1,0 +1,311 @@
+//! Lifetime and ordering of the single-output compositor.
+mod events;
+mod frame;
+mod output;
+mod probes;
+mod submit;
+
+use crate::{
+    Options, backend, input, notifications, panel, presentation, scene,
+    scheduler::{FrameScheduler, Reason, Work},
+    sensor,
+    server::Server,
+    session, settings, shell_ui, sleep,
+    state::ShellState,
+};
+#[cfg(feature = "phone")]
+use crate::{haptics, phone};
+use anyhow::{Context, Result, anyhow, ensure};
+use output::OutputState;
+use slint::ComponentHandle as _;
+use smithay::reexports::{
+    calloop::{EventLoop, Interest, Mode, PostAction, generic::Generic},
+    wayland_server::{Display, DisplayHandle, ListeningSocket},
+    winit::{dpi::PhysicalSize, window::Window},
+};
+use std::{
+    ffi::OsString,
+    os::fd::AsFd,
+    process::{Child, Command},
+    time::{Duration, Instant},
+};
+
+struct Spawned(Option<Child>);
+impl Drop for Spawned {
+    fn drop(&mut self) {
+        if let Some(child) = &mut self.0 {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+pub struct Compositor {
+    // Drop children before their Wayland server, and GL resources before the backend.
+    _child: Spawned,
+    _keyboard: Spawned,
+    protocol_events: EventLoop<'static, Server>,
+    listener: ListeningSocket,
+    socket: OsString,
+    dh: DisplayHandle,
+    display: Display<Server>,
+    server: Server,
+    shell: ShellState,
+    session: session::Session,
+    notices: notifications::Hub,
+    sleep: sleep::ManualSleep,
+    #[cfg(feature = "phone")]
+    feedback: Option<haptics::Haptics>,
+    covered: bool,
+    start: Instant,
+    next_status: Instant,
+    scheduler: FrameScheduler,
+    frames: presentation::DisplayedScene,
+    output: OutputState,
+    probes: probes::Probes,
+    scene: scene::Scene,
+    bar: shell_ui::ShellUi,
+    backend: backend::Backend,
+    events: EventLoop<'static, ShellState>,
+}
+
+impl Compositor {
+    pub fn new(options: Options) -> Result<Self> {
+        let Options {
+            native,
+            forced_rotation,
+            fullscreen,
+            bench,
+            capture,
+            command,
+            playground,
+            test_mode,
+        } = options;
+        let attributes = Window::default_attributes()
+            .with_title("Cheetah Shell")
+            .with_fullscreen((bench || fullscreen).then_some(
+                smithay::reexports::winit::window::Fullscreen::Borderless(None),
+            ))
+            .with_inner_size(
+                if matches!(
+                    forced_rotation,
+                    Some(panel::Rotation::Left | panel::Rotation::Right)
+                ) {
+                    PhysicalSize::new(891, 411)
+                } else {
+                    PhysicalSize::new(411, 891)
+                },
+            );
+        let events = EventLoop::try_new()?;
+        let handle = events.handle();
+        let frames = presentation::DisplayedScene::default();
+        let mut backend = if test_mode {
+            backend::Backend::headless(matches!(
+                forced_rotation,
+                Some(panel::Rotation::Left | panel::Rotation::Right)
+            ))?
+        } else if native {
+            #[cfg(feature = "phone")]
+            {
+                backend::Backend::Phone(Box::new(phone::Phone::open(&handle, frames.clone())?))
+            }
+            #[cfg(not(feature = "phone"))]
+            anyhow::bail!("build with --features phone for the DRM backend");
+        } else {
+            backend::Backend::nested(attributes, &handle)?
+        };
+        if native && forced_rotation.is_none() {
+            sensor::listen(&handle)?;
+        }
+        let output = OutputState::new(&backend, native, forced_rotation);
+        let beside_camera = settings::load_side_bar();
+        let panel = output.panel(beside_camera);
+        let initial = shell_ui::Atlas::new(&panel);
+        let bar = shell_ui::render_bar(backend.renderer(), initial, &handle)?;
+        bar.bar
+            .global::<shell_ui::Preferences>()
+            .set_screen(output.screen.clone());
+        let mut scheduler = FrameScheduler::default();
+        scheduler.invalidate();
+
+        let scene = scene::Scene::new(backend.renderer())?;
+        let session = session::Session::new(beside_camera);
+
+        bar.bar.set_can_sleep(native);
+        bar.bar.set_beside_camera(beside_camera);
+        let display = Display::<Server>::new()?;
+        let dh = display.handle();
+        let protocol_events = EventLoop::try_new()?;
+        let scanout = match &backend {
+            #[cfg(feature = "phone")]
+            backend::Backend::Phone(phone) => Some(phone.scanout_formats()?),
+            backend::Backend::Nested(_) | backend::Backend::Headless(_) => None,
+        };
+        let mut server = Server::new(
+            &dh,
+            Some(backend.renderer()),
+            protocol_events.handle(),
+            scanout,
+            frames.clone(),
+        )?;
+        server.reload_edge_apps();
+        #[cfg(feature = "phone")]
+        if native {
+            bar.editor()
+                .connect(server.editor_socket(&mut display.handle())?, &handle)?;
+        }
+        if native {
+            server.lock_manager = Some(
+                smithay::wayland::session_lock::SessionLockManagerState::new::<Server, _>(
+                    &dh,
+                    |_| true,
+                ),
+            );
+            smithay::wayland::presentation::PresentationState::new::<Server>(
+                &dh,
+                smithay::utils::Clock::<smithay::utils::Monotonic>::new().id() as u32,
+            );
+        }
+        let listener = ListeningSocket::bind_auto("cheetah-shell", 0..32)?;
+        let socket = listener
+            .socket_name()
+            .context("missing socket name")?
+            .to_owned();
+        tracing::info!(socket=?socket, "Wayland display ready");
+        server.configure_work_area(&panel);
+        output.publish(backend.refresh(), panel.pixels_per_logical);
+        output.wayland.create_global::<Server>(&dh);
+        server.output = Some(output.wayland.clone());
+        let _keyboard = Spawned(if native {
+            match Command::new("squeekboard")
+                .env("WAYLAND_DISPLAY", &socket)
+                .env_remove("WAYLAND_SOCKET")
+                .spawn()
+            {
+                Ok(child) => {
+                    server.keyboard_pid = Some(child.id() as i32);
+                    Some(child)
+                }
+                Err(e) => {
+                    tracing::warn!(%e, "start on-screen keyboard");
+                    None
+                }
+            }
+        } else {
+            None
+        });
+        let _child = Spawned(if let Some((program, args)) = command.split_first() {
+            Some(
+                Command::new(program)
+                    .args(args)
+                    .env("WAYLAND_DISPLAY", &socket)
+                    .env_remove("WAYLAND_SOCKET")
+                    .spawn()
+                    .with_context(|| format!("launch {program:?}"))?,
+            )
+        } else {
+            None
+        });
+
+        for fd in [listener.as_fd(), display.as_fd(), protocol_events.as_fd()] {
+            handle
+                .insert_source(
+                    Generic::new(fd.try_clone_to_owned()?, Interest::READ, Mode::Level),
+                    |_, _, _| Ok(PostAction::Continue),
+                )
+                .map_err(|e| anyhow!(e.error))?;
+        }
+        let wake_screen = !playground && settings::load_wake_screen(native);
+        let mut shell = ShellState::new(wake_screen);
+        shell.frames = Some(frames.clone());
+        if playground {
+            shell.playground = Some(input::Playground::new(Instant::now()));
+            tracing::info!(
+                "F1 Home · F2 Drawer · F3 Shade · F4 Overview · F5 App · F6 Pause/resume · F7 Step · F8 Slow/normal"
+            );
+        }
+        bar.bar
+            .global::<shell_ui::Preferences>()
+            .set_wake_screen(wake_screen);
+        let notices = notifications::Hub::new(
+            &handle,
+            native || (!playground && std::env::var_os("CHEETAH_NOTIFICATIONS").is_some()),
+        )?;
+        #[cfg(feature = "phone")]
+        let feedback = native.then(haptics::Haptics::connect).flatten();
+
+        let start = Instant::now();
+        Ok(Self {
+            _child,
+            _keyboard,
+            events,
+            protocol_events,
+            listener,
+            socket,
+            dh,
+            display,
+            server,
+            shell,
+            session,
+            notices,
+            sleep: Default::default(),
+            #[cfg(feature = "phone")]
+            feedback,
+            covered: false,
+            start,
+            next_status: start + Duration::from_secs(5),
+            scheduler,
+            frames,
+            output,
+            probes: probes::Probes::new(test_mode, bench, capture),
+            scene,
+            bar,
+            backend,
+        })
+    }
+
+    pub fn run(mut self) -> Result<()> {
+        loop {
+            self.probes.check_timeout(self.start)?;
+            self.dispatch()?;
+            self.update_shell();
+            if self.shell.close {
+                ensure!(
+                    self.probes.capture.is_none(),
+                    "host closed before the frame check completed"
+                );
+                break;
+            }
+            self.dispatch_clients()?;
+            self.update_output()?;
+            let now = Instant::now();
+            if self.server.layout.timeout(now) == Some(Duration::ZERO) {
+                self.scheduler.request(Reason::Layout);
+            }
+            match self.scheduler.work(now, self.backend.ready()) {
+                Work::Idle => continue,
+                Work::Callbacks => {
+                    if let Some(shown) = self.shell.shown() {
+                        shown.send_callbacks(self.start.elapsed());
+                    }
+                }
+                Work::Prepare(requests) => {
+                    if let Some(frame) = self.prepare(requests)? {
+                        self.submit(frame)?;
+                    }
+                }
+            }
+            // Also flush configures while a layout transaction holds the frame.
+            self.display.flush_clients()?;
+            if self.probes.done() {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn collect_requests(&mut self) {
+        self.scheduler.collect(&mut self.shell.requests);
+        self.scheduler.collect(&mut self.server.requests);
+    }
+}
