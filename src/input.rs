@@ -122,6 +122,7 @@ mod playground;
 pub use playground::Playground;
 
 mod recognition;
+mod release;
 mod target;
 use target::Target;
 mod router;
@@ -470,214 +471,93 @@ impl ShellState {
         self.finish_contact(now, None);
     }
     fn finish_contact(&mut self, now: Instant, touch: Option<(TouchSlot, u32, u32)>) {
-        let shell = !matches!(self.router.contact, None | Some(Contact::Client));
+        if let Some(contact) = self.router.contact.take() {
+            let finish = self.release(contact, now);
+            self.apply_finish(finish, now, touch);
+        }
+    }
+
+    fn apply_finish(
+        &mut self,
+        finish: release::Finish,
+        now: Instant,
+        touch: Option<(TouchSlot, u32, u32)>,
+    ) {
+        use release::{Action, Motion};
+        match finish.motion {
+            Motion::None => {}
+            Motion::ResetCover => self.pull = 0.,
+            Motion::CancelDeck => self.wm.lift.cancel(now),
+            Motion::FinishDeck => self.wm.lift.up(now),
+            Motion::CancelDrawer => self.drawer.cancel(now),
+            Motion::FinishDrawer(y) => self.drawer.end(y, now),
+            Motion::CancelShade => self.shade.cancel(now),
+            Motion::FinishShade(y) => self.shade.end(y, now),
+        }
         let p = self.router.pointer;
-        match self.router.contact.take() {
-            Some(Contact::Cover(start)) => {
-                let up = (start[1] - p[1]) * self.height_dp;
-                if !self.dark && up >= 68. && up > ((p[0] - start[0]) * self.light.width).abs() {
-                    self.covered = false;
-                }
-                self.pull = 0.;
-            }
-            Some(Contact::Audio(mute)) => {
-                if mute && self.audio_hit(p) {
+        match finish.action {
+            Action::None => {}
+            Action::Uncover => self.covered = false,
+            Action::Volume { mute } => {
+                if mute {
                     self.router.events.push(ShellEvent::Mute);
                 }
                 self.show_volume();
             }
-            Some(Contact::Banner(id, start)) if id == self.banner => {
-                let dx = ((p[0] - start[0]) * self.light.width).abs();
-                let close = (start[0] - 0.5) * self.light.width > self.banner_width() / 2. - 44.
-                    && start[1] * self.height_dp < 55.;
-                let action = if close || dx > 54. {
-                    -1
-                } else if (p[1] - start[1]) * self.height_dp > 35. {
-                    -2
-                } else if (start[1] - p[1]) * self.height_dp > 20. {
-                    -3
-                } else {
-                    0
-                };
-                self.router.events.push(ShellEvent::Banner(id, action));
+            Action::Brightness(x) => self.light.slide(x),
+            Action::Home => {
+                self.shade.close(now);
+                self.drawer.close(now);
+                self.cards.selected = None;
+                self.wm.lift.go_home(now);
             }
-            Some(Contact::Banner(..)) => {}
-            Some(Contact::Light { .. }) => self.light.slide(p[0]),
-            Some(Contact::HomeEdge { start, shade }) => {
-                let travel = start[1] - p[1];
-                if travel * self.height_dp >= 32. && travel > (p[0] - start[0]).abs() {
-                    self.shade.close(now);
-                    self.drawer.close(now);
-                    self.cards.selected = None;
-                    self.wm.lift.go_home(now);
-                } else if shade && !self.router.movement.moved && self.on_handle(p) {
-                    self.shade.close(now);
-                } else if shade {
-                    self.shade.cancel(now);
+            Action::LeaveOverview => self.wm.lift.go_home(now),
+            Action::ClearSelection => self.cards.selected = None,
+            Action::CloseShade => self.shade.close(now),
+            Action::OpenShade => self.shade.open(now),
+            Action::Shell(event) => self.router.events.push(event),
+            Action::SettingsTap(start) => self.router.events.extend([
+                ShellEvent::SettingsTouch(start, TouchPhase::Started, now),
+                ShellEvent::SettingsTouch(p, TouchPhase::Ended, now),
+            ]),
+            Action::ClientBack => self.router.client_events.push(ClientEvent::Back(
+                (self.router.touch_time_us.unwrap_or(0) / 1000) as u32,
+            )),
+            Action::ClientTap(start) => {
+                // Replay a deferred bottom-strip tap with its original input device.
+                if let Some((slot, down, up)) = touch {
+                    self.router.client_events.extend([
+                        ClientEvent::TouchDown(slot, start, down),
+                        ClientEvent::TouchFrame,
+                        ClientEvent::TouchUp(slot, up),
+                    ]);
                 } else {
-                    self.drawer.cancel(now);
+                    self.router.client_events.extend([
+                        ClientEvent::Motion(p),
+                        ClientEvent::Button(ButtonState::Pressed),
+                        ClientEvent::Button(ButtonState::Released),
+                    ]);
                 }
             }
-            Some(Contact::Card { hit, modal, .. }) => {
-                if self.router.movement.moved && !modal {
-                    self.wm.lift.up(now);
-                } else {
-                    self.wm.lift.cancel(now);
-                    if !self.router.movement.moved
-                        && let Some(point) = hit.and_then(|h| h.resolve(&self.cards))
-                    {
-                        self.router
-                            .events
-                            .push(ShellEvent::Tap(point, Layer::Recents, false));
-                    } else {
-                        self.cards.selected = None;
-                    }
-                }
-            }
-            Some(Contact::Settings) => {
+            Action::ReleaseButton => {
                 self.router
-                    .events
-                    .push(ShellEvent::SettingsTouch(p, TouchPhase::Ended, now))
+                    .client_events
+                    .push(ClientEvent::Button(ButtonState::Released));
+                return;
             }
-            Some(Contact::SettingsEdge(start)) => {
-                let inward = recognition::inward(start, p);
-                if inward && (p[1] - start[1]).abs() < 0.1 {
-                    self.router.events.push(ShellEvent::SettingsBack);
-                } else if !self.router.movement.moved {
-                    self.router.events.push(ShellEvent::SettingsTouch(
-                        start,
-                        TouchPhase::Started,
-                        now,
-                    ));
-                    self.router
-                        .events
-                        .push(ShellEvent::SettingsTouch(p, TouchPhase::Ended, now));
-                }
-            }
-            Some(Contact::SideBar(start)) => {
-                let inward = recognition::inward(start, p);
-                if !self.router.movement.moved {
-                    if self.shade.position > 0. {
-                        self.shade.close(now);
-                    } else {
-                        self.shade.open(now);
-                    }
-                } else if inward && self.settings_active() && !self.shade.engaged() {
-                    self.router.events.push(ShellEvent::SettingsBack);
-                } else if inward
-                    && (p[1] - start[1]).abs() < 0.10
-                    && self.wm.lift.active_index().is_some()
-                    && !self.shade.engaged()
-                    && !self.drawer.engaged()
-                {
-                    self.router.client_events.push(ClientEvent::Back(
-                        (self.router.touch_time_us.unwrap_or(0) / 1000) as u32,
-                    ));
-                }
-            }
-            Some(Contact::Shade { open, .. }) => {
-                self.shade.end(p[1], now);
-                if open && !self.router.movement.moved && p[1] >= 0. {
-                    self.router
-                        .events
-                        .push(ShellEvent::Tap(p, Layer::Shade, false));
-                }
-            }
-            Some(Contact::Launcher { start, down, top }) => {
-                let travel = 1. - self.wm.lift.sheet_fraction();
-                if self.router.movement.axis == recognition::Axis::Vertical {
-                    self.drawer.end(-p[1] / travel, now);
-                } else {
-                    self.drawer.cancel(now);
-                    if !self.router.movement.moved {
-                        let held = now.duration_since(down) >= Duration::from_millis(450);
-                        if self.wm.lift.in_overview() && top > 0. && p[1] >= 1. - self.wm.lift.rise
-                        {
-                            // Gauges are informational, swipes still open the catalog.
-                        } else if p[1] >= top {
-                            self.router.events.push(ShellEvent::Tap(
-                                [p[0], p[1] - top],
-                                Layer::Drawer,
-                                held,
-                            ));
-                        } else if self.wm.lift.in_overview() {
-                            self.wm.lift.go_home(now);
-                        } else if self.wm.lift.home_visible()
-                            && (self.pins_top..self.pins_top + self.pins_height).contains(&p[1])
-                        {
-                            self.router.events.push(ShellEvent::Tap(
-                                [p[0], p[1] - self.pins_top],
-                                Layer::Shortcuts,
-                                held,
-                            ));
-                        }
-                    } else if top < 0.01 && (p[0] - start[0]).abs() > 0.12 {
-                        self.router
-                            .events
-                            .push(ShellEvent::Page(if p[0] < start[0] { 1 } else { -1 }));
-                    }
-                }
-            }
-            Some(Contact::Navigation { tap_at }) => {
-                self.wm.lift.up(now);
-                if let Some(start) = tap_at
-                    && !self.router.movement.moved
-                {
-                    // A tentative edge contact that ended as a tap retains its
-                    // original device type, coordinates, slot and timestamps.
-                    if let Some((slot, down, up)) = touch {
-                        self.router.client_events.extend([
-                            ClientEvent::TouchDown(slot, start, down),
-                            ClientEvent::TouchFrame,
-                            ClientEvent::TouchUp(slot, up),
-                        ]);
-                    } else {
-                        self.router.client_events.extend([
-                            ClientEvent::Motion(p),
-                            ClientEvent::Button(ButtonState::Pressed),
-                            ClientEvent::Button(ButtonState::Released),
-                        ]);
-                    }
-                }
-            }
-            Some(Contact::Client) => self
-                .router
-                .client_events
-                .push(ClientEvent::Button(ButtonState::Released)),
-            None => {}
         }
-        if shell {
-            self.requests.request(Reason::Shell);
-        }
+        self.requests.request(Reason::Shell);
     }
+
     pub fn cancel(&mut self, now: Instant) {
         self.reset_pointer();
-        let shell = !matches!(self.router.contact, None | Some(Contact::Client));
         self.pull = 0.;
         self.router.client_events.push(ClientEvent::Leave);
-        match self.router.contact.take() {
-            Some(Contact::Settings) => self.router.events.push(ShellEvent::SettingsTouch(
-                self.router.pointer,
-                TouchPhase::Cancelled,
-                now,
-            )),
-            Some(Contact::Client) => self
-                .router
-                .client_events
-                .push(ClientEvent::Button(ButtonState::Released)),
-            Some(Contact::HomeEdge { shade: true, .. } | Contact::Shade { .. }) => {
-                self.shade.cancel(now)
-            }
-            Some(Contact::HomeEdge { shade: false, .. } | Contact::Launcher { .. }) => {
-                self.drawer.cancel(now)
-            }
-            Some(Contact::Navigation { .. } | Contact::Card { .. }) => self.wm.lift.cancel(now),
-            _ => {}
+        if let Some(contact) = self.router.contact.take() {
+            let finish = release::Finish::cancel(contact, self.router.pointer, now);
+            self.apply_finish(finish, now, None);
         }
         self.router.cancel_touch();
-        if shell {
-            self.requests.request(Reason::Shell);
-        }
     }
     fn touch_input<B: InputBackend>(&mut self, event: InputEvent<B>) {
         let (sample, us) = match event {

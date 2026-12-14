@@ -34,10 +34,24 @@ from either edge. A vertical scroll or a second finger disarms Back for
 the rest of that sequence. If Back wins, the router queues touch cancel
 before the Back key and drops later motion and release from that slot.
 
-[ShellState](../src/input.rs) starts the selected interaction, updates
-sheets and controls and applies release or cancellation. The [deck](../src/gesture.rs)
-still owns card motion, settling and dismissal. Built-in Settings and the
-side bar resolve their own back actions on release.
+## Release and execution
+
+[Release policy](../src/input/release.rs) reads the contact and current
+shell state and returns a `Finish` value. Its two parts describe how to
+end the drag and which action to deliver. For example, tapping a card
+header cancels deck motion and dispatches a tap only if the original
+card control still resolves. A replacement banner cannot receive a press
+that began on another notification.
+
+Cancellation has its own exhaustive match on the contact. It can restore
+motion, release a pressed button or cancel a Settings touch. It never
+interprets the last coordinates as a tap or swipe.
+
+[ShellState::apply_finish](../src/input.rs) applies motion first, then
+delivers the action synchronously on the compositor thread. Deferred
+client taps retain the input device, touch slot and timestamps. The
+[deck](../src/gesture.rs) owns card physics and settling. No service task
+or round trip to a client is involved in choosing an action.
 
 ## Checking changes
 
