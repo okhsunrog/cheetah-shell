@@ -1,3 +1,4 @@
+use crate::wm::{WindowId,WindowManager};
 use crate::{input::ClientEvent, snapshot::Coordinates};
 use smithay::{
     backend::{
@@ -137,6 +138,9 @@ pub struct Server {
     pub editor_surface: Option<WlSurface>,
     pub fullscreen: std::collections::HashSet<WlSurface>,
     pub dialogs: Dialogs,
+    mapped: std::collections::HashMap<WlSurface, WindowId>,
+    next_window: u64,
+    topology_changed: bool,
     focus: Option<WlSurface>,
     popup_grab: Option<smithay::desktop::PopupGrab<Self>>,
     pub idle: smithay::wayland::idle_notify::IdleNotifierState<Self>,
@@ -230,6 +234,9 @@ impl Server {
             editor_surface: None,
             fullscreen: Default::default(),
             dialogs: Default::default(),
+            mapped: Default::default(),
+            next_window: 1,
+            topology_changed: false,
             focus: None,
             popup_grab: None,
             idle: smithay::wayland::idle_notify::IdleNotifierState::new(dh, timers),
@@ -744,12 +751,24 @@ impl Server {
             send_scale(surface, data, panel.client_scale(scale))
         });
     }
-    pub fn surfaces(&mut self) -> Vec<WlSurface> {
+    fn unmap(&mut self, surface: &WlSurface) {
+        if self.mapped.remove(surface).is_some() {
+            self.topology_changed = true;
+        }
+    }
+
+    /// The order comes from XDG. Do not rebuild parent chains on frame-only commits.
+    pub fn sync_tasks(&mut self, wm: &mut WindowManager<WlSurface>, expanding: bool) -> bool {
+        if !self.topology_changed || (expanding && wm.tasks().iter().all(|t| t.surface().is_none()))
+        {
+            return false;
+        }
+        self.topology_changed = false;
         let mapped: Vec<_> = self
             .xdg
             .toplevel_surfaces()
             .iter()
-            .filter(|t| !window_geometry(t.wl_surface()).is_empty())
+            .filter(|t| self.mapped.contains_key(t.wl_surface()))
             .collect();
         let mut roots = vec![];
         self.dialogs.clear();
@@ -765,7 +784,7 @@ impl Server {
                 parent = *next;
             }
             if parent == *top {
-                roots.push(top.wl_surface().clone());
+                roots.push((self.mapped[top.wl_surface()], top.wl_surface().clone()));
             } else {
                 self.dialogs
                     .entry(parent.wl_surface().clone())
@@ -773,7 +792,19 @@ impl Server {
                     .push(top.wl_surface().clone());
             }
         }
-        roots
+        if let Some(output) = &self.output {
+            for old in wm.tasks().iter().filter_map(|t| t.surface()) {
+                if !roots.iter().any(|(_, s)| s == old) {
+                    output.leave(old);
+                }
+            }
+            for (_, new) in &roots {
+                if wm.find_window(|s| s == new).is_none() {
+                    output.enter(new);
+                }
+            }
+        }
+        wm.sync(roots)
     }
 }
 #[derive(Default)]
@@ -808,6 +839,7 @@ impl CompositorHandler for Server {
         }
     }
     fn destroyed(&mut self, surface: &WlSurface) {
+        self.unmap(surface);
         if self.editor_surface.as_ref() == Some(surface) {
             self.editor_surface = None;
         }
@@ -836,6 +868,14 @@ impl CompositorHandler for Server {
         {
             self.configure_window(top);
             top.send_pending_configure();
+            if window_geometry(surface).is_empty() {
+                self.unmap(surface);
+            } else if !self.mapped.contains_key(surface) {
+                self.mapped
+                    .insert(surface.clone(), WindowId(self.next_window));
+                self.next_window += 1;
+                self.topology_changed = true;
+            }
         } else if let Some(popup) = self
             .xdg
             .popup_surfaces()
@@ -947,6 +987,7 @@ impl XdgShellHandler for Server {
         self.set_fullscreen(&surface, false);
     }
     fn parent_changed(&mut self, top: ToplevelSurface) {
+        self.topology_changed = true;
         self.configure_window(&top);
         if top.is_initial_configure_sent() {
             top.send_pending_configure();
@@ -960,7 +1001,9 @@ impl XdgShellHandler for Server {
         }
         self.requests.request(crate::scheduler::Reason::Layout);
     }
-    fn toplevel_destroyed(&mut self, _: ToplevelSurface) {
+    fn toplevel_destroyed(&mut self, top: ToplevelSurface) {
+        self.unmap(top.wl_surface());
+        self.fullscreen.remove(top.wl_surface());
         self.requests.request(crate::scheduler::Reason::Layout);
     }
     fn new_popup(&mut self, popup: PopupSurface, positioner: PositionerState) {

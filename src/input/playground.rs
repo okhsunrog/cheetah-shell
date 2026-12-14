@@ -64,7 +64,7 @@ impl Input {
         if !self.motion_running() {
             return None;
         }
-        let wait = self.lift.hold_timeout(self.motion_time(wall))?;
+        let wait = self.wm.lift.hold_timeout(self.motion_time(wall))?;
         Some(if self.playground.as_ref().is_some_and(|p| p.slow) {
             wait * 4
         } else {
@@ -91,7 +91,7 @@ impl Input {
         };
         let title = format!(
             "Cheetah {speed} · lift {:.2} · row {:.2} · drawer {:.2} · shade {:.2}",
-            self.lift.progress, self.lift.row, self.drawer.position, self.shade.position
+            self.wm.lift.progress, self.wm.lift.row, self.drawer.position, self.shade.position
         );
         if title != p.title {
             window.set_title(&title);
@@ -127,11 +127,11 @@ impl Input {
                 self.drawer = Default::default();
                 self.cards = Default::default();
                 match key {
-                    F1 => self.lift.go_home(t),
+                    F1 => self.wm.lift.go_home(t),
                     F2 => self.drawer.open(t),
                     F3 => self.shade.open(t),
-                    F4 => self.lift.center_card(0, t),
-                    _ if !self.lift.is_empty() => self.lift.open_app(0, t),
+                    F4 => self.wm.lift.center_card(0, t),
+                    _ if !self.wm.lift.is_empty() => self.wm.lift.open_app(0, t),
                     _ => {}
                 }
             }

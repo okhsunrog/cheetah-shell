@@ -124,7 +124,7 @@ impl Atlas {
 }
 pub enum Action {
     Notification(i32, i32),
-    Card(usize, CardAction),
+    Card(crate::wm::TaskId, CardAction),
     Settings,
     LeaveSettings,
     Language(Language),
@@ -306,7 +306,7 @@ pub fn render_bar(
         let queue = actions.clone();
         sys.on_toggle_quiet(move || queue.borrow_mut().push(Action::Notification(0, 1)));
         on!(on_expand() => Action::Expand);
-        on!(on_card_action(task, action) => Action::Card(task as usize, action));
+        on!(on_card_action(task, action) => Action::Card(crate::wm::TaskId(task), action));
         on!(on_search(_query) => Action::Search);
         on!(on_turn(n) => Action::Page(n));
         on!(on_launch(tile,x,y,size) => Action::Launch(tile, [x,y,size]));

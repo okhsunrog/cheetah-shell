@@ -47,6 +47,7 @@ mod sheet;
 #[cfg(test)]
 mod touch_test;
 mod wifi;
+mod wm;
 use input::Input;
 use server::Server;
 use smithay::{
@@ -340,7 +341,6 @@ fn main() -> Result<()> {
     let mut covered = false;
     #[cfg(feature = "phone")]
     let mut feedback = native.then(haptics::Haptics::connect).flatten();
-    let mut surfaces = Vec::new();
     let mut bench_frames = Vec::new();
     let mut previous_submit = None;
     let start = Instant::now();
@@ -486,7 +486,7 @@ fn main() -> Result<()> {
             if server.reload_edge_apps() {
                 scheduler.request(Reason::Layout);
             }
-            if bar.refresh(input.lift.in_overview()) {
+            if bar.refresh(input.wm.lift.in_overview()) {
                 scheduler.request(Reason::Layout);
             }
             next_status = Instant::now() + Duration::from_secs(5);
@@ -513,20 +513,14 @@ fn main() -> Result<()> {
             bar.actions.borrow_mut().clear();
         }
         if !server.lock.held()
-            && session.update(
-                &mut bar,
-                &mut input,
-                &surfaces,
-                &socket,
-                &mut server.activation,
-            )
+            && session.update(&mut bar, &mut input, &socket, &mut server.activation)
         {
             scheduler.request(Reason::Shell);
         }
         notices.update(&mut input, &mut bar);
         let now = Instant::now();
         if (animate || input.hold_wait(now) == Some(Duration::ZERO))
-            && input.lift.animate(input.motion_time(now))
+            && input.wm.lift.animate(input.motion_time(now))
         {
             scheduler.request(Reason::Animation);
         }
@@ -538,14 +532,14 @@ fn main() -> Result<()> {
         if std::mem::take(&mut input.reload_edges) && server.reload_edge_apps() {
             scheduler.request(Reason::Layout);
         }
-        if let Some(index) = input.lift.close_request.take() {
-            if Some(index) == input.settings_index {
-                input.settings_index = None;
-                input.lift.reconcile(surfaces.len(), 0.);
+        match input.wm.take_close() {
+            Some(wm::Content::Settings) => {
+                input.tasks_changed(input.motion_time(Instant::now()));
                 bar.reset_settings();
-            } else if let Some(surface) = surfaces.get(index) {
-                server.request_close(surface);
+                scheduler.request(Reason::Shell);
             }
+            Some(wm::Content::Window(_, surface)) => server.request_close(&surface),
+            None => {}
         }
         if input.close {
             ensure!(
@@ -631,7 +625,7 @@ fn main() -> Result<()> {
         }
         if settings_changed {
             bar.invalidate_settings();
-            if input.settings_index.is_some() {
+            if input.wm.settings_index().is_some() {
                 scheduler.request(Reason::Layout);
             }
         }
@@ -697,7 +691,7 @@ fn main() -> Result<()> {
         layers::layout(&output, &mut panel, &mut input.layers);
         input.touch_transform = display_transform(rotation);
         let size = panel.output_size;
-        bar.resize(shell_ui::Atlas::new(&panel).with_settings(input.settings_index.is_some()));
+        bar.resize(shell_ui::Atlas::new(&panel).with_settings(input.wm.settings_index().is_some()));
         input.configure_geometry(&panel, bar.atlas);
         let prefs = bar.bar.global::<shell_ui::Preferences>();
         input.light.settings_y = (prefs.get_section() == shell_ui::Section::Display)
@@ -754,59 +748,32 @@ fn main() -> Result<()> {
             .opening
             .as_ref()
             .is_some_and(launcher::Opening::expanding);
-        let mapped = server.surfaces();
-        // Keep the source workspace under the growing tile. Continue tracking
-        // removals, but delay the first automatic fullscreen activation.
-        if mapped != surfaces && !(expanding && surfaces.is_empty()) {
-            input.cards = Default::default();
-            for surface in surfaces.iter().filter(|s| !mapped.contains(s)) {
-                output.leave(surface);
-            }
-            for surface in mapped.iter().filter(|s| !surfaces.contains(s)) {
-                output.enter(surface);
-            }
-            // Keep the nearest surviving window under the finger when a client exits.
-            let anchor = surfaces
-                .iter()
-                .enumerate()
-                .filter_map(|(old, s)| {
-                    let new = mapped.iter().position(|candidate| candidate == s)?;
-                    Some((old, new))
-                })
-                .chain(input.settings_index.map(|old| (old, mapped.len())))
-                .min_by(|(a, _), (b, _)| {
-                    ((*a as f64 - input.lift.row).abs())
-                        .total_cmp(&(*b as f64 - input.lift.row).abs())
-                });
-            let shift = anchor.map_or(0., |(old, new)| new as f64 - old as f64);
-            input.settings_index = input.settings_index.map(|_| mapped.len());
-            input.lift.reconcile(
-                mapped.len() + usize::from(input.settings_index.is_some()),
-                shift,
-            );
-            surfaces = mapped;
+        if server.sync_tasks(&mut input.wm, expanding) {
+            input.tasks_changed(input.motion_time(Instant::now()));
         }
         if !expanding && let Some(surface) = server.activation_target.as_ref() {
-            if let Some(i) = surfaces.iter().position(|s| s == surface) {
-                input.lift.open_app(i, input.motion_time(Instant::now()));
+            if let Some(id) = input.wm.find_window(|s| s == surface) {
+                input.wm.activate(id, input.motion_time(Instant::now()));
                 input.drawer = Default::default();
                 server.activation_target = None;
             } else if !smithay::reexports::wayland_server::Resource::is_alive(surface) {
                 server.activation_target = None;
             }
         }
-        if session.focus_launch(&surfaces, &dh, &mut input, &mut bar) {
+        if session.focus_launch(&dh, &mut input, &mut bar) {
             bar.bar.set_launch_notice(shell_ui::LaunchNotice::None);
             bar.invalidate_chrome();
         }
-        if recents::update(&mut input, &mut bar, &surfaces, &panel) {
+        if recents::update(&mut input, &mut bar, &panel) {
             bar.invalidate_chrome();
         }
         let active = input
-            .lift
-            .active_index()
-            .and_then(|i| surfaces.get(i))
+            .wm
+            .active()
+            .and_then(wm::Task::surface)
+            .cloned()
             .filter(|_| !covered);
+        let active = active.as_ref();
         input.client_height =
             f64::from(panel.client_height(active.is_some_and(server::edge_to_edge)))
                 / f64::from(panel.app.size.h);
@@ -819,9 +786,9 @@ fn main() -> Result<()> {
         #[cfg(not(feature = "phone"))]
         let editing = false;
         server.activate(&dh, active, editing, start.elapsed().as_millis() as u32);
-        if bench && !surfaces.is_empty() {
+        if bench && input.wm.tasks().iter().any(|t| t.surface().is_some()) {
             // Same fullscreen-to-overview trajectory on every run.
-            input.lift.progress =
+            input.wm.lift.progress =
                 0.5 - 0.5 * (bench_frames.len() as f64 * std::f64::consts::TAU / 120.).cos();
         }
         scene.transform = if native {
@@ -847,7 +814,6 @@ fn main() -> Result<()> {
         let snapshot = std::rc::Rc::new(snapshot::SceneSnapshot::build(
             &input,
             &scene_panel,
-            &surfaces,
             &server.dialogs,
             &output,
         ));
@@ -959,11 +925,14 @@ fn main() -> Result<()> {
                 server::edge_to_edge(&visible[0].root),
             )?;
             if first {
-                input.lift.down(0.5, 0.98, input.height_dp, Instant::now());
+                input
+                    .wm
+                    .lift
+                    .down(0.5, 0.98, input.height_dp, Instant::now());
                 // Hold at the detent. A slow PNG readback can otherwise span
                 // the hold timer and change geometry between the two frames.
-                let y = 0.98 - (1. - input.lift.card_scale() + input.lift.shelf) * 0.5;
-                input.lift.motion(0.5, y, Instant::now());
+                let y = 0.98 - (1. - input.wm.lift.card_scale() + input.wm.lift.shelf) * 0.5;
+                input.wm.lift.motion(0.5, y, Instant::now());
             }
         }
         snapshot.send_callbacks(start.elapsed());

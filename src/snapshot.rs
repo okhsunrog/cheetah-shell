@@ -405,14 +405,8 @@ impl SceneSnapshot {
             .chain(self.above.iter().chain(&self.below).flat_map(|l| &l.trees))
     }
 
-    pub fn build(
-        input: &Input,
-        panel: &Panel,
-        surfaces: &[WlSurface],
-        dialogs: &Dialogs,
-        output: &Output,
-    ) -> Self {
-        let lift = &input.lift;
+    pub fn build(input: &Input, panel: &Panel, dialogs: &Dialogs, output: &Output) -> Self {
+        let lift = &input.wm.lift;
         let zoom = lift.scale();
         let shade = if input.preview() {
             0.
@@ -462,7 +456,8 @@ impl SceneSnapshot {
         if shade >= 1. || input.drawer.position >= 1. || zoom < 0.001 {
             return scene;
         }
-        for (index, root) in surfaces.iter().enumerate() {
+        for (index, task) in input.wm.tasks().iter().enumerate() {
+            let Some(root) = task.surface() else { continue };
             let center = lift.center_x(index);
             if center + zoom / 2. <= 0. || center - zoom / 2. >= 1. {
                 continue;
@@ -485,7 +480,7 @@ impl SceneSnapshot {
                 append_tree(&mut nodes, &window, origin);
                 trees.push(window);
             }
-            if lift.active_index() == Some(index)
+            if input.wm.view() == crate::wm::View::Application(task.id)
                 && input.shade.position == 0.
                 && input.drawer.position == 0.
             {

@@ -1,3 +1,4 @@
+use crate::wm::TaskId;
 use crate::{
     input::Input,
     launcher::SETTINGS_ID,
@@ -10,7 +11,7 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub struct Overlay {
-    pub selected: Option<usize>,
+    pub selected: Option<TaskId>,
     // Three consecutive cards can intersect the output. The fourth sprite
     // holds the action menu for the selected one.
     pub sprites: [Option<(Rect, Rect)>; 4],
@@ -37,7 +38,8 @@ impl Overlay {
 
 #[derive(PartialEq)]
 pub struct Card {
-    pub task: usize,
+    pub task: TaskId,
+    index: usize,
     pub app: Option<usize>,
     pub id: Option<String>,
     expanded: bool,
@@ -86,8 +88,8 @@ pub fn bounds(
     )
 }
 
-pub fn update(input: &mut Input, ui: &mut ShellUi, windows: &[WlSurface], panel: &Panel) -> bool {
-    let lift = &input.lift;
+pub fn update(input: &mut Input, ui: &mut ShellUi, panel: &Panel) -> bool {
+    let lift = &input.wm.lift;
     let overlay = &mut input.cards;
     overlay.sprites = [None; 4];
     if !lift.in_overview()
@@ -99,22 +101,29 @@ pub fn update(input: &mut Input, ui: &mut ShellUi, windows: &[WlSurface], panel:
         overlay.selected = None;
         return false;
     }
-    let count = windows.len() + usize::from(input.settings_index.is_some());
+    let tasks = input.wm.tasks();
+    let count = tasks.len();
     let focus = (lift.row.round() as usize).min(count - 1);
     let mut cards = Vec::with_capacity(3);
-    for task in focus.saturating_sub(1)..(focus + 2).min(count) {
-        let id = if task == windows.len() {
-            Some(SETTINGS_ID.to_owned())
-        } else {
-            app_id(&windows[task]).filter(|s| !s.trim().is_empty())
+    for (index, entry) in tasks
+        .iter()
+        .enumerate()
+        .take(focus + 2)
+        .skip(focus.saturating_sub(1))
+    {
+        let task = entry.id;
+        let id = match entry.surface() {
+            Some(s) => app_id(s).filter(|s| !s.trim().is_empty()),
+            None => Some(SETTINGS_ID.to_owned()),
         };
         let app = id
             .as_ref()
             .and_then(|id| ui.apps.iter().position(|a| a.id.eq_ignore_ascii_case(id)));
-        let edge = windows.get(task).is_some_and(edge_to_edge);
+        let edge = entry.surface().is_some_and(edge_to_edge);
         let pinned = app.is_some_and(|i| ui.pins.contains(&ui.apps[i].id));
         cards.push(Card {
             task,
+            index,
             app,
             id,
             edge,
@@ -130,15 +139,14 @@ pub fn update(input: &mut Input, ui: &mut ShellUi, windows: &[WlSurface], panel:
         let headers: Vec<_> = cards
             .iter()
             .map(|card| Header {
-                task: card.task as i32,
+                task: card.task.0,
                 tile: card.tile(ui),
                 expanded: card.expanded,
             })
             .collect();
         ui.bar.set_headers(headers.as_slice().into());
         ui.bar.set_pill_width(pill_width as f32);
-        ui.bar
-            .set_menu_task(overlay.selected.map_or(-1, |i| i as i32));
+        ui.bar.set_menu_task(overlay.selected.map_or(-1, |i| i.0));
         ui.headers = cards;
     }
     overlay.app = panel.app;
@@ -147,7 +155,7 @@ pub fn update(input: &mut Input, ui: &mut ShellUi, windows: &[WlSurface], panel:
         if overlay.selected.is_some() && !card.expanded {
             continue;
         }
-        let bounds = bounds(lift, panel, card.task, windows.get(card.task));
+        let bounds = bounds(lift, panel, card.index, tasks[card.index].surface());
         let x = bounds.loc.x + px(8.);
         let y = bounds.loc.y + px(8.);
         let width = px(if card.expanded { 196. } else { pill_width });
@@ -155,7 +163,7 @@ pub fn update(input: &mut Input, ui: &mut ShellUi, windows: &[WlSurface], panel:
         let mut top = y;
         if card.expanded {
             let inset =
-                windows.get(card.task).is_some() && card.id.as_deref().is_some_and(valid_id);
+                tasks[card.index].surface().is_some() && card.id.as_deref().is_some_and(valid_id);
             ui.bar.set_menu_pinnable(card.app.is_some());
             ui.bar.set_menu_pinned(card.pinned);
             ui.bar.set_menu_full(ui.pins.len() >= 5);

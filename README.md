@@ -171,6 +171,29 @@ separate private runtime directory for each parallel test. Exit with
 `cheetahctl quit` for socket cleanup. The server refuses to overwrite an
 existing socket. Never run untrusted clients in the test session.
 
+## Task identity and navigation
+
+The [window manager](src/wm.rs) keeps the ordered tasks, handles activation
+and resolves close requests. Settings is a built-in task. It stays at the
+end of the deck while client windows come and go. The Slint header and its
+menu carry the task ID. Only geometry and spring calculations use positions.
+
+- A `WindowId` belongs to one mapping of an XDG toplevel. Unmapping and
+  mapping it again starts a new lifetime. Dialogs share their root's card.
+- A `TaskId` belongs to a card and survives changes to its position.
+  Closing and reopening Settings yields a new ID. IDs are local to the
+  running compositor. Two windows with the same app ID have distinct IDs.
+- The view is derived from the current navigation state. During motion
+  there may be no interactive task. The seat still determines actual
+  keyboard focus, including dialogs, popup grabs and session lock.
+
+In test mode, list the tasks with `cheetahctl inspect tasks`. The response
+contains `view`, the active task ID (or null) and the ordered `tasks` array.
+Pass an entry's `id` to `cheetahctl activate ID` or `cheetahctl close ID`.
+If the clock is paused, advance it to settle the transition. A successful
+close request allows a Wayland client to prompt, defer or decline. Query
+the list again to observe actual removal. A stale ID is rejected.
+
 ## Behavioral tests
 
 ```sh

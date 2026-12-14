@@ -62,7 +62,6 @@ impl Session {
     }
     pub fn focus_launch(
         &mut self,
-        windows: &[WlSurface],
         dh: &DisplayHandle,
         input: &mut Input,
         ui: &mut ShellUi,
@@ -75,17 +74,17 @@ impl Session {
             return false;
         };
         let id = &ui.apps[opening.index].id;
-        let index = windows.iter().position(|s| {
+        let task = input.wm.find_window(|s| {
             app_id(s).as_ref() == Some(id)
                 || s.client()
                     .and_then(|c| c.get_credentials(dh).ok())
                     .is_some_and(|c| c.pid as u32 == opening.pid)
         });
-        if let Some(index) = index {
-            tracing::info!(desktop_id = %id, window_app_id = ?app_id(&windows[index]), "launcher window mapped");
+        if let Some(index) = task.and_then(|id| input.wm.index(id)) {
+            tracing::info!(desktop_id = %id, ?task, "launcher window mapped");
             ui.launched(opening.index);
             input.drawer = Default::default();
-            input.lift.reveal_app(index);
+            input.wm.lift.reveal_app(index);
             opening.reveal = Some(Instant::now());
             true
         } else {
@@ -96,7 +95,6 @@ impl Session {
         &mut self,
         ui: &mut ShellUi,
         input: &mut Input,
-        windows: &[WlSurface],
         socket: &OsStr,
         activation: &mut smithay::wayland::xdg_activation::XdgActivationState,
     ) -> bool {
@@ -211,20 +209,23 @@ impl Session {
                 continue;
             }
             match action {
-                Action::Card(index, action) => {
-                    let Some(card) = ui.headers.iter().find(|c| c.task == index) else {
+                Action::Card(task, action) => {
+                    let Some(index) = input.wm.index(task) else {
                         continue;
                     };
-                    if !input.lift.in_overview() {
+                    let Some(card) = ui.headers.iter().find(|c| c.task == task) else {
+                        continue;
+                    };
+                    if !input.wm.lift.in_overview() {
                         continue;
                     }
                     let selected = input.cards.selected.take();
                     if action == CardAction::Menu {
-                        if selected != Some(index) {
-                            input.cards.selected = Some(index);
-                            input.lift.center_card(index, motion_now);
+                        if selected != Some(task) {
+                            input.cards.selected = Some(task);
+                            input.wm.lift.center_card(index, motion_now);
                         }
-                    } else if selected == Some(index) {
+                    } else if selected == Some(task) {
                         match action {
                             CardAction::Pin => {
                                 if let Some(app) = card.app
@@ -241,13 +242,13 @@ impl Session {
                                     }
                                 }
                             }
-                            CardAction::Close => input.lift.close_request = Some(index),
+                            CardAction::Close => input.wm.request_close(task),
                             CardAction::Menu => {}
                         }
                     }
                 }
                 Action::Settings => {
-                    input.show_settings(windows.len(), motion_now);
+                    input.show_settings(motion_now);
                     if let Some(i) = ui
                         .apps
                         .iter()
@@ -256,7 +257,7 @@ impl Session {
                         ui.launched(i);
                     }
                 }
-                Action::LeaveSettings => input.lift.go_home(motion_now),
+                Action::LeaveSettings => input.wm.lift.go_home(motion_now),
                 Action::Language(language) => {
                     if let Err(e) = ui.change_language(language) {
                         tracing::warn!(%e, "switch shell language");
@@ -294,15 +295,15 @@ impl Session {
                     let i = tile.app_index as usize;
                     let app = &ui.apps[i];
                     if app.id == crate::launcher::SETTINGS_ID {
-                        input.show_settings(windows.len(), motion_now);
+                        input.show_settings(motion_now);
                         ui.launched(i);
-                    } else if let Some(index) = windows
-                        .iter()
-                        .position(|s| app_id(s).as_ref() == Some(&app.id))
+                    } else if let Some(task) = input
+                        .wm
+                        .find_window(|s| app_id(s).as_ref() == Some(&app.id))
                     {
                         ui.launched(i);
                         input.drawer = Default::default();
-                        input.lift.open_app(index, motion_now);
+                        input.wm.activate(task, motion_now);
                         ui.bar.set_launch_notice(LaunchNotice::None);
                     } else if input.playground.is_none() && input.opening.is_none() {
                         let token = activation.create_external_token(None).0;
@@ -314,7 +315,7 @@ impl Session {
                                     child.id(),
                                     ui,
                                     input.drawer.position,
-                                    ui.atlas.raised(&input.lift, input.drawer.position),
+                                    ui.atlas.raised(&input.wm.lift, input.drawer.position),
                                 ));
                                 ui.bar.set_launch_tile(tile);
                                 ui.bar.set_launch_notice(LaunchNotice::None);

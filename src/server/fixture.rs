@@ -257,9 +257,8 @@ impl Fixture {
     }
 
     fn submit(&mut self) -> FrameId {
-        let windows = self.server.surfaces();
-        self.input.lift.reconcile(windows.len(), 0.);
-        let active = windows.first().unwrap();
+        self.server.sync_tasks(&mut self.input.wm, false);
+        let active = self.input.wm.active().unwrap().surface().unwrap();
         self.server
             .activate(&self.display.handle(), Some(active), false, 0);
         self.input.immersive = self.server.fullscreen.contains(active);
@@ -267,7 +266,6 @@ impl Fixture {
         let scene = SceneSnapshot::build(
             &self.input,
             &self.server.panel.unwrap().fullscreen(),
-            &windows,
             &self.server.dialogs,
             self.server.output.as_ref().unwrap(),
         );

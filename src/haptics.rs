@@ -53,7 +53,7 @@ impl Haptics {
     }
 
     pub fn update(&mut self, input: &Input) {
-        let now = input.lift.paused();
+        let now = input.wm.lift.paused();
         if now
             && !self.paused
             && !input.locked

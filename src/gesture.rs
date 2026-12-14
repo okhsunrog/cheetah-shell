@@ -119,7 +119,11 @@ impl Default for Lift {
 }
 
 impl Lift {
+    #[cfg(test)]
     pub fn reconcile(&mut self, count: usize, shift: f64) {
+        self.remap(count, shift, |_| None);
+    }
+    pub fn remap(&mut self, count: usize, shift: f64, locate: impl Fn(usize) -> Option<usize>) {
         if self.count != count && (count == 0 || self.count == 0) {
             *self = Self {
                 shelf: self.shelf,
@@ -133,17 +137,29 @@ impl Lift {
             }
             return;
         }
-        // Card indices are only valid for the mapped list used for hit testing.
-        if self.dismissal.take().is_some() {
-            self.grab = None;
+        self.close_request = self.close_request.and_then(&locate);
+        if let Some(d) = &mut self.dismissal {
+            if let Some(index) = locate(d.index) {
+                d.index = index;
+            } else {
+                self.dismissal = None;
+                self.grab = None;
+            }
         }
-        if let Some(g) = &mut self.grab {
-            g.card = None;
+        if let Some(g) = &mut self.grab
+            && let Some(card) = g.card
+        {
+            g.card = locate(card);
+            // Do not turn a tap on a disappearing card into a tap on its replacement.
+            if g.card.is_none() && g.axis == Axis::Pending {
+                self.grab = None;
+            }
         }
         self.count = count;
         let adjust = |x: f64| (x + shift).clamp(0., count.saturating_sub(1) as f64);
         self.row = adjust(self.row);
-        self.row_spring.target = adjust(self.row_spring.target);
+        self.row_spring.target = locate(self.row_spring.target as usize)
+            .map_or_else(|| adjust(self.row_spring.target), |i| i as f64);
         if let Some(grab) = &mut self.grab {
             grab.row = adjust(grab.row);
         }
@@ -186,9 +202,6 @@ impl Lift {
             && self.progress == 0.
             && self.row.fract() == 0.)
             .then_some(self.row as usize)
-    }
-    pub fn window_count(&self) -> usize {
-        self.count
     }
     pub fn is_empty(&self) -> bool {
         self.count == 0
@@ -349,7 +362,7 @@ impl Lift {
         let mut row = self.row.round();
         let mode = match g.axis {
             Axis::Pending if self.mode == Destination::Overview => {
-                if let Some(index) = self.card_at(g.last[0], g.last[1]) {
+                if let Some(index) = g.card {
                     row = index as f64;
                     Destination::App
                 } else {

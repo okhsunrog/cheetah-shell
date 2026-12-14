@@ -1,6 +1,7 @@
 //! Only enabled on the standalone test output. One request in flight, ordered
 //! by completed frames. No socket I/O or PNG compression on the render thread.
 use super::{ClientEvent, Input, KeyState, NamedKey, Reason, Touch};
+use crate::wm::{Content, TaskId, View};
 use crate::{backend::Backend, panel::Rotation, server::Server};
 use anyhow::{Context, Result, bail, ensure};
 use smithay::{
@@ -152,7 +153,22 @@ impl Control {
             Ok([x as f64 / size.w as f64, y as f64 / size.h as f64])
         };
         match args {
-            ["inspect"] | ["inspect", "focus"] | ["screenshot"] | ["quit"] => {}
+            ["inspect"] | ["inspect", "focus" | "tasks"] | ["screenshot"] | ["quit"] => {}
+            ["activate" | "close", raw] => {
+                let id = TaskId(raw.parse()?);
+                ensure!(input.wm.index(id).is_some(), "unknown task {}", id.0);
+                if args[0] == "close" {
+                    input.wm.request_close(id);
+                } else {
+                    self.pressed = false;
+                    self.fingers.fill(false);
+                    input.cancel(now);
+                    input.shade = Default::default();
+                    input.drawer = Default::default();
+                    input.cards = Default::default();
+                    input.wm.activate(id, now);
+                }
+            }
             ["pause"] | ["resume"] | ["advance", _] => {
                 let delta = if let ["advance", dt] = args {
                     let ms = dt.strip_suffix("ms").unwrap_or(dt).parse::<u64>()?;
@@ -181,10 +197,7 @@ impl Control {
                 self.pressed = false;
                 input.playground_key(key, wall);
                 if *name == "settings" {
-                    input.show_settings(
-                        input.lift.window_count() - usize::from(input.settings_index.is_some()),
-                        now,
-                    );
+                    input.show_settings(now);
                 }
             }
             ["rotate", angle] => {
@@ -286,12 +299,35 @@ impl Control {
             Reply::Pixels(size, pixels)
         } else {
             let focus = serde_json::json!({
+                "task_id":input.wm.active().map(|t|t.id.0),
                 "active":server.active.as_ref().and_then(crate::session::app_id),
                 "keyboard":server.seat_handle.get_keyboard().unwrap().current_focus().as_ref().and_then(crate::session::app_id),
                 "contacts":self.fingers.iter().filter(|v|**v).count(),
                 "client_contacts":server.client_contacts(),
             });
+            let view = match input.wm.view() {
+                View::Home => "home",
+                View::Application(_) => "application",
+                View::Overview => "overview",
+                View::Transition => "transition",
+            };
             let state = if request
+                .command
+                .split_ascii_whitespace()
+                .eq(["inspect", "tasks"])
+            {
+                let tasks:Vec<_>=input.wm.tasks().iter().map(|task|{
+                    match &task.content{
+                        Content::Window(window,surface)=>serde_json::json!({
+                            "id":task.id.0, "window_id":window.0, "app_id":crate::session::app_id(surface), "kind":"wayland"
+                        }),
+                        Content::Settings=>serde_json::json!({
+                            "id":task.id.0,"window_id":null,"app_id":crate::launcher::SETTINGS_ID,"kind":"settings"
+                        })
+                    }
+                }).collect();
+                serde_json::json!({"view":view,"active":focus["task_id"],"tasks":tasks})
+            } else if request
                 .command
                 .split_ascii_whitespace()
                 .eq(["inspect", "focus"])
@@ -300,9 +336,9 @@ impl Control {
             } else {
                 serde_json::json!({
                     "width":size.w,"height":size.h,"rotation":match rotation{Rotation::Upright=>0,Rotation::Right=>90,Rotation::Down=>180,Rotation::Left=>270},
-                    "focus":focus,"paused":!input.motion_running(),"tasks":input.lift.window_count(),
+                    "view":view,"focus":focus,"paused":!input.motion_running(),"tasks":input.wm.tasks().len(),
                     "settings":input.settings_active(),"fullscreen":input.immersive,
-                    "lift":input.lift.progress,"row":input.lift.row,"drawer":input.drawer.position,"shade":input.shade.position,
+                    "lift":input.wm.lift.progress,"row":input.wm.lift.row,"drawer":input.drawer.position,"shade":input.shade.position,
                     "wayland_display":self.display
                 })
             };

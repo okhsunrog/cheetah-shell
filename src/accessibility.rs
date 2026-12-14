@@ -63,7 +63,7 @@ struct View {
 }
 impl View {
     fn from_scene(input: &Input, panel: Panel, atlas: Atlas, list_inset: i32) -> Self {
-        let workspace = input.lift.workspace_opacity();
+        let workspace = input.wm.lift.workspace_opacity();
         let shelf = f64::from(atlas.shelf()) * workspace;
         Self {
             cards: input.cards,
@@ -71,10 +71,10 @@ impl View {
             atlas,
             list_inset,
             shelf: (shelf + (f64::from(atlas.ph) - shelf) * input.drawer.position).round() as i32
-                + atlas.raised(&input.lift, input.drawer.position),
+                + atlas.raised(&input.wm.lift, input.drawer.position),
             shade: (input.shade.position * f64::from(atlas.ph)).round() as i32,
-            home: input.lift.home_visible(),
-            empty_overview: input.lift.in_overview() && input.lift.is_empty(),
+            home: input.wm.lift.home_visible(),
+            empty_overview: input.wm.lift.in_overview() && input.wm.lift.is_empty(),
             settings: input.settings_active(),
             locked: input.locked || input.covered,
         }

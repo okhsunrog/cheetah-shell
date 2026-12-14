@@ -64,6 +64,28 @@ ctl screenshot "$artifacts/landscape.png"
 [[ $(magick identify -format '%wx%h' "$artifacts/landscape.png") == 3120x1440 ]]
 [[ $(magick identify -format '%wx%h' "$artifacts/app.png") == 1440x3120 ]]
 ctl rotate 270 | jq -e '.rotation == 270 and .height == 1440'
+# Both Wayland windows have the same app_id. Removing one changes two
+# indices but must preserve both surviving identities and the active task.
+ctl inspect tasks >"$artifacts/before.json"
+jq -e '.tasks | length == 3 and .[0].app_id == .[1].app_id and .[0].window_id != .[1].window_id and .[2].kind == "settings"' "$artifacts/before.json"
+first=$(jq '.tasks[0].id' "$artifacts/before.json")
+second=$(jq '.tasks[1].id' "$artifacts/before.json")
+settings=$(jq '.tasks[2].id' "$artifacts/before.json")
+ctl activate "$second"
+ctl advance 1000ms | jq -e --argjson id "$second" '.focus.task_id == $id'
+ctl close "$first"
+for i in {1..50}; do
+    ctl inspect tasks >"$artifacts/after.json"
+    if jq -e '.tasks | length == 2' "$artifacts/after.json" >/dev/null; then break; fi
+done
+jq -e --slurpfile before "$artifacts/before.json" '.tasks == $before[0].tasks[1:] and .active == .tasks[0].id' "$artifacts/after.json"
+if ctl close "$first" 2>/dev/null; then exit 1; fi
+ctl activate "$settings"
+ctl advance 1000ms | jq -e '.settings'
+ctl close "$settings" | jq -e '.tasks == 1'
+ctl scene settings
+ctl advance 1000ms | jq -e --argjson old "$settings" '.settings and .focus.task_id != $old'
+if ctl activate "$settings" 2>/dev/null; then exit 1; fi
 ctl resume | jq -e '.paused == false'
 ctl quit
 wait "$pid"

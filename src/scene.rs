@@ -191,7 +191,7 @@ impl Scene {
             self.samples = renderer
                 .create_buffer(smithay::backend::allocator::Fourcc::Abgr8888, sample_size)?;
         }
-        let lift = &input.lift;
+        let lift = &input.wm.lift;
         let shade = if input.preview() {
             0.
         } else {
@@ -410,7 +410,7 @@ impl Scene {
         }
         draw_render_elements(&mut frame, panel.pixels_per_logical, &below, &[damage])?;
         draw_render_elements(&mut frame, 1., &elements, &card_damage)?;
-        if let Some(index) = input.settings_index
+        if let Some(index) = input.wm.settings_index()
             && a.settings_open
             && shade < 1.
             && input.drawer.position < 1.
@@ -460,7 +460,8 @@ impl Scene {
             && let Some((_, tex)) = &self.backdrop
         {
             let settings = input
-                .settings_index
+                .wm
+                .settings_index()
                 .map(|i| crate::recents::bounds(lift, panel, i, None));
             for card in snapshot.windows.iter().map(|w| w.card).chain(settings) {
                 let (w, h) = (card.size.w, card.size.h);

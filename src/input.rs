@@ -1,5 +1,5 @@
 use crate::scheduler::{Reason, Requests};
-use crate::{gesture::Lift, sheet::Sheet};
+use crate::{sheet::Sheet, wm::WindowManager};
 use smithay::backend::{
     input::{
         AbsolutePositionEvent, ButtonState, Event, InputBackend, InputEvent, KeyState,
@@ -7,6 +7,7 @@ use smithay::backend::{
     },
     winit::WinitEvent,
 };
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::winit::keyboard::{Key, NamedKey};
 use smithay::utils::{Clock, Monotonic};
 use std::time::{Duration, Instant};
@@ -124,10 +125,8 @@ pub struct Input {
     pub cards: crate::recents::Overlay,
     pub reload_edges: bool,
     pub light: Light,
-    // The built-in task follows the Wayland roots in the deck.
-    pub settings_index: Option<usize>,
     pub opening: Option<crate::launcher::Opening>,
-    pub lift: Lift,
+    pub wm: WindowManager<WlSurface>,
     pub shade: Sheet,
     pub drawer: Sheet,
     pub pins_top: f64,
@@ -176,9 +175,8 @@ impl Input {
             cards: Default::default(),
             reload_edges: false,
             light: Light::default(),
-            settings_index: None,
             opening: None,
-            lift: Lift::default(),
+            wm: Default::default(),
             shade: Sheet::default(),
             drawer: Sheet::default(),
             pins_top: 0.28,
@@ -227,8 +225,8 @@ impl Input {
         atlas: crate::shell_ui::Atlas,
     ) {
         let size = panel.output_size;
-        self.lift.rise = atlas.rise() as f64 / panel.app.size.h as f64;
-        self.lift.shelf = atlas.overview_shelf() as f64 / panel.app.size.h as f64;
+        self.wm.lift.rise = atlas.rise() as f64 / panel.app.size.h as f64;
+        self.wm.lift.shelf = atlas.overview_shelf() as f64 / panel.app.size.h as f64;
         self.pins_top = atlas.pins_top() as f64 / panel.app.size.h as f64;
         self.pins_height = (80. * atlas.scale).round() / panel.app.size.h as f64;
         // Keep the gesture target generous independently of the visible ink.
@@ -287,7 +285,7 @@ impl Input {
     pub fn animating(&self, ui: &crate::shell_ui::ShellUi) -> bool {
         !self.locked
             && ((self.motion_running()
-                && (self.lift.animating() || self.drawer.animating() || self.shade.animating()))
+                && (self.wm.lift.animating() || self.drawer.animating() || self.shade.animating()))
                 || (self.settings_active() && ui.animating())
                 || self
                     .opening
@@ -295,19 +293,21 @@ impl Input {
                     .is_some_and(|o| !o.expanded || !o.waiting()))
     }
 
-    pub fn settings_active(&self) -> bool {
-        self.settings_index.is_some() && self.settings_index == self.lift.active_index()
+    pub fn tasks_changed(&mut self, now: Instant) {
+        // Header coordinates point into a compact atlas. Never replay a tap
+        // against the replacement header when its sprite slot is reused.
+        if matches!(self.contact, Some(Contact::Card { .. })) && !self.moved {
+            self.cancel(now);
+        }
+        self.cards = Default::default();
     }
-    pub fn show_settings(&mut self, windows: usize, now: Instant) {
+    pub fn settings_active(&self) -> bool {
+        self.wm.active().is_some_and(|t| t.surface().is_none())
+    }
+    pub fn show_settings(&mut self, now: Instant) {
         self.drawer = Sheet::default();
         self.shade.close(now);
-        if self.settings_index.is_none() {
-            let progress = self.lift.progress;
-            self.settings_index = Some(windows);
-            self.lift.reconcile(windows + 1, 0.);
-            self.lift.progress = progress;
-        }
-        self.lift.open_app(windows, now);
+        self.wm.show_settings(now);
         self.requests.request(Reason::Shell);
     }
     pub fn overlays(&self) -> bool {
@@ -363,7 +363,7 @@ impl Input {
             // Keep the original point for Server::pixel, which undoes content().
             // Only the hit bounds expand into the hidden status and camera insets.
             let [left, top, width, height] = self.viewport;
-            return self.lift.active_index().is_some()
+            return self.wm.lift.active_index().is_some()
                 && !self.settings_active()
                 && self.drawer.position == 0.
                 && self.shade.position == 0.
@@ -374,7 +374,7 @@ impl Input {
             .layers
             .iter()
             .any(|r| (r[0]..r[2]).contains(&p[0]) && (r[1]..r[3]).contains(&p[1]))
-            || (self.lift.active_index().is_some()
+            || (self.wm.lift.active_index().is_some()
                 && !self.settings_active()
                 && p[1] < self.client_height
                 && self.drawer.position == 0.))
@@ -466,24 +466,24 @@ impl Input {
             self.client_events.push(ClientEvent::Leave);
             self.shade.begin(p[1], now);
             Contact::Shade { start: p, open }
-        } else if self.lift.in_overview()
+        } else if self.wm.lift.in_overview()
             && p[1] < self.handle_top
             && (self.cards.selected.is_some() || self.cards.hit(p).is_some())
         {
             let modal = self.cards.selected.is_some();
             if !modal {
-                self.lift.down(p[0], p[1], self.height_dp, now);
+                self.wm.lift.down(p[0], p[1], self.height_dp, now);
             }
             Contact::Card { start: p, modal }
         } else if self
             .drawer
-            .captures((1. - p[1]) / (1. - self.lift.sheet_fraction()))
-            || (self.lift.home_visible() && p[1] < self.handle_top)
-            || (self.lift.in_overview()
+            .captures((1. - p[1]) / (1. - self.wm.lift.sheet_fraction()))
+            || (self.wm.lift.home_visible() && p[1] < self.handle_top)
+            || (self.wm.lift.in_overview()
                 && p[1] < self.handle_top
-                && (p[1] >= 1. - self.lift.sheet_fraction() || self.lift.below_cards(p[1])))
+                && (p[1] >= 1. - self.wm.lift.sheet_fraction() || self.wm.lift.below_cards(p[1])))
         {
-            let travel = 1. - self.lift.sheet_fraction();
+            let travel = 1. - self.wm.lift.sheet_fraction();
             let top = travel * (1. - self.drawer.position);
             self.drawer.begin(-p[1] / travel, now);
             Contact::Launcher {
@@ -511,7 +511,7 @@ impl Input {
             // beside the handle. A stationary tap there belongs to the client.
             let tap_at = (self.over_app(p) && !self.on_handle(p)).then_some(p);
             self.client_events.push(ClientEvent::Leave);
-            self.lift.down(p[0], p[1], self.height_dp, now);
+            self.wm.lift.down(p[0], p[1], self.height_dp, now);
             Contact::Navigation { tap_at }
         });
     }
@@ -547,7 +547,7 @@ impl Input {
             Some(Contact::Card { start, modal }) => {
                 self.moved |= (p[0] - start[0]).abs().max((p[1] - start[1]).abs()) > 0.012;
                 if !modal {
-                    self.lift.motion(p[0], p[1], now);
+                    self.wm.lift.motion(p[0], p[1], now);
                 }
                 self.requests.request(Reason::Shell);
                 return;
@@ -576,7 +576,7 @@ impl Input {
                 }
                 if *vertical == Some(true) {
                     self.drawer
-                        .motion(-p[1] / (1. - self.lift.sheet_fraction()));
+                        .motion(-p[1] / (1. - self.wm.lift.sheet_fraction()));
                 }
                 start
             }
@@ -588,7 +588,7 @@ impl Input {
                 if let Some(start) = tap_at {
                     self.moved |= (p[0] - start[0]).abs().max((p[1] - start[1]).abs()) > 0.012;
                 }
-                self.lift.motion(p[0], p[1], now);
+                self.wm.lift.motion(p[0], p[1], now);
                 self.requests.request(Reason::Shell);
                 return;
             }
@@ -645,7 +645,7 @@ impl Input {
                     self.shade.close(now);
                     self.drawer.close(now);
                     self.cards.selected = None;
-                    self.lift.go_home(now);
+                    self.wm.lift.go_home(now);
                 } else if shade && !self.moved && self.on_handle(p) {
                     self.shade.close(now);
                 } else if shade {
@@ -656,9 +656,9 @@ impl Input {
             }
             Some(Contact::Card { start, modal }) => {
                 if self.moved && !modal {
-                    self.lift.up(now);
+                    self.wm.lift.up(now);
                 } else {
-                    self.lift.cancel(now);
+                    self.wm.lift.cancel(now);
                     if !self.moved
                         && let Some(point) = self.cards.hit(start)
                     {
@@ -696,7 +696,7 @@ impl Input {
                     self.events.push(ShellEvent::SettingsBack);
                 } else if inward > 0.15
                     && (p[1] - start[1]).abs() < 0.10
-                    && self.lift.active_index().is_some()
+                    && self.wm.lift.active_index().is_some()
                     && self.shade.position == 0.
                     && self.drawer.position == 0.
                 {
@@ -717,14 +717,15 @@ impl Input {
                 top,
                 vertical,
             }) => {
-                let travel = 1. - self.lift.sheet_fraction();
+                let travel = 1. - self.wm.lift.sheet_fraction();
                 if vertical == Some(true) {
                     self.drawer.end(-p[1] / travel, now);
                 } else {
                     self.drawer.cancel(now);
                     if !self.moved {
                         let held = now.duration_since(down) >= Duration::from_millis(450);
-                        if self.lift.in_overview() && top > 0. && p[1] >= 1. - self.lift.rise {
+                        if self.wm.lift.in_overview() && top > 0. && p[1] >= 1. - self.wm.lift.rise
+                        {
                             // Gauges are informational, swipes still open the catalog.
                         } else if p[1] >= top {
                             self.events.push(ShellEvent::Tap(
@@ -732,9 +733,9 @@ impl Input {
                                 Layer::Drawer,
                                 held,
                             ));
-                        } else if self.lift.in_overview() {
-                            self.lift.go_home(now);
-                        } else if self.lift.home_visible()
+                        } else if self.wm.lift.in_overview() {
+                            self.wm.lift.go_home(now);
+                        } else if self.wm.lift.home_visible()
                             && (self.pins_top..self.pins_top + self.pins_height).contains(&p[1])
                         {
                             self.events.push(ShellEvent::Tap(
@@ -750,7 +751,7 @@ impl Input {
                 }
             }
             Some(Contact::Navigation { tap_at }) => {
-                self.lift.up(now);
+                self.wm.lift.up(now);
                 if tap_at.is_some() && !self.moved {
                     self.client_events.extend([
                         ClientEvent::Motion(p),
@@ -788,7 +789,7 @@ impl Input {
             Some(Contact::HomeEdge { shade: false, .. } | Contact::Launcher { .. }) => {
                 self.drawer.cancel(now)
             }
-            Some(Contact::Navigation { .. } | Contact::Card { .. }) => self.lift.cancel(now),
+            Some(Contact::Navigation { .. } | Contact::Card { .. }) => self.wm.lift.cancel(now),
             _ => {}
         }
         self.touch_slot = None;
@@ -1092,7 +1093,7 @@ mod tests {
         use crate::panel::{Panel, Rotation};
         let panel = Panel::new((1440, 3120).into(), Rotation::Upright, false);
         let mut input = Input::new(false);
-        input.lift.reconcile(1, 0.);
+        input.wm.lift.reconcile(1, 0.);
         input.height_dp = f64::from(panel.app.size.h) / panel.pixels_per_logical;
         input.viewport = [
             0.,
@@ -1115,7 +1116,7 @@ mod tests {
     fn hidden_side_status_strip_is_part_of_the_fullscreen_client() {
         for left in [true, false] {
             let mut input = Input::new(false);
-            input.lift.reconcile(1, 0.);
+            input.wm.lift.reconcile(1, 0.);
             input.side_status = true;
             input.height_dp = 411.;
             input.viewport = [if left { 0.05 } else { 0. }, 0., 0.95, 1.];
@@ -1138,15 +1139,15 @@ mod tests {
         input.down([0.19, 0.98], t);
         input.motion([0.20, 0.55], t + Duration::from_millis(320));
         input.up(t + Duration::from_millis(330));
-        input.lift.animate(t + Duration::from_secs(1));
-        assert!(input.lift.is_empty() && input.lift.in_overview());
-        assert_eq!(input.lift.progress, 1.);
+        input.wm.lift.animate(t + Duration::from_secs(1));
+        assert!(input.wm.lift.is_empty() && input.wm.lift.in_overview());
+        assert_eq!(input.wm.lift.progress, 1.);
         assert_eq!(input.drawer.position, 0.);
 
         input.down([0.5, 0.4], t + Duration::from_secs(1));
         input.up(t + Duration::from_millis(1050));
-        input.lift.animate(t + Duration::from_secs(2));
-        assert!(input.lift.home_visible());
+        input.wm.lift.animate(t + Duration::from_secs(2));
+        assert!(input.wm.lift.home_visible());
         input.down([0.5, 0.78], t + Duration::from_secs(2));
         input.pointer = [0.5, 0.24];
         input.motion(input.pointer, t + Duration::from_millis(2300));
@@ -1170,15 +1171,15 @@ mod tests {
                     input.height_dp = height;
                     input.handle_top = 1. - 34. / height;
                     input.handle_x = [0.30, 0.70];
-                    input.lift.reconcile(2, 0.);
+                    input.wm.lift.reconcile(2, 0.);
                     let t = Instant::now();
-                    input.lift.center_card(0, t);
+                    input.wm.lift.center_card(0, t);
                     input.drawer.open(t);
                     if shade {
                         input.shade.open(t);
                     }
                     let t = t + Duration::from_secs(1);
-                    input.lift.animate(t);
+                    input.wm.lift.animate(t);
                     input.drawer.tick(t);
                     input.shade.tick(t);
                     input.down([0.1, 0.98], t);
@@ -1190,10 +1191,10 @@ mod tests {
                         input.up(t);
                     }
                     let t = t + Duration::from_secs(1);
-                    input.lift.animate(t);
+                    input.wm.lift.animate(t);
                     input.drawer.tick(t);
                     input.shade.tick(t);
-                    assert_eq!(input.lift.home_visible(), home);
+                    assert_eq!(input.wm.lift.home_visible(), home);
                     assert_eq!(input.drawer.position, if home { 0. } else { 1. });
                     assert_eq!(input.shade.position, if shade && !home { 1. } else { 0. });
                     assert!(input.events.is_empty());
@@ -1209,7 +1210,7 @@ mod tests {
         input.height_dp = 850.;
         input.handle_top = 0.96;
         input.handle_x = [0.3, 0.7];
-        input.lift.reconcile(1, 0.);
+        input.wm.lift.reconcile(1, 0.);
         input.shade.open(t);
         let t = t + Duration::from_secs(1);
         input.shade.tick(t);
@@ -1218,7 +1219,7 @@ mod tests {
         input.up(t);
         input.shade.tick(t + Duration::from_secs(1));
         assert_eq!(input.shade.position, 0.);
-        assert_eq!(input.lift.active_index(), Some(0));
+        assert_eq!(input.wm.lift.active_index(), Some(0));
     }
 
     #[test]
@@ -1234,26 +1235,26 @@ mod tests {
                     let mut input = Input::new(false);
                     input.height_dp = height;
                     input.handle_top = 1. - 34. / height;
-                    input.lift.reconcile(count, 0.);
+                    input.wm.lift.reconcile(count, 0.);
                     let now = Instant::now();
                     input.down([0.5, 0.99], now);
                     input.motion([0.5, 0.7], now + Duration::from_millis(300));
                     input.up(now + Duration::from_millis(350));
                     let t = now + Duration::from_secs(1);
-                    input.lift.animate(t);
-                    assert!(input.lift.in_overview());
+                    input.wm.lift.animate(t);
+                    assert!(input.wm.lift.in_overview());
                     input.down([0.2, 1. - offset / height], t);
                     input.pointer = [0.2, 1. - (offset + travel) / height];
                     input.motion(input.pointer, t + Duration::from_millis(200));
                     if home {
-                        assert!(input.lift.progress > 1.);
+                        assert!(input.wm.lift.progress > 1.);
                     }
                     input.up(t + Duration::from_millis(210));
-                    input.lift.animate(t + Duration::from_secs(1));
+                    input.wm.lift.animate(t + Duration::from_secs(1));
                     input.drawer.tick(t + Duration::from_secs(1));
-                    assert_eq!(input.lift.home_visible(), home);
+                    assert_eq!(input.wm.lift.home_visible(), home);
                     assert_eq!(input.drawer.position, drawer);
-                    assert!(input.lift.close_request.is_none());
+                    assert!(input.wm.lift.close_request.is_none());
                 }
             }
         }
@@ -1266,7 +1267,7 @@ mod tests {
             let mut input = Input::new(false);
             input.side_status = true;
             input.height_dp = 411.;
-            input.lift.reconcile(1, 0.);
+            input.wm.lift.reconcile(1, 0.);
             input.pointer = [start, 0.5];
             input.down(input.pointer, now);
             input.up(now);
@@ -1287,7 +1288,7 @@ mod tests {
     fn a_tap_beside_the_handle_reaches_the_app_but_a_bottom_swipe_does_not() {
         let now = Instant::now();
         let mut input = Input::new(false);
-        input.lift.reconcile(1, 0.);
+        input.wm.lift.reconcile(1, 0.);
         input.handle_top = 0.96;
         input.handle_x = [0.35, 0.65];
         input.pointer = [0.91, 0.98];
@@ -1318,7 +1319,7 @@ mod tests {
     fn pressing_in_content_immediately_delivers_motion_and_button_and_cancel_releases_it() {
         let now = Instant::now();
         let mut input = Input::new(false);
-        input.lift.reconcile(1, 0.);
+        input.wm.lift.reconcile(1, 0.);
         input.pointer = [0.9, 0.8];
         input.down(input.pointer, now);
         input.motion([0.8, 0.7], now);
