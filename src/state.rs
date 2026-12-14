@@ -31,7 +31,7 @@ pub struct ShellState {
     pub immersive: bool,
     pub requests: Requests,
     #[cfg(feature = "phone")]
-    pub presented: Option<Instant>,
+    pub presented: Option<(Instant, Option<Instant>)>,
     pub editing: bool,
     pub locked: bool,
     pub wake_screen: bool,

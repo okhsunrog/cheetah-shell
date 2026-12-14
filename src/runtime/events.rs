@@ -74,8 +74,14 @@ impl Compositor {
     }
     fn after_dispatch(&mut self) -> Result<()> {
         #[cfg(feature = "phone")]
-        if let Some(timestamp) = self.shell.presented.take() {
-            self.scheduler.presented(timestamp);
+        if let Some((timestamp, ready)) = self.shell.presented.take() {
+            self.scheduler.presented(timestamp, ready);
+            if self.probes.trace {
+                tracing::info!(
+                    budget_us = self.scheduler.preparation().as_micros() as u64,
+                    "render budget"
+                );
+            }
         }
         if let Some(ctl) = &mut self.probes.control {
             Control::dispatch(

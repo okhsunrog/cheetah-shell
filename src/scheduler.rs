@@ -40,11 +40,19 @@ pub enum Work {
     Prepare(Requests),
 }
 
+pub enum FramePath {
+    Host,
+    Composed,
+    #[cfg(any(feature = "phone", test))]
+    Direct,
+}
+
 #[derive(Default)]
 pub struct FrameScheduler {
     pending: Requests,
     presented: Option<Instant>,
     preparation: Duration,
+    in_flight: Option<(Instant, Instant)>,
     sampled: Option<Instant>,
     callbacks: Option<Instant>,
     last_callbacks: Option<Instant>,
@@ -55,6 +63,14 @@ pub struct FrameScheduler {
 
 fn period(millihertz: i32) -> Duration {
     Duration::from_secs_f64(1000. / f64::from(if millihertz > 0 { millihertz } else { 60_000 }))
+}
+
+#[cfg(any(feature = "phone", test))]
+fn estimate(previous: Duration, cost: Duration) -> Duration {
+    // React immediately to a slow frame, then ease back towards faster ones.
+    // A one-off stall must not make us run early for many seconds.
+    let sample = cost.min(Duration::from_millis(20));
+    sample.max(previous.mul_f64(0.75) + sample / 4)
 }
 
 impl FrameScheduler {
@@ -68,6 +84,8 @@ impl FrameScheduler {
 
     pub fn invalidate(&mut self) {
         self.presented = None;
+        self.in_flight = None;
+        self.preparation = Duration::ZERO;
         #[cfg(feature = "phone")]
         {
             self.client_changes = [None; 3];
@@ -104,20 +122,38 @@ impl FrameScheduler {
         None
     }
 
-    pub fn submitted(&mut self, start: Instant, now: Instant, nested: bool) {
+    pub fn submitted(&mut self, start: Instant, now: Instant, path: FramePath) {
         self.callbacks = None;
         self.last_callbacks = Some(now);
-        if nested {
-            // A host swap is only an estimate. It can itself block on vsync.
-            self.presented(now);
-        } else {
-            let cost = now.saturating_duration_since(start);
-            self.preparation = self.preparation.mul_f64(0.75) + cost / 4;
+        self.in_flight = match path {
+            FramePath::Host => {
+                // Nested submission is the only available host presentation estimate.
+                self.presented = Some(now);
+                None
+            }
+            FramePath::Composed => Some((start, now)),
+            #[cfg(any(feature = "phone", test))]
+            FramePath::Direct => None,
+        };
+    }
+
+    #[cfg(any(feature = "phone", test))]
+    pub fn presented(&mut self, timestamp: Instant, gpu: Option<Instant>) {
+        self.presented = Some(timestamp);
+        if let Some((start, submitted)) = self.in_flight.take() {
+            // GPU work can overlap preparation and the atomic ioctl. Waiting
+            // for vblank is not part of the rendering budget.
+            let ready = gpu
+                .filter(|t| *t >= start && *t <= timestamp)
+                .unwrap_or(submitted);
+            let cost = ready.max(submitted).saturating_duration_since(start);
+            self.preparation = estimate(self.preparation, cost);
         }
     }
 
-    pub fn presented(&mut self, timestamp: Instant) {
-        self.presented = Some(timestamp);
+    #[cfg(feature = "phone")]
+    pub fn preparation(&self) -> Duration {
+        self.preparation
     }
 
     fn animation_wait(&self, now: Instant, refresh: i32) -> Duration {
@@ -125,7 +161,7 @@ impl FrameScheduler {
             return Duration::ZERO;
         };
         let interval = period(refresh);
-        // Keep some margin for the GPU. Never wait for a speculative future
+        // Keep a margin for wakeup jitter. Never wait for a speculative future
         // vblank when the last presentation is already more than a period old.
         let lead = (self.preparation + Duration::from_millis(1)).min(interval);
         let target = last + (interval - lead);
@@ -243,8 +279,8 @@ mod tests {
     fn idle_has_no_display_deadline_and_busy_coalesces() {
         let t = Instant::now();
         let mut s = FrameScheduler::default();
-        s.submitted(t, t, false);
-        s.presented(t);
+        s.submitted(t, t, FramePath::Composed);
+        s.presented(t, None);
         assert_eq!(s.timeout(t, true, HZ, false), None);
         let later = t + Duration::from_secs(30);
         assert_eq!(s.work(later, true), Work::Idle);
@@ -266,6 +302,40 @@ mod tests {
     }
 
     #[test]
+    fn fence_extends_only_the_non_overlapping_part_of_a_composed_frame() {
+        let mut s = FrameScheduler::default();
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        let flip = start + ms(8);
+        s.submitted(start, start + ms(2), FramePath::Composed);
+        s.presented(flip, Some(start + ms(6)));
+        assert_eq!(s.preparation, ms(6));
+        assert_eq!(s.animation_wait(flip, HZ), period(HZ) - ms(7));
+        s.submitted(flip, flip + ms(1), FramePath::Direct);
+        s.presented(flip + ms(8), None);
+        assert_eq!(s.preparation, ms(6));
+        s.submitted(flip + ms(8), flip + ms(10), FramePath::Composed);
+        s.presented(flip + ms(16), Some(flip + ms(9)));
+        assert_eq!(s.preparation, ms(5));
+    }
+
+    #[test]
+    fn invalid_samples_use_submission_and_reset_forgets_pending_work() {
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        for gpu in [None, Some(start), Some(start + ms(40))] {
+            let mut s = FrameScheduler::default();
+            s.submitted(start + ms(1), start + ms(4), FramePath::Composed);
+            s.presented(start + ms(10), gpu);
+            assert_eq!(s.preparation, ms(3));
+            s.submitted(start + ms(12), start + ms(15), FramePath::Composed);
+            s.invalidate();
+            s.presented(start + ms(20), Some(start + ms(19)));
+            assert_eq!(s.preparation, Duration::ZERO);
+        }
+    }
+
+    #[test]
     fn protected_scene_ignores_shell_work_but_not_output_changes() {
         let mut r = Requests::default();
         r.request(Reason::Shell);
@@ -281,9 +351,9 @@ mod tests {
     fn callback_only_wakes_once_and_never_advances_presentation() {
         let t = Instant::now();
         let mut s = FrameScheduler::default();
-        s.submitted(t, t, false);
+        s.submitted(t, t, FramePath::Composed);
         let flip = t + Duration::from_millis(5);
-        s.presented(flip);
+        s.presented(flip, None);
         s.unchanged(true, HZ);
         let due = flip + period(HZ);
         assert_eq!(s.work(due - Duration::from_nanos(1), true), Work::Idle);
@@ -305,14 +375,14 @@ mod tests {
     fn pacing_follows_completion_and_live_clients_cannot_starve_animation() {
         let t = Instant::now();
         let mut s = FrameScheduler::default();
-        s.submitted(t, t + Duration::from_millis(4), false);
+        s.submitted(t, t + Duration::from_millis(4), FramePath::Composed);
         let flip = t + Duration::from_millis(20);
-        s.presented(flip);
+        s.presented(flip, None);
         let wait = s.timeout(flip, true, HZ, true).unwrap();
         assert!(wait > Duration::ZERO && wait < period(HZ));
         assert!(!s.sample_animation(flip, HZ));
         assert!(s.sample_animation(flip + wait, HZ));
-        s.presented(flip + period(HZ));
+        s.presented(flip + period(HZ), None);
         assert!(s.sample_animation(flip + wait + period(HZ), HZ));
         assert!(s.sample_animation(flip + Duration::from_secs(5), HZ));
     }

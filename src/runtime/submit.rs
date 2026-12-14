@@ -4,7 +4,11 @@ use super::{Compositor, frame::PreparedFrame};
 #[cfg(feature = "phone")]
 use crate::backend::Backend;
 use crate::{
-    input::control::Control, lock, panel::Rotation, presentation::FrameId, scheduler::Reason,
+    input::control::Control,
+    lock,
+    panel::Rotation,
+    presentation::FrameId,
+    scheduler::{FramePath, Reason},
 };
 use anyhow::Result;
 use smithay::{
@@ -46,8 +50,14 @@ impl Compositor {
             self.scheduler.invalidate();
             return Ok(());
         }
+        let path = match &submission {
+            #[cfg(feature = "phone")]
+            Submission::Direct => FramePath::Direct,
+            _ if self.output.native => FramePath::Composed,
+            _ => FramePath::Host,
+        };
         self.scheduler
-            .submitted(frame.started, Instant::now(), !self.output.native);
+            .submitted(frame.started, Instant::now(), path);
         if !self.output.native {
             assert!(self.frames.borrow_mut().complete(id));
             self.bar.access.update(&self.shell);

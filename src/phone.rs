@@ -1,3 +1,4 @@
+mod fence;
 use crate::{
     dqe::{Color, ProfileId},
     kms::{Buffers, Kms, Plane},
@@ -31,6 +32,7 @@ use smithay::{
     },
     utils::DeviceFd,
 };
+use std::os::fd::{AsFd, OwnedFd};
 use std::{
     cell::{Cell, RefCell},
     path::PathBuf,
@@ -48,7 +50,12 @@ use std::time::{Duration, Instant};
 
 use crate::presentation::{DisplayedScene, FrameId};
 
-type Feedback = (FrameId, OutputPresentationFeedback, Option<u64>);
+struct Feedback {
+    id: FrameId,
+    feedback: OutputPresentationFeedback,
+    touch_us: Option<u64>,
+    fence: Option<OwnedFd>,
+}
 enum Scanout {
     Composed {
         _slot: Slot<GbmBuffer>,
@@ -144,7 +151,13 @@ impl Phone {
             .insert_source(flips, move |event, metadata, input| match event {
                 DrmEvent::VBlank(id) if id == crtc => {
                     let mut output = submitted.borrow_mut();
-                    let Some((id, mut feedback, touch_us)) = output.complete() else {
+                    let Some(Feedback {
+                        id,
+                        mut feedback,
+                        touch_us,
+                        fence,
+                    }) = output.complete()
+                    else {
                         // State-only and stale events have no client presentation.
                         if trace_frames {
                             tracing::info!(
@@ -171,13 +184,23 @@ impl Phone {
                         }
                         _ => clock.now(),
                     };
-                    input.presented = Some(crate::input::event_instant(timestamp.as_micros()));
+                    // Read the sync_file only after the matching completion. Anchor both
+                    // timestamps to the same monotonic clock conversion.
+                    let present_us = timestamp.as_micros();
+                    let presented = crate::input::event_instant(present_us);
+                    let ready_us = fence
+                        .as_ref()
+                        .and_then(|fd| fence::completion_us(fd.as_fd()));
+                    let ready = ready_us
+                        .and_then(|us| present_us.checked_sub(us))
+                        .and_then(|age| presented.checked_sub(Duration::from_micros(age)));
+                    input.presented = Some((presented, ready));
                     let sequence = metadata.map_or(0, |m| m.sequence);
                     if trace_frames {
-                        let present_us = timestamp.as_micros();
                         tracing::info!(
                             sequence,
                             present_us,
+                            ready_us,
                             zero_copy,
                             touch_us,
                             latency_us = touch_us.and_then(|t| present_us.checked_sub(t)),
@@ -446,7 +469,12 @@ impl Phone {
                     _fb: fb,
                     _client: buffer,
                 },
-                (id, feedback, touch_us),
+                Feedback {
+                    id,
+                    feedback,
+                    touch_us,
+                    fence: None,
+                },
             )),
         });
         self.buffers.reset();
@@ -483,7 +511,15 @@ impl Phone {
         self.buffers.submitted(&slot);
         state.accepted(OutputTransaction {
             changes,
-            frame: Some((Scanout::Composed { _slot: slot }, (id, feedback, touch_us))),
+            frame: Some((
+                Scanout::Composed { _slot: slot },
+                Feedback {
+                    id,
+                    feedback,
+                    touch_us,
+                    fence: plane.fence,
+                },
+            )),
         });
         Ok(true)
     }

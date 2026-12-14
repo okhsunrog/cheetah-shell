@@ -13,7 +13,24 @@ A visible surface gets frame callbacks after successful submission. If a commit 
 
 ## Timing
 
-After idle the first change can submit immediately. A continuing shell animation uses the latest completion, the current mode period and a moving estimate of CPU preparation time with a 1 ms margin. The previous animation sample bounds the deadline so that a busy client cannot postpone a gesture indefinitely. Nested mode uses host swap completion as an estimate. A launcher tile stops pulsing after expansion and waits for mapping or the launch timeout.
+After idle the first change can submit immediately. A continuing shell animation uses the latest completion, the current mode period and a moving estimate of frame readiness with a 1 ms margin. The previous animation sample bounds the deadline so that a busy client cannot postpone a gesture indefinitely. Nested mode uses host swap completion as an estimate. A launcher tile stops pulsing after expansion and waits for mapping or the launch timeout.
+
+For native composition, retain the exported input fence with the accepted
+frame until its matching DRM completion. [Fence timestamps](../src/phone/fence.rs)
+come from Linux `SYNC_IOC_FILE_INFO`. A merged sync file is ready at the last
+successful signal. Read up to four entries in one ioctl without an extra
+fence wait. An unsupported export, an invalid status, a larger merge or a
+timestamp outside the preparation-to-presentation interval falls back to
+the CPU submission time.
+
+The sample starts at scene preparation and ends at the later of CPU submission
+and GPU readiness. For example, submission at 2 ms and a signal at 6 ms give
+a 6 ms sample. Vblank wait is excluded. The predictor immediately raises the
+budget on a slower sample and retains 75% of the previous estimate on a
+faster one. The provisional 20 ms sample cap limits the influence of a stall.
+The wakeup lead including margin never exceeds one refresh interval. Direct
+scanout preserves the existing composition estimate. Invalidating the
+scheduler clears pending timestamps and the estimate.
 
 Automatic refresh requests 120 Hz during interaction, held touches, shell animation and rapid visible client updates, then 60 Hz after a two-second grace period. Until content hints are available, three visible client changes within 50 ms count as motion. This can also boost a 60 fps video. Fixed modes override automatic selection. The panel and kernel handle LTPO. [Output transactions](0008-output-transactions.md) can apply refresh or color changes on the current framebuffer. A color change can itself cause a hardware frame.
 
@@ -24,3 +41,15 @@ Run the scheduler and snapshot tests with `cargo test --locked --bin cheetah-she
 The snapshot tracks trees selected by shell policy. It does not compute arbitrary opaque occlusion within a tree or infer that two damaged buffers contain identical pixels. Client content type and cadence matching remain future work.
 
 On the phone, let refresh settle and choose an interval with unchanged indicators. Count all DRM atomic ioctls including TEST_ONLY and vblank waits, and compare deltas of gs-decon flips and frame_start. Expect zero compositor requests. Repeated frame starts with no flips can still come from the panel trigger in the driver. Also check the first flip after idle, rotation, DPMS resume and both transitions between 60 and 120 Hz. Nested checks cannot establish those results.
+
+With a local DRM render node, exercise the ioctl on an exported sync object
+without acquiring a display or changing a mode.
+
+```sh
+CHEETAH_TEST_RENDER_NODE=/dev/dri/renderD128 nix develop -c cargo test --locked --features phone --bin cheetah-shell read_exported_sync_file -- --ignored --nocapture
+```
+
+This checks the Linux interface only. On the Pixel, use
+`CHEETAH_TRACE_FRAMES=1` to compare `ready_us` and `present_us` (absolute
+monotonic times) with `budget_us` (a duration). Check missing fence samples,
+missed vblanks, touch latency and power at both refresh rates before tuning.
