@@ -45,6 +45,7 @@ pub enum ShellEvent {
     Edit(crate::editor::Edit),
 }
 pub enum ClientEvent {
+    Scroll(i16),
     TouchDown(TouchSlot, [f64; 2], u32),
     TouchMotion(TouchSlot, [f64; 2], u32),
     TouchUp(TouchSlot, u32),
@@ -114,6 +115,7 @@ pub enum Touch {
     Cancel,
     Frame,
 }
+pub mod control;
 mod playground;
 pub use playground::Playground;
 
@@ -925,15 +927,14 @@ impl Input {
                 }
                 return;
             }
-            if !self.covered || self.locked {
-                self.client_events.push(ClientEvent::Key(
-                    event.key_code(),
-                    event.state(),
-                    event.time_msec(),
-                ));
-            }
+            self.forward_key(event.key_code(), event.state(), event.time_msec());
         } else {
             self.touch_input(event);
+        }
+    }
+    fn forward_key(&mut self, code: smithay::input::keyboard::Keycode, state: KeyState, time: u32) {
+        if !self.covered || self.locked {
+            self.client_events.push(ClientEvent::Key(code, state, time));
         }
     }
     pub fn handle(&mut self, event: WinitEvent) {

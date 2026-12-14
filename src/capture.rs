@@ -41,17 +41,8 @@ impl Capture {
             size.w >= 200 && size.h >= 120,
             "frame check needs a window of at least 200x120"
         );
-        let flipped = mapping.flipped();
-        let data = renderer.map_texture(mapping)?;
+        let pixels = read_pixels(renderer, mapping, size.w)?;
         let stride = size.w as usize * 4;
-        let mut pixels = Vec::with_capacity(data.len());
-        if flipped {
-            for row in data.chunks_exact(stride).rev() {
-                pixels.extend_from_slice(row);
-            }
-        } else {
-            pixels.extend_from_slice(data);
-        }
         let name = ["fullscreen", "held", "held-next"][self.index];
         let mut enc = png::Encoder::new(
             File::create(self.directory.join(format!("{name}.png")))?,
@@ -133,4 +124,23 @@ impl Capture {
         self.index += 1;
         Ok(())
     }
+}
+
+pub fn read_pixels(
+    renderer: &mut GlesRenderer,
+    mapping: &GlesMapping,
+    width: i32,
+) -> Result<Vec<u8>> {
+    let flipped = mapping.flipped();
+    let data = renderer.map_texture(mapping)?;
+    let stride = width as usize * 4;
+    let mut pixels = Vec::with_capacity(data.len());
+    if flipped {
+        for row in data.chunks_exact(stride).rev() {
+            pixels.extend_from_slice(row);
+        }
+    } else {
+        pixels.extend_from_slice(data);
+    }
+    Ok(pixels)
 }

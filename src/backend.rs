@@ -2,9 +2,11 @@ use crate::{input::Input, panel::Rect};
 use anyhow::{Result, anyhow};
 use smithay::{
     backend::{
-        egl::context::GlAttributes,
+        allocator::Fourcc,
+        egl::{EGLContext, EGLDisplay, context::GlAttributes, native::EGLSurfacelessDisplay},
         renderer::{
-            gles::{GlesRenderer, GlesTarget},
+            Bind, Offscreen, Texture,
+            gles::{GlesRenderer, GlesTarget, GlesTexture},
             sync::SyncPoint,
         },
         winit::{self, WinitGraphicsBackend},
@@ -13,12 +15,61 @@ use smithay::{
     utils::{Physical, Size, Transform},
 };
 
+pub struct Headless {
+    renderer: GlesRenderer,
+    texture: GlesTexture,
+    next_frame: std::time::Instant,
+}
+
+impl Headless {
+    fn new(size: Size<i32, Physical>) -> Result<Self> {
+        // The EGL platform owns the display. No window system or DRM seat is opened.
+        let display = unsafe { EGLDisplay::new(EGLSurfacelessDisplay) }?;
+        let mut renderer = unsafe { GlesRenderer::new(EGLContext::new(&display)?) }?;
+        let texture = renderer.create_buffer(Fourcc::Abgr8888, (size.w, size.h).into())?;
+        Ok(Self {
+            renderer,
+            texture,
+            next_frame: std::time::Instant::now(),
+        })
+    }
+}
+
 pub enum Backend {
+    Headless(Box<Headless>),
     Nested(Box<WinitGraphicsBackend<GlesRenderer>>),
     #[cfg(feature = "phone")]
     Phone(Box<crate::phone::Phone>),
 }
 impl Backend {
+    pub fn headless(landscape: bool) -> Result<Self> {
+        let size = if landscape {
+            (3120, 1440)
+        } else {
+            (1440, 3120)
+        };
+        Ok(Self::Headless(Box::new(Headless::new(size.into())?)))
+    }
+    pub fn resize_test_output(&mut self, landscape: bool) -> Result<()> {
+        let Self::Headless(b) = self else {
+            anyhow::bail!("requires --test-mode")
+        };
+        let size = b.texture.size();
+        if (size.w > size.h) != landscape {
+            b.texture = b
+                .renderer
+                .create_buffer(Fourcc::Abgr8888, (size.h, size.w).into())?;
+        }
+        Ok(())
+    }
+    // A client driven by wl_surface.frame would otherwise spin at GPU speed.
+    pub fn frame_wait(&self, now: std::time::Instant) -> Option<std::time::Duration> {
+        match self {
+            Self::Headless(b) if b.next_frame > now => Some(b.next_frame - now),
+            _ => None,
+        }
+    }
+
     pub fn nested(attributes: WindowAttributes, handle: &LoopHandle<'_, Input>) -> Result<Self> {
         let (backend, events) = winit::init_from_attributes_with_gl_attr(
             attributes,
@@ -37,6 +88,7 @@ impl Backend {
     }
     pub fn renderer(&mut self) -> &mut GlesRenderer {
         match self {
+            Self::Headless(b) => &mut b.renderer,
             Self::Nested(b) => b.renderer(),
             #[cfg(feature = "phone")]
             Self::Phone(b) => &mut b.renderer,
@@ -44,6 +96,10 @@ impl Backend {
     }
     pub fn size(&self) -> Size<i32, Physical> {
         match self {
+            Self::Headless(b) => {
+                let size = b.texture.size();
+                (size.w, size.h).into()
+            }
             Self::Nested(b) => b.window_size(),
             #[cfg(feature = "phone")]
             Self::Phone(b) => b.mode().size,
@@ -51,6 +107,7 @@ impl Backend {
     }
     pub fn refresh(&self) -> i32 {
         match self {
+            Self::Headless(_) => 120_000,
             Self::Nested(b) => b
                 .window()
                 .current_monitor()
@@ -62,7 +119,7 @@ impl Backend {
     }
     pub fn transform(&self) -> Transform {
         match self {
-            Self::Nested(_) => Transform::Flipped180,
+            Self::Headless(_) | Self::Nested(_) => Transform::Flipped180,
             #[cfg(feature = "phone")]
             Self::Phone(_) => Transform::Normal,
         }
@@ -75,6 +132,7 @@ impl Backend {
     }
     pub fn ready(&self) -> bool {
         match self {
+            Self::Headless(b) => std::time::Instant::now() >= b.next_frame,
             Self::Nested(_) => true,
             #[cfg(feature = "phone")]
             Self::Phone(b) => b.ready(),
@@ -82,6 +140,10 @@ impl Backend {
     }
     pub fn bind(&mut self) -> Result<(&mut GlesRenderer, GlesTarget<'_>, usize)> {
         match self {
+            Self::Headless(b) => {
+                let t = b.renderer.bind(&mut b.texture)?;
+                Ok((&mut b.renderer, t, 0))
+            }
             Self::Nested(b) => {
                 // Slint also binds an offscreen EGL target between nested frames.
                 // The host window has no defined buffer age until it is current.
@@ -101,6 +163,12 @@ impl Backend {
         touch_us: Option<u64>,
     ) -> Result<bool> {
         match self {
+            Self::Headless(b) => {
+                sync.wait()?;
+                b.next_frame =
+                    std::time::Instant::now() + std::time::Duration::from_nanos(8_333_333);
+                Ok(true)
+            }
             Self::Nested(b) => {
                 drop((id, sync, feedback, touch_us));
                 b.submit(Some(damage))?;

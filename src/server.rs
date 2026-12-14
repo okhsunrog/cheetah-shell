@@ -342,6 +342,11 @@ impl Server {
             top.send_close();
         }
     }
+    pub fn client_contacts(&self) -> usize {
+        self.touch_route
+            .as_ref()
+            .map_or(0, |route| route.slots.len())
+    }
     pub fn cancel_touch(&mut self) {
         self.touch_route = None;
         let touch = self.seat_handle.get_touch().unwrap();
@@ -522,6 +527,18 @@ impl Server {
                         serial,
                         time,
                     },
+                );
+            }
+            ClientEvent::Scroll(dy) => {
+                use smithay::{
+                    backend::input::{Axis, AxisSource},
+                    input::pointer::AxisFrame,
+                };
+                pointer.axis(
+                    self,
+                    AxisFrame::new(time)
+                        .source(AxisSource::Continuous)
+                        .value(Axis::Vertical, dy.into()),
                 );
             }
             ClientEvent::Button(state) => {

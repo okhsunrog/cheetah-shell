@@ -19,6 +19,7 @@ i-slint-core = { version = "1.20.0", path = ".deps/slint/internal/core", default
 i-slint-renderer-femtovg = { version = "1.20.0", path = ".deps/slint/internal/renderers/femtovg", features = ["opengl"] }
 png = "0.18.1"
 pulsectl-rs = "0.3.2"
+serde_json = "1.0.157"
 slint = { version = "1.20.0", default-features = false, features = ["std", "compat-1-2", "renderer-femtovg"], path = ".deps/slint/api/rs/slint" }
 smithay = { version = "0.7.0", default-features = false, features = ["backend_winit", "wayland_frontend", "renderer_gl", "desktop"], path = ".deps/smithay" }
 sys-locale = "0.3.2"

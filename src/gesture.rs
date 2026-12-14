@@ -187,6 +187,9 @@ impl Lift {
             && self.row.fract() == 0.)
             .then_some(self.row as usize)
     }
+    pub fn window_count(&self) -> usize {
+        self.count
+    }
     pub fn is_empty(&self) -> bool {
         self.count == 0
     }

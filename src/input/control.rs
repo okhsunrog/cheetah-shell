@@ -1,0 +1,313 @@
+//! Only enabled on the standalone test output. One request in flight, ordered
+//! by completed frames. No socket I/O or PNG compression on the render thread.
+use super::{ClientEvent, Input, KeyState, NamedKey, Reason, Touch};
+use crate::{backend::Backend, panel::Rotation, server::Server};
+use anyhow::{Context, Result, bail, ensure};
+use smithay::{
+    reexports::calloop::{LoopHandle, channel},
+    utils::{Physical, Size},
+};
+use std::{
+    cell::RefCell,
+    io::{BufRead, BufReader, Read, Write},
+    os::unix::{
+        fs::PermissionsExt,
+        net::{UnixListener, UnixStream},
+    },
+    path::PathBuf,
+    rc::Rc,
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+
+enum Reply {
+    Text(String),
+    Pixels(Size<i32, Physical>, Vec<u8>),
+}
+struct Request {
+    command: String,
+    reply: mpsc::Sender<Reply>,
+}
+type Inbox = Rc<RefCell<Option<Request>>>;
+pub struct Control {
+    path: PathBuf,
+    display: String,
+    incoming: Inbox,
+    pending: Option<Request>,
+    fingers: [bool; 16],
+    pressed: bool,
+    start: Instant,
+}
+
+fn serve(stream: &mut UnixStream, tx: &channel::Sender<Request>) -> Result<bool> {
+    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+    let mut command = String::new();
+    BufReader::new(stream.take(257)).read_line(&mut command)?;
+    ensure!(
+        command.ends_with('\n') && command.len() <= 256,
+        "bad command"
+    );
+    let quit = command.trim_ascii() == "quit";
+    let (reply, rx) = mpsc::channel();
+    tx.send(Request { command, reply })
+        .map_err(|_| anyhow::anyhow!("session ended"))?;
+    match rx.recv()? {
+        Reply::Text(text) => writeln!(stream, "{text}")?,
+        Reply::Pixels(size, pixels) => {
+            let mut enc = png::Encoder::new(stream, size.w as u32, size.h as u32);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            let mut writer = enc.write_header()?;
+            writer.write_image_data(&pixels)?;
+            writer.finish()?;
+        }
+    }
+    Ok(quit)
+}
+
+impl Drop for Control {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+impl Control {
+    pub fn listen(handle: &LoopHandle<'_, Input>, start: Instant, display: String) -> Result<Self> {
+        let path = crate::control_path::socket()?;
+        let listener =
+            UnixListener::bind(&path).with_context(|| format!("bind {}", path.display()))?;
+        let incoming = Inbox::default();
+        let control = Self {
+            path,
+            display,
+            incoming: incoming.clone(),
+            pending: None,
+            fingers: [false; 16],
+            pressed: false,
+            start,
+        };
+        std::fs::set_permissions(&control.path, std::fs::Permissions::from_mode(0o600))?;
+        let (tx, rx) = channel::channel();
+        handle
+            .insert_source(rx, move |event, _, input| match event {
+                channel::Event::Msg(request) => {
+                    incoming.replace(Some(request));
+                }
+                channel::Event::Closed => input.close = true,
+            })
+            .map_err(|e| anyhow::anyhow!(e.error))?;
+        std::thread::Builder::new()
+            .name("test-control".into())
+            .spawn(move || {
+                for mut stream in listener.incoming().flatten() {
+                    match serve(&mut stream, &tx) {
+                        Ok(true) => break,
+                        Ok(false) => {}
+                        Err(err) => {
+                            let _ = writeln!(stream, "ERR {err}");
+                        }
+                    }
+                }
+            })?;
+        tracing::info!(path=?control.path,"test control listening");
+        Ok(control)
+    }
+
+    pub fn dispatch(
+        &mut self,
+        input: &mut Input,
+        backend: &mut Backend,
+        rotation: &mut Option<Rotation>,
+    ) {
+        let Some(req) = self.incoming.take() else {
+            return;
+        };
+        let args: Vec<_> = req.command.split_ascii_whitespace().collect();
+        match self.apply(&args, input, backend, rotation) {
+            Ok(()) => {
+                input.requests.request(Reason::Output);
+                self.pending = Some(req);
+            }
+            Err(err) => {
+                let _ = req.reply.send(Reply::Text(format!("ERR {err}")));
+            }
+        }
+    }
+
+    fn apply(
+        &mut self,
+        args: &[&str],
+        input: &mut Input,
+        backend: &mut Backend,
+        rotation: &mut Option<Rotation>,
+    ) -> Result<()> {
+        let wall = Instant::now();
+        let now = input.motion_time(wall);
+        let us = now.saturating_duration_since(self.start).as_micros() as u64;
+        let size = backend.size();
+        let point = |x: &str, y: &str| -> Result<[f64; 2]> {
+            let (x, y) = (x.parse::<u32>()?, y.parse::<u32>()?);
+            ensure!(x < size.w as u32 && y < size.h as u32, "outside output");
+            Ok([x as f64 / size.w as f64, y as f64 / size.h as f64])
+        };
+        match args {
+            ["inspect"] | ["inspect", "focus"] | ["screenshot"] | ["quit"] => {}
+            ["pause"] | ["resume"] | ["advance", _] => {
+                let delta = if let ["advance", dt] = args {
+                    let ms = dt.strip_suffix("ms").unwrap_or(dt).parse::<u64>()?;
+                    ensure!(ms <= 60_000, "maximum step is 60000ms");
+                    Duration::from_millis(ms)
+                } else {
+                    Duration::ZERO
+                };
+                input
+                    .playground
+                    .as_mut()
+                    .unwrap()
+                    .set_time(wall, args[0] != "resume", delta);
+            }
+            ["scene", name] => {
+                let key = match *name {
+                    "home" => NamedKey::F1,
+                    "drawer" => NamedKey::F2,
+                    "shade" => NamedKey::F3,
+                    "overview" => NamedKey::F4,
+                    "app" => NamedKey::F5,
+                    "settings" => NamedKey::F1,
+                    _ => bail!("unknown scene"),
+                };
+                self.fingers.fill(false);
+                self.pressed = false;
+                input.playground_key(key, wall);
+                if *name == "settings" {
+                    input.show_settings(
+                        input.lift.window_count() - usize::from(input.settings_index.is_some()),
+                        now,
+                    );
+                }
+            }
+            ["rotate", angle] => {
+                let r = match *angle {
+                    "0" => Rotation::Upright,
+                    "90" => Rotation::Right,
+                    "180" => Rotation::Down,
+                    "270" => Rotation::Left,
+                    _ => bail!("expected 0, 90, 180 or 270"),
+                };
+                backend.resize_test_output(matches!(r, Rotation::Right | Rotation::Left))?;
+                input.cancel(now);
+                self.fingers.fill(false);
+                self.pressed = false;
+                *rotation = Some(r);
+            }
+            ["touch", op, rest @ ..] => {
+                ensure!(!self.pressed, "release pointer first");
+                let sample = match (*op, rest) {
+                    ("cancel", []) => {
+                        self.fingers.fill(false);
+                        Touch::Cancel
+                    }
+                    (_, [id, coords @ ..]) => {
+                        let id = id.parse::<usize>()?;
+                        let held = self.fingers.get_mut(id).context("expected slot 0..15")?;
+                        let slot = Some(id as u32).into();
+                        match (*op, coords, *held) {
+                            ("down", [x, y], false) => {
+                                let pos = point(x, y)?;
+                                *held = true;
+                                Touch::Down(slot, pos)
+                            }
+                            ("move", [x, y], true) => Touch::Motion(slot, point(x, y)?),
+                            ("up", [], true) => {
+                                *held = false;
+                                Touch::Up(slot)
+                            }
+                            _ => bail!("invalid touch sequence or coordinates"),
+                        }
+                    }
+                    _ => bail!("invalid touch command"),
+                };
+                input.touch(sample, us, now);
+                input.touch(Touch::Frame, us, now);
+            }
+            ["pointer", op, rest @ ..] => {
+                ensure!(!self.fingers.contains(&true), "release touches first");
+                match (*op, rest) {
+                    ("move", [x, y]) => {
+                        let [x, y] = point(x, y)?;
+                        input.pointer = input.content(x, y);
+                        input.motion(input.pointer, now);
+                    }
+                    ("down", []) if !self.pressed => {
+                        self.pressed = true;
+                        input.down(input.pointer, now);
+                    }
+                    ("up", []) if self.pressed => {
+                        self.pressed = false;
+                        input.up(now);
+                    }
+                    ("scroll", [dy]) if input.over_app(input.pointer) => input
+                        .client_events
+                        .push(ClientEvent::Scroll(dy.parse::<i16>()?)),
+                    _ => bail!("invalid pointer command or target"),
+                }
+            }
+            ["key", code] => {
+                let code = code.parse::<u32>()?;
+                ensure!((1..=767).contains(&code), "invalid evdev code");
+                for state in [KeyState::Pressed, KeyState::Released] {
+                    input.forward_key((code + 8).into(), state, (us / 1000) as u32);
+                }
+            }
+            _ => bail!("unknown command, see cheetahctl --help"),
+        }
+        Ok(())
+    }
+
+    pub fn capture(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|r| r.command.trim() == "screenshot")
+    }
+
+    pub fn finish(
+        &mut self,
+        input: &Input,
+        server: &Server,
+        rotation: Rotation,
+        pixels: Option<Vec<u8>>,
+    ) {
+        let Some(request) = self.pending.take() else {
+            return;
+        };
+        let size = server.panel.unwrap().output_size;
+        let reply = if let Some(pixels) = pixels {
+            Reply::Pixels(size, pixels)
+        } else {
+            let focus = serde_json::json!({
+                "active":server.active.as_ref().and_then(crate::session::app_id),
+                "keyboard":server.seat_handle.get_keyboard().unwrap().current_focus().as_ref().and_then(crate::session::app_id),
+                "contacts":self.fingers.iter().filter(|v|**v).count(),
+                "client_contacts":server.client_contacts(),
+            });
+            let state = if request
+                .command
+                .split_ascii_whitespace()
+                .eq(["inspect", "focus"])
+            {
+                focus
+            } else {
+                serde_json::json!({
+                    "width":size.w,"height":size.h,"rotation":match rotation{Rotation::Upright=>0,Rotation::Right=>90,Rotation::Down=>180,Rotation::Left=>270},
+                    "focus":focus,"paused":!input.motion_running(),"tasks":input.lift.window_count(),
+                    "settings":input.settings_active(),"fullscreen":input.immersive,
+                    "lift":input.lift.progress,"row":input.lift.row,"drawer":input.drawer.position,"shade":input.shade.position,
+                    "wayland_display":self.display
+                })
+            };
+            Reply::Text(state.to_string())
+        };
+        let _ = request.reply.send(reply);
+    }
+}

@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# No display server, input device or phone required.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+artifacts=${1:?usage: scripts/check-control ARTIFACT_DIRECTORY}
+mkdir -p "$artifacts"
+artifacts=$(realpath "$artifacts")
+cargo build --locked --bin cheetah-shell --bin cheetahctl --example frame-client
+target=$(cargo metadata --no-deps --format-version 1 | jq -r .target_directory)/debug
+runtime=$(mktemp -d "${TMPDIR:-${XDG_RUNTIME_DIR:?}}/ctl.XXXXXXXX")
+export XDG_RUNTIME_DIR="$runtime" XDG_CONFIG_HOME="$runtime/config"
+unset WAYLAND_DISPLAY DISPLAY WAYLAND_SOCKET
+"$target/cheetah-shell" --test-mode -- "$target/examples/frame-client" --pair >"$artifacts/session.log" 2>&1 &
+pid=$!
+cleanup(){
+    if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" || true; fi
+    rm -rf "$runtime"
+}
+trap cleanup EXIT
+ctl(){ "$target/cheetahctl" "$@"; }
+for i in {1..300}; do
+    kill -0 "$pid" || { tail "$artifacts/session.log"; exit 1; }
+    if [[ -S $runtime/cheetah-test.sock ]] && ctl inspect | jq -e '.tasks == 2' >/dev/null; then break; fi
+    sleep .05
+done
+[[ $(stat -c %a "$runtime/cheetah-test.sock") == 600 ]]
+ctl pause | jq -e '.paused and .tasks == 2 and .width == 1440'
+ctl inspect focus | jq -e '.active == "org.cheetah.FrameProbe"'
+ctl touch down 0 720 800
+ctl touch down 1 800 950 | jq -e '.focus.client_contacts == 2'
+if ctl touch down 1 800 950 2>/dev/null; then exit 1; fi
+ctl touch move 0 730 825
+ctl touch up 1
+ctl touch cancel | jq -e '.focus.contacts == 0 and .focus.client_contacts == 0'
+ctl touch down 0 720 800
+ctl rotate 180 | jq -e '.focus.contacts == 0 and .focus.client_contacts == 0'
+ctl rotate 0
+ctl pointer move 500 800
+ctl pointer down
+ctl pointer up
+ctl pointer scroll 40
+ctl key 1
+ctl screenshot "$artifacts/app.png"
+# The simulated camera is at the top. A vertical readback inversion puts it at the bottom.
+[[ $(magick "$artifacts/app.png" -format '%[hex:p{720,72}]' info:) == 000000* ]]
+ctl scene shade
+ctl advance 50ms > "$artifacts/step.json"
+ctl inspect | jq -e --slurpfile prev "$artifacts/step.json" '.shade > 0 and .shade < 1 and .shade == $prev[0].shade'
+ctl screenshot "$artifacts/step.png"
+ctl scene app
+ctl advance 1000ms
+ctl touch down 0 720 3090
+ctl advance 60ms
+ctl touch move 0 720 1950
+ctl advance 150ms
+ctl touch up 0
+ctl advance 1000ms
+ctl inspect | jq -e '.focus.active == null and .lift == 1'
+ctl screenshot "$artifacts/overview.png"
+ctl scene settings
+ctl advance 1000ms | jq -e '.settings'
+ctl rotate 90 | jq -e '.rotation == 90 and .width == 3120'
+ctl screenshot "$artifacts/landscape.png"
+[[ $(magick identify -format '%wx%h' "$artifacts/landscape.png") == 3120x1440 ]]
+[[ $(magick identify -format '%wx%h' "$artifacts/app.png") == 1440x3120 ]]
+ctl rotate 270 | jq -e '.rotation == 270 and .height == 1440'
+ctl resume | jq -e '.paused == false'
+ctl quit
+wait "$pid"
+pid=
+[[ ! -e $runtime/cheetah-test.sock ]]

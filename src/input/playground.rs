@@ -38,6 +38,13 @@ impl Playground {
         }
     }
 
+    pub(super) fn set_time(&mut self, wall: Instant, paused: bool, delta: Duration) {
+        self.rebase(wall);
+        self.paused = paused;
+        self.motion += delta;
+        self.step_pending = true;
+    }
+
     fn rebase(&mut self, wall: Instant) {
         self.motion = self.at(wall);
         self.anchor = wall;

@@ -110,6 +110,67 @@ The launcher can focus existing tasks or open built-in Settings. Service
 commands, saving display preferences and launching additional programs from
 the drawer are disabled. An explicitly supplied program runs normally.
 
+## Standalone control and screenshots
+
+The experimental test server runs the regular shell, Wayland clients and
+GLES renderer on a surfaceless EGL output. It requires a working Mesa EGL
+driver and a private `XDG_RUNTIME_DIR`. It can run without a desktop, input
+devices or a DRM seat. Run the entire smoke test with
+
+```sh
+nix develop -c scripts/check-control "$PWD/target/checks/control"
+```
+
+For interactive use, run `nix develop -c just test-mode` and use a second
+terminal in the same login session. To start on Home with no clients, run
+`nix develop -c cargo build --locked --bins` followed by
+`nix develop -c cargo run --locked -- --test-mode` instead.
+
+```sh
+ctl="$(cargo metadata --no-deps --format-version 1 | jq -r .target_directory)/debug/cheetahctl"
+"$ctl" inspect
+"$ctl" pause
+"$ctl" touch down 0 720 3090
+"$ctl" advance 60ms
+"$ctl" touch move 0 720 1950
+"$ctl" advance 150ms
+"$ctl" touch up 0
+"$ctl" advance 250ms
+"$ctl" screenshot overview.png
+"$ctl" scene settings
+"$ctl" advance 1000ms
+"$ctl" rotate 90
+"$ctl" inspect focus
+"$ctl" screenshot landscape.png
+"$ctl" quit
+```
+
+Use `cheetahctl --help` for the full list. Touch slots 0 through 15 use
+physical pixel coordinates in the current orientation. Each sample
+includes a touch frame. Pointer commands exercise the mouse path. Scroll
+targets an application under the pointer. Key codes are Linux evdev
+numbers for a press/release pair sent to the Wayland keyboard focus.
+The scene shortcuts operate on the first task. Changing scenes or rotating
+cancels the current input sequence.
+
+The virtual display is 1440 × 3120 upright and 3120 × 1440 in landscape.
+Rotation recomputes the layout in upright image coordinates. It does not
+exercise the physical scanout transform. The animation clock starts
+running. `advance` freezes it and steps by up to 60000 ms. As in the
+playground, client rendering, system time and Slint timers remain live.
+
+Commands are serialized. A successful response follows a composed frame,
+including for `inspect`. A client can still have outstanding configure
+requests. Check the returned state when waiting for a client to map.
+The JSON includes the private display name in `wayland_display`.
+Screenshot paths stay in the CLI. The server sends PNG data over the socket.
+
+Only `--test-mode` creates `$XDG_RUNTIME_DIR/cheetah-test.sock` (0600).
+Other processes with the same UID can control that test session. Use a
+separate private runtime directory for each parallel test. Exit with
+`cheetahctl quit` for socket cleanup. The server refuses to overwrite an
+existing socket. Never run untrusted clients in the test session.
+
 ## Behavioral tests
 
 ```sh

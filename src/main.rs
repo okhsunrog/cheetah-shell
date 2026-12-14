@@ -2,6 +2,8 @@ mod accessibility;
 mod backend;
 mod battery;
 mod capture;
+mod control_path;
+use input::control::Control;
 mod display;
 #[cfg(feature = "phone")]
 mod dqe;
@@ -82,7 +84,7 @@ fn main() -> Result<()> {
         .with_target(false)
         .init();
     let mut args = std::env::args_os().skip(1).peekable();
-    let forced_rotation = if args.peek().is_some_and(|s| s == "--rotation") {
+    let mut forced_rotation = if args.peek().is_some_and(|s| s == "--rotation") {
         args.next();
         Some(
             match args.next().and_then(|v| v.into_string().ok()).as_deref() {
@@ -96,7 +98,8 @@ fn main() -> Result<()> {
     } else {
         None
     };
-    let playground = args.peek().is_some_and(|s| s == "--playground");
+    let test_mode = args.peek().is_some_and(|s| s == "--test-mode");
+    let playground = test_mode || args.peek().is_some_and(|s| s == "--playground");
     if playground {
         args.next();
     }
@@ -129,6 +132,10 @@ fn main() -> Result<()> {
     if args.peek().is_some_and(|s| s == "--") {
         args.next();
     }
+    ensure!(
+        !test_mode || (!bench && !fullscreen && capture.is_none()),
+        "test mode uses its own output"
+    );
     let command: Vec<OsString> = args.collect();
     let attributes = Window::default_attributes()
         .with_title("Cheetah Shell")
@@ -148,7 +155,12 @@ fn main() -> Result<()> {
     let mut events = EventLoop::try_new()?;
     let handle = events.handle();
     let frames = presentation::DisplayedScene::default();
-    let mut backend = if native {
+    let mut backend = if test_mode {
+        backend::Backend::headless(matches!(
+            forced_rotation,
+            Some(panel::Rotation::Left | panel::Rotation::Right)
+        ))?
+    } else if native {
         #[cfg(feature = "phone")]
         {
             backend::Backend::Phone(Box::new(phone::Phone::open(&handle, frames.clone())?))
@@ -209,7 +221,7 @@ fn main() -> Result<()> {
     let scanout = match &backend {
         #[cfg(feature = "phone")]
         backend::Backend::Phone(phone) => Some(phone.scanout_formats()?),
-        backend::Backend::Nested(_) => None,
+        backend::Backend::Nested(_) | backend::Backend::Headless(_) => None,
     };
     let mut server = Server::new(
         &dh,
@@ -332,6 +344,7 @@ fn main() -> Result<()> {
     let mut bench_frames = Vec::new();
     let mut previous_submit = None;
     let start = Instant::now();
+    let mut control = None;
     let mut next_status = Instant::now() + Duration::from_secs(5);
     loop {
         if bench {
@@ -358,8 +371,9 @@ fn main() -> Result<()> {
             #[cfg(feature = "phone")]
             match &backend {
                 backend::Backend::Phone(phone) => phone.timeout(now),
-                backend::Backend::Nested(_) => None,
+                backend::Backend::Nested(_) | backend::Backend::Headless(_) => None,
             },
+            backend.frame_wait(now),
             scheduler.timeout(
                 now,
                 backend.ready(),
@@ -396,6 +410,9 @@ fn main() -> Result<()> {
         #[cfg(feature = "phone")]
         if let Some(timestamp) = input.presented.take() {
             scheduler.presented(timestamp);
+        }
+        if let Some(ctl) = &mut control {
+            Control::dispatch(ctl, &mut input, &mut backend, &mut forced_rotation);
         }
         let power = std::mem::take(&mut input.power_toggle);
         let request = std::mem::take(&mut session.sleep_requested);
@@ -620,6 +637,7 @@ fn main() -> Result<()> {
         }
         if playground {
             match &backend {
+                backend::Backend::Headless(_) => {}
                 backend::Backend::Nested(nested) => input.update_title(nested.window()),
                 #[cfg(feature = "phone")]
                 backend::Backend::Phone(_) => unreachable!(),
@@ -863,7 +881,9 @@ fn main() -> Result<()> {
         scene.age = age;
         let visible = &snapshot.windows;
         let sync = scene.draw(renderer, &mut target, &snapshot, &bar, &input, &scene_panel)?;
-        let mapping = if capture.is_some() && committed && !visible.is_empty() {
+        let mapping = if control.as_ref().is_some_and(Control::capture)
+            || (capture.is_some() && committed && !visible.is_empty())
+        {
             Some(renderer.copy_framebuffer(
                 &target,
                 Rectangle::from_size((size.w, size.h).into()),
@@ -923,7 +943,13 @@ fn main() -> Result<()> {
         }
         // Mapping a readback makes the EGL context surfaceless. Do it only
         // after submitting the window surface.
-        if let (Some(c), Some(mapping)) = (&mut capture, mapping) {
+        if let Some(ctl) = &mut control {
+            let pixels = mapping
+                .as_ref()
+                .map(|m| capture::read_pixels(backend.renderer(), m, size.w))
+                .transpose()?;
+            ctl.finish(&input, &server, rotation, pixels);
+        } else if let (Some(c), Some(mapping)) = (&mut capture, mapping) {
             let first = c.first();
             c.record(
                 backend.renderer(),
@@ -942,6 +968,13 @@ fn main() -> Result<()> {
         }
         snapshot.send_callbacks(start.elapsed());
         display.flush_clients()?;
+        if test_mode && control.is_none() {
+            control = Some(Control::listen(
+                &handle,
+                start,
+                socket.to_string_lossy().into_owned(),
+            )?);
+        }
         if capture.as_ref().is_some_and(Capture::done) {
             tracing::info!("frame check passed");
             break;
