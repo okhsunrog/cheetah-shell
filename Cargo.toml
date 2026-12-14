@@ -2,6 +2,7 @@
 name = "cheetah-shell"
 version = "0.1.0"
 edition = "2024"
+default-run = "cheetah-shell"
 
 [dependencies]
 accesskit = "0.25"
@@ -24,6 +25,7 @@ sys-locale = "0.3.2"
 tempfile = "3.27.0"
 tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
+usbpd = { git = "https://github.com/okhsunrog/usbpd", rev = "5f83f4af6ef161b4585d7aa2a01663a4c50fd4cf", version = "3.1.0" }
 wayland-client = { version = "0.31.15", optional = true }
 wayland-protocols = { version = "0.32.13", features = ["client", "unstable"], optional = true }
 zbus = { version = "5", features = ["blocking-api"] }

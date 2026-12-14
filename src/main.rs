@@ -1,5 +1,6 @@
 mod accessibility;
 mod backend;
+mod battery;
 mod capture;
 mod display;
 #[cfg(feature = "phone")]

@@ -34,6 +34,7 @@ pub struct Session {
     children: Vec<Child>,
     settings: Option<Receiver<Settings>>,
     wifi: crate::wifi::Controller,
+    power: crate::battery::Controller,
     pending: VecDeque<Toggle>,
     shade_visible: bool,
     list_drag: Option<([f64; 2], bool)>,
@@ -53,7 +54,11 @@ impl Session {
         } else {
             self.message_until.map(|t| t.saturating_duration_since(now))
         };
-        timeout.into_iter().chain(self.wifi.timeout(now)).min()
+        timeout
+            .into_iter()
+            .chain(self.wifi.timeout(now))
+            .chain(self.power.timeout(now))
+            .min()
     }
     pub fn focus_launch(
         &mut self,
@@ -331,6 +336,7 @@ impl Session {
                     input.rotation_locked = !input.rotation_locked;
                     ui.bar.set_rotation_locked(input.rotation_locked);
                 }
+                Action::Power(key, value) => self.power.change(key, value),
                 Action::Toggle(kind) => self.pending.push_back(kind),
             }
         }
@@ -434,11 +440,17 @@ impl Session {
             self.last_read = Some(now);
         }
         self.shade_visible = shown;
+        let battery_dirty = self
+            .power
+            .update(ui, input.settings_active() && !input.dark && !input.covered);
+        if battery_dirty {
+            ui.invalidate_settings();
+        }
         dirty |= self.wifi.update(ui, input.settings_active());
         if dirty {
             ui.invalidate_chrome();
             ui.invalidate_settings();
         }
-        dirty || settings_only || pan
+        dirty || settings_only || pan || battery_dirty
     }
 }

@@ -13,6 +13,7 @@ let
   git = rustPlatform.importCargoLock {
     lockFileContents = lockText packages.right;
     outputHashes."glutin-0.32.3" = "sha256-HRCjGiNSqwxraNVHfsuNYpkf4L4q6OILT2WP2+8GJE0=";
+    outputHashes."usbpd-3.1.0" = "sha256-NGKfWhcAlYb462Sd8ZYhTkyn47L0j1iMOZdMbu1SRNI=";
   };
 in runCommand "cargo-vendor-dir" {} ''
   mkdir -p $out/.cargo

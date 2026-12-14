@@ -137,6 +137,7 @@ pub enum Action {
     Expand,
     Rotate,
     Sleep,
+    Power(String, i64),
     ToggleBar,
     ToggleWakeScreen,
     Toggle(Toggle),
@@ -322,6 +323,12 @@ pub fn render_bar(
                 prefs.$name(move |$($arg),*| queue.borrow_mut().push($action));
             }};
         }
+        let power_queue = actions.clone();
+        bar.global::<PowerUi>().on_change(move |key, value| {
+            power_queue
+                .borrow_mut()
+                .push(Action::Power(key.to_string(), value.into()))
+        });
         setting!(on_toggle_wake_screen() => Action::ToggleWakeScreen);
         setting!(on_show() => Action::Settings);
         setting!(on_leave() => Action::LeaveSettings);
@@ -445,7 +452,7 @@ pub struct ShellUi {
     pub actions: Rc<RefCell<Vec<Action>>>,
     pub apps: Vec<App>,
     order: Vec<usize>,
-    locale: Language,
+    pub(crate) locale: Language,
     icons: HashMap<String, slint::Image>,
     pub pins: Vec<String>,
     recent: Vec<usize>,

@@ -9,13 +9,99 @@ export struct NetworkRow {
     key: string, name: string, state: NetworkState, strength: int, connected: bool, password: bool, supported: bool,
 }
 export struct OutputRow { key: string, name: string, active: bool, speakers: bool }
-export enum Section { main, wifi, password, sound, display, battery, about, language, colors, night, motion }
+export enum Section { main, wifi, password, sound, display, battery, charge, pd, cable, health, readings, about, language, colors, night, motion }
 export struct ScreenPrefs {
     profile: int, kelvin: int, saturation: int, correction: int,
     night: int, start: int, end: int, warmth: int,
     brightness: int, auto: int, outdoor: int,
     hdr: int, intensity: int, hz: int, density: int, depth: int, reduced: int,
 }
+export struct BatteryData {
+    cable-plug: string, negotiated: string, rectifier: string, health-known: bool, flags: string, mismatch: bool, reason: int,
+    watts: string,
+    volts: string,
+    amps: string,
+    temperature: string,
+    avg: string,
+    full: string,
+    design: string,
+    remaining: string,
+    cycles: string,
+    soh: string,
+    skin: string,
+    coil: string,
+    die: string,
+    connector: string,
+    rx-w: string,
+    rx-v: string,
+    rx-i: string,
+    wcin: string,
+    m5: string,
+    dc-v: string,
+    dc-i: string,
+    dc-w: string,
+    dc-temp: string,
+    dc-limit: string,
+    usb-limit: string,
+    cc: string,
+    cv: string,
+    request: string,
+    requested-w: string,
+    revision: string,
+    source-rev: string,
+    vid: string,
+    pid: string,
+    raw-id: string,
+    raw-product: string,
+    raw-cert: string,
+    cable-vid: string,
+    cable-pid: string,
+    cable-vdo: string,
+    cable-vdo2: string,
+    rdo: string,
+    soc: int,
+    profile: int,
+    limit: int,
+    gap: int,
+    source: int,
+    thermal: int,
+    selected: int,
+    cable-amps: int,
+    cable-volts: int,
+    plugged: bool,
+    qi: bool,
+    pps: bool,
+    paused: bool,
+    once: bool,
+    enabled: bool,
+    charging: bool,
+    held: bool,
+    fault: bool,
+    pd: bool,
+    cable: bool,
+    source-id: bool,
+    reverse: bool,
+    oriented: bool,
+    vconn: bool,
+    host: bool,
+    sink: bool,
+    cable-active: bool,
+    epr: bool,
+    cable-known: bool,
+    limited: bool,
+    healthy: bool,
+}
+export struct PowerOffer { index:int, kind:int, volts:string, amps:string, power:string, limited:bool }
+export global PowerUi {
+    in-out property <BatteryData> info;
+    in-out property <[PowerOffer]> offers;
+    in-out property <[PowerOffer]> sinks;
+    in-out property <bool> ready;
+    in-out property <bool> failed;
+    in-out property <bool> busy;
+    callback change(string,int);
+}
+
 export global Preferences {
     in property <bool> wake-screen;
     callback toggle-wake-screen();
@@ -70,6 +156,11 @@ export global Preferences {
     public function back() {
         if self.section == Section.main {
             self.leave();
+        } else if self.section == Section.cable {
+            self.section = Section.pd;
+        } else if self.section == Section.charge || self.section == Section.pd ||
+                  self.section == Section.health || self.section == Section.readings {
+            self.section = Section.battery;
         } else if self.section == Section.colors || self.section == Section.night || self.section == Section.motion {
             self.section = Section.display;
         } else if self.section == Section.password {
@@ -151,6 +242,248 @@ component Hint inherits Text {
     font-size: 13px; color: #b7c9c9; wrap: word-wrap;
 }
 
+component PowerChoice inherits Rectangle {
+    in property <string> title;
+    in property <bool> selected;
+    callback choose();
+    height: 48px; border-radius: 12px;
+    background: root.selected ? #b7ebd8 : touch.pressed ? #384c50 : #293c43;
+    accessible-role: button; accessible-label: root.title;
+    accessible-action-default => { if !PowerUi.busy { root.choose(); } }
+    Text { text: root.title; font-size: 13px; color: root.selected ? #13392f : #eef7f1;
+        wrap: word-wrap; horizontal-alignment: center; vertical-alignment: center; }
+    touch := TouchArea { enabled: !PowerUi.busy; clicked => { root.choose(); } }
+}
+
+component Fact inherits Rectangle {
+    in property <string> title;
+    in property <string> value;
+    in property <bool> selected;
+    height: 46px; border-radius: 12px;
+    background: root.selected ? #225047 : #213137;
+    accessible-role: text; accessible-label: root.title + " " + root.value;
+    HorizontalLayout {
+        padding-left: 14px; padding-right: 14px; spacing: 6px;
+        Text { text: root.title; font-size: 14px; color: #c2d6d0; wrap: word-wrap;
+            horizontal-stretch: 1; vertical-alignment: center; }
+        Text { text: root.value; font-size: 14px; font-weight: 550; color: #eef7f1;
+            horizontal-alignment: right; vertical-alignment: center; }
+    }
+}
+
+component SupplyList inherits VerticalLayout {
+    in property <[PowerOffer]> items;
+    in property <int> active;
+    spacing: 4px;
+    for o in root.items : Fact {
+        selected: root.active == o.index;
+        title: (self.selected ? "✓ " : "") + "#" + o.index + " " +
+            (o.kind == 1 ? "PPS" : o.kind == 2 ? @tr("Variable") : o.kind == 3 ? @tr("Battery") :
+             o.kind == 4 ? "AVS" : o.kind == 0 ? @tr("Fixed") : @tr("Other"));
+        value: o.volts + (o.amps == "" ? "" : " · " + o.amps) +
+            (o.limited ? " *" : o.power == "" ? "" : " · " + o.power);
+    }
+}
+
+component BatteryPanel inherits VerticalLayout {
+    private property <BatteryData> d: PowerUi.info;
+    private property <Section> page: Preferences.section;
+    private property <bool> connected: root.d.plugged;
+    private property <string> source-name: root.d.source == 3 ? "USB PD PPS" : root.d.source == 2 ? "USB PD" :
+        root.d.source == 1 ? "USB-C" : root.d.source == 4 ? "Qi EPP" : root.d.source == 5 ? "Qi" :
+        root.d.host ? "USB OTG" : @tr("On battery");
+    private property <string> status: root.d.paused ? @tr("Charging paused") : root.d.held ? @tr("Limit reached") :
+        root.d.fault ? @tr("Remove and replace on pad") : root.d.charging ? @tr("Charging") :
+        root.d.reason == 1 ? @tr("Full") : root.d.reason == 2 ? @tr("Discharging") : @tr("Not charging");
+    spacing: 5px;
+    if !PowerUi.ready : Hint { text: PowerUi.failed ? @tr("Power service unavailable") : @tr("Reading battery…"); }
+    if PowerUi.ready && PowerUi.failed : Hint { text: @tr("Could not apply the change. Check the current setting."); }
+    if PowerUi.ready && root.page == Section.battery : VerticalLayout {
+        spacing: 5px;
+        Rectangle {
+            height: 198px; border-radius: 20px; background: #193c3b;
+            VerticalLayout {
+                padding: 17px; spacing: 6px;
+                HorizontalLayout {
+                    Text { text: root.d.soc >= 0 ? @tr("{}%",root.d.soc) : "—"; color: #eef7f1; font-size: 42px; font-weight: 600; }
+                    Text { text: root.source-name; color: #b7ebd8; font-size: 15px; horizontal-alignment: right; vertical-alignment: center; }
+                }
+                track := Rectangle {
+                    height: 12px; background: #446562; border-radius: 6px;
+                    Rectangle { x: 0; width: track.width * max(0,root.d.soc) / 100; background: #a0e9ce; border-radius: 6px; }
+                    if root.d.enabled && !root.d.once : Rectangle {
+                        x: track.width * root.d.limit / 100; y: -3px; width: 3px; height: 18px; background: white; border-radius: 2px;
+                    }
+                }
+                HorizontalLayout {
+                    Text { text: root.status; color: #eef7f1; font-size: 14px; wrap: word-wrap; }
+                    Text { text: @tr("Target {}%", root.d.enabled && !root.d.once ? root.d.limit : 100); horizontal-alignment: right;
+                        font-size: 13px; color: #c2d6d0; }
+                }
+                Rectangle { height: 1px; background: #40615c; }
+                HorizontalLayout {
+                    for metric in [{label:@tr("Battery power"), v:root.d.watts},{label:@tr("Voltage"), v:root.d.volts},{label:@tr("Battery"), v:root.d.temperature}] : VerticalLayout {
+                        horizontal-stretch: 1;
+                        Text { text: metric.v; color: #eef7f1; font-size: 16px; font-weight: 550; }
+                        Text { text: metric.label; color: #b7c9c9; font-size: 12px; }
+                    }
+                }
+            }
+        }
+        Label { text: @tr("Power profile"); }
+        HorizontalLayout {
+            spacing: 4px;
+            PowerChoice { title: @tr("Power saver"); selected: root.d.profile == 0; horizontal-stretch: 5; choose => {PowerUi.change("profile",0);} }
+            PowerChoice { title: @tr("Balanced"); selected: root.d.profile == 1; horizontal-stretch: 5; choose => {PowerUi.change("profile",1);} }
+            PowerChoice { title: @tr("Performance"); selected: root.d.profile == 2; horizontal-stretch: 9; choose => {PowerUi.change("profile",2);} }
+        }
+        Hint { text: root.d.profile == 0 ? @tr("Lower CPU and GPU speeds. Responds to heat sooner.") :
+            root.d.profile == 1 ? @tr("Standard CPU and GPU limits based on skin temperature.") :
+            root.d.profile == 2 ? @tr("Higher CPU and GPU speeds. Charging protection stays on.") : @tr("Profile unavailable"); }
+        Row { title: @tr("Charging settings"); glyph: @image-url("icons/material/action_settings.svg");
+            subtitle: root.d.once ? @tr("Charge to 100% once") : root.d.enabled ? @tr("Stop at {}% · resume at {}%",root.d.limit,root.d.limit - root.d.gap) : @tr("Charge to 100%");
+            clicked => { Preferences.section = Section.charge; } }
+        if root.d.pd : Row { title: "USB Power Delivery"; glyph: @image-url("icons/power/usb.svg"); accent: #b5d5fc; subtitle: root.d.request;
+            clicked => { Preferences.section = Section.pd; } }
+        Row { title: @tr("Readings"); glyph: @image-url("icons/power/thermometer.svg"); accent: #ffc294; subtitle: @tr("Power, current and temperatures");
+            clicked => { Preferences.section = Section.readings; } }
+        Row { title: @tr("Battery health"); glyph: @image-url("icons/material/device_battery_full.svg"); accent: #ffd1ab;
+            subtitle: root.d.soh; clicked => { Preferences.section = Section.health; } }
+        Row { title: @tr("Pause charging"); glyph: @image-url("icons/power/bolt.svg"); accent: #ffe09c;
+            interactive: !PowerUi.busy && !root.d.once && (root.connected || root.d.paused);
+            subtitle: root.connected ? @tr("Until disconnected") : @tr("No external power"); toggle: true; checked: root.d.paused;
+            clicked => {PowerUi.change("pause",root.d.paused ? 0 : 1);} }
+    }
+    if PowerUi.ready && root.page == Section.charge : VerticalLayout {
+        spacing: 5px;
+        Row { title: @tr("Limit charging"); subtitle: @tr("Kept across restarts"); checked: root.d.enabled; toggle: true;
+            interactive: !PowerUi.busy; clicked => { PowerUi.change("enabled",root.d.enabled ? 0 : 1); } }
+        if root.d.enabled : VerticalLayout {
+            spacing: 5px;
+            Label { text: @tr("Stop at {}%",root.d.limit); }
+            HorizontalLayout {
+                spacing: 6px;
+                PowerChoice { title: "−5%"; choose => {PowerUi.change("limit",max(50,root.d.limit - 5));} }
+                Text { text: @tr("{}%",root.d.limit); horizontal-alignment: center; vertical-alignment: center; color: #b7ebd8; font-size: 20px; }
+                PowerChoice { title: "+5%"; choose => {PowerUi.change("limit",min(95,root.d.limit + 5));} }
+            }
+            Label { text: @tr("Resume at {}%",root.d.limit - root.d.gap); }
+            HorizontalLayout {
+                spacing: 6px;
+                for g in [2,5,10] : PowerChoice { title: @tr("{}%",root.d.limit - g); selected: root.d.gap == g; choose => {PowerUi.change("gap",g);} }
+            }
+            Hint { text: @tr("Separate thresholds avoid repeated charging near the limit."); }
+            Row { title: @tr("Charge to 100% once"); subtitle: @tr("Reset at full charge or unplug"); toggle: true; checked: root.d.once;
+                interactive: !PowerUi.busy && !root.d.paused && (root.connected || root.d.once);
+                clicked => {PowerUi.change("once",root.d.once ? 0 : 1);} }
+        }
+        Label { text: @tr("Power sources"); }
+        Row { title: @tr("Wireless charging"); subtitle: @tr("USB takes priority"); toggle: true; checked: root.d.qi;
+            interactive: !PowerUi.busy; clicked => {PowerUi.change("qi",root.d.qi ? 0 : 1);} }
+        Row { title: @tr("PPS fast charging"); subtitle: @tr("On compatible USB chargers"); toggle: true; checked: root.d.pps;
+            interactive: !PowerUi.busy; clicked => {PowerUi.change("pps",root.d.pps ? 0 : 1);} }
+        Hint { text: @tr("Fixed USB PD remains available without PPS. All profiles retain thermal protection."); }
+    }
+    if PowerUi.ready && root.page == Section.readings : VerticalLayout {
+        spacing: 4px;
+        Label { text: root.source-name + " · " + root.status; }
+        Fact { title: @tr("Battery power"); value: root.d.watts; }
+        Fact { title: @tr("Current"); value: root.d.amps; }
+        Fact { title: @tr("Average current"); value: root.d.avg; }
+        Fact { title: @tr("Voltage"); value: root.d.volts; }
+        if root.connected : Fact { title: @tr("Voltage target"); value: root.d.cv; }
+        if root.connected && root.d.source != 3 : Fact { title: @tr("Battery current limit"); value: root.d.cc; }
+        if root.d.source == 4 : Fact { title: @tr("Negotiated power"); value: root.d.negotiated; }
+        if root.d.source == 4 : Fact { title: "P9412 · VRECT"; value: root.d.rectifier; }
+        if root.d.source == 4 : Fact { title: "P9412 · VOUT"; value: root.d.rx-v; }
+        if root.d.source == 4 : Fact { title: "P9412 · IOUT"; value: root.d.rx-i; }
+        if root.d.source == 4 : Fact { title: @tr("Receiver output"); value: root.d.rx-w; }
+        if root.d.source == 4 : Fact { title: @tr("WCIN limit"); value: root.d.wcin; }
+        if root.connected && root.d.source != 3 : Fact { title: "MAX77759 · M5"; value: root.d.m5; }
+        if root.d.source == 3 : Fact { title: @tr("USB input limit"); value: root.d.dc-limit; }
+        if root.d.source == 3 : Fact { title: "PCA9468 · VIN"; value: root.d.dc-v; }
+        if root.d.source == 3 : Fact { title: "PCA9468 · IIN"; value: root.d.dc-i; }
+        if root.d.source == 1 || root.d.source == 2 : Fact { title: @tr("USB input limit"); value: root.d.usb-limit; }
+        Label { text: @tr("Temperature"); }
+        Fact { title: @tr("Battery"); value: root.d.temperature; }
+        Fact { title: @tr("Skin estimate"); value: root.d.skin; }
+        if root.d.source > 0 && root.d.source < 4 : Fact { title: @tr("USB connector"); value: root.d.connector; }
+        Fact { title: @tr("Coil"); value: root.d.coil; }
+        if root.d.source == 4 || root.d.source == 5 : Fact { title: "P9412"; value: root.d.die; }
+        if root.d.source == 3 : Fact { title: "PCA9468"; value: root.d.dc-temp; }
+        Fact { title: @tr("Thermal level"); value: root.d.thermal < 0 ? "—" : root.d.thermal + " / 26"; }
+        Hint { text: @tr("Positive battery current means charging. Negative current means discharging."); }
+    }
+    if PowerUi.ready && root.page == Section.health : VerticalLayout {
+        spacing: 5px;
+        Label { text: @tr("Estimated capacity"); }
+        Fact { title: @tr("Full vs. design"); value: root.d.soh; }
+        Fact { title: @tr("Full charge"); value: root.d.full; }
+        Fact { title: @tr("Design capacity"); value: root.d.design; }
+        Fact { title: @tr("Remaining charge"); value: root.d.remaining; }
+        Fact { title: @tr("Cycles"); value: root.d.cycles; }
+        Fact { title: @tr("Battery temperature"); value: root.d.temperature; }
+        Fact { title: @tr("Health"); value: !root.d.health-known ? "—" : root.d.healthy ? @tr("Good") : @tr("Check battery status"); }
+        Hint { text: @tr("Capacity is an estimate from the fuel gauge. It can change after calibration."); }
+    }
+    if PowerUi.ready && (root.page == Section.pd || root.page == Section.cable) && !root.d.pd : Hint { text: @tr("USB PD disconnected"); }
+    if PowerUi.ready && root.page == Section.pd && root.d.pd : VerticalLayout {
+        spacing: 5px;
+        Rectangle {
+            height: 154px; border-radius: 17px; background: #193c3b;
+            VerticalLayout {
+                padding: 16px; spacing: 4px;
+                Text { text: @tr("Pixel request") + (root.d.selected > 0 ? " · #" + root.d.selected : ""); color: #b7ebd8; font-size: 15px; }
+                Text { text: root.d.request; color: #eef7f1; font-size: 20px; font-weight: 600; }
+                Hint { text: @tr("Contract up to {}",root.d.requested-w); }
+                Rectangle { height: 1px; background: #40615c; }
+                Text { text: root.d.source == 3 ? @tr("Measured input · {}",root.d.dc-w) : @tr("Measured current · {}",root.d.m5); color: #eef7f1; font-size: 15px; }
+                Hint { text: root.d.source == 3 ? "PCA9468 · " + root.d.dc-v + " × " + root.d.dc-i : "MAX77759 · M5"; }
+            }
+        }
+        Label { text: @tr("Source capabilities"); }
+        SupplyList { items: PowerUi.offers; active: root.d.selected; }
+        if PowerUi.offers.length == 0 : Hint { text: @tr("Unavailable"); }
+        if root.d.limited : Hint { text: @tr("* Power limited. Maximum voltage and current may not be available together."); }
+        Row { title: @tr("Port and cable"); subtitle: root.d.cable ? @tr("Cable identity available") : @tr("No e-marker data");
+            glyph: @image-url("icons/power/usb.svg"); accent: #b5d5fc; clicked => {Preferences.section = Section.cable;} }
+        Label { text: @tr("Contract details"); }
+        Fact { title: "RDO"; value: root.d.rdo; }
+        if root.d.source == 3 : Fact { title: "PPS · APDO"; value: root.d.flags; }
+        if root.d.mismatch : Hint { text: @tr("Source does not meet the requested power."); }
+        Label { text: @tr("Pixel sink capabilities"); }
+        SupplyList { items: PowerUi.sinks; }
+    }
+    if PowerUi.ready && root.page == Section.cable && root.d.pd : VerticalLayout {
+        spacing: 4px;
+        Label { text: "USB-C"; }
+        Fact { title: @tr("Power role"); value: root.d.sink ? @tr("Sink") : @tr("Source"); }
+        Fact { title: @tr("Data role"); value: root.d.host ? @tr("Host") : @tr("Device"); }
+        Fact { title: @tr("Orientation"); value: !root.d.oriented ? "—" : root.d.reverse ? @tr("Reverse") : @tr("Normal"); }
+        Fact { title: "VCONN"; value: root.d.vconn ? @tr("Sourcing") : @tr("Not sourcing"); }
+        Fact { title: @tr("Port PD revision"); value: root.d.revision; }
+        Label { text: @tr("Power adapter"); }
+        Fact { title: @tr("PD revision"); value: root.d.source-rev; }
+        Fact { title: "VID / PID"; value: root.d.vid + " / " + root.d.pid; }
+        if root.d.source-id : Fact { title: "ID Header"; value: root.d.raw-id; }
+        if root.d.source-id : Fact { title: "Product VDO"; value: root.d.raw-product; }
+        if root.d.source-id : Fact { title: "Cert Stat"; value: root.d.raw-cert; }
+        Label { text: @tr("Cable"); }
+        if !root.d.cable : Hint { text: @tr("No cable identity reported. The adapter current rating does not tell us the cable rating."); }
+        if root.d.cable : VerticalLayout {
+            spacing: 4px;
+        Fact { title: "VID / PID"; value: root.d.cable-vid + " / " + root.d.cable-pid; }
+        if root.d.cable-known : Fact { title: @tr("Type"); value: root.d.cable-active ? @tr("Active") : @tr("Passive"); }
+        if root.d.cable-known : Fact { title: @tr("Rated current"); value: root.d.cable-amps > 0 ? @tr("{} A",root.d.cable-amps) : "—"; }
+        if root.d.cable-known && root.d.cable-volts > 0 : Fact { title: @tr("Maximum voltage"); value: @tr("{} V",root.d.cable-volts); }
+        if root.d.cable-known : Fact { title: "EPR"; value: root.d.epr ? @tr("Yes") : @tr("No"); }
+        if root.d.cable-known : Fact { title: @tr("USB speed"); value: root.d.cable-plug; }
+        Fact { title: "Cable VDO 1"; value: root.d.cable-vdo; }
+        if root.d.cable-active : Fact { title: "Cable VDO 2"; value: root.d.cable-vdo2; }
+        }
+    }
+}
+
 export component SettingsPage inherits Rectangle {
     in property <int> radio;
     in property <int> audible;
@@ -184,6 +517,11 @@ export component SettingsPage inherits Rectangle {
         root.page == Section.language ? @tr("Shell language") :
         root.page == Section.wifi ? "Wi-Fi" : root.page == Section.password ? Preferences.selected.name :
         root.page == Section.display ? @tr("Display") : root.page == Section.sound ? @tr("Sound") :
+        root.page == Section.charge ? @tr("Charging settings") :
+        root.page == Section.pd ? "USB Power Delivery" :
+        root.page == Section.cable ? @tr("Port and cable") :
+        root.page == Section.health ? @tr("Battery health") :
+        root.page == Section.readings ? @tr("Readings") :
         root.page == Section.battery ? @tr("Battery") : @tr("About device");
     changed page => { scroll.content-y = 0px; }
     header := Rectangle {
@@ -407,12 +745,8 @@ export component SettingsPage inherits Rectangle {
                     clicked => { Preferences.screen.depth = Preferences.screen.depth == 10 ? 8 : 10; } }
                 Hint { text: @tr("Takes effect next session if the GPU supports it. The panel link stays 8-bit."); }
             }
-            if root.page == Section.battery : VerticalLayout {
-                spacing: 5px;
-                Row { title: @tr("Battery level"); subtitle: root.battery; interactive: false; glyph: @image-url("icons/material/device_battery_full.svg"); }
-                Pending { title: @tr("Charging limit"); }
-                Pending { title: @tr("Battery saver"); }
-            }
+            if root.page == Section.battery || root.page == Section.charge || root.page == Section.pd ||
+                root.page == Section.cable || root.page == Section.readings || root.page == Section.health : BatteryPanel {}
             if root.page == Section.about : VerticalLayout {
                 spacing: 5px;
                 Row { title: @tr("Shell"); subtitle: "Cheetah Shell"; interactive: false; }

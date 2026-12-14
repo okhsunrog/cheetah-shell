@@ -474,3 +474,333 @@ msgstr "Не беспокоить"
 
 msgid "Show banners"
 msgstr "Показывать баннеры"
+
+msgid "Variable"
+msgstr "Переменное"
+
+msgid "Fixed"
+msgstr "Фикс."
+
+msgid "Other"
+msgstr "Другое"
+
+msgid "On battery"
+msgstr "От батареи"
+
+msgid "Charging paused"
+msgstr "Зарядка на паузе"
+
+msgid "Limit reached"
+msgstr "Лимит достигнут"
+
+msgid "Remove and replace on pad"
+msgstr "Сними и верни на станцию"
+
+msgid "Charging"
+msgstr "Заряжается"
+
+msgid "Full"
+msgstr "Заряжено"
+
+msgid "Discharging"
+msgstr "Разряжается"
+
+msgid "Not charging"
+msgstr "Не заряжается"
+
+msgid "Power service unavailable"
+msgstr "Служба питания недоступна"
+
+msgid "Reading battery…"
+msgstr "Читаем данные батареи…"
+
+msgid "Could not apply the change. Check the current setting."
+msgstr "Не удалось применить изменение. Проверь текущее значение."
+
+msgid "{}%"
+msgstr "{}%"
+
+msgid "Target {}%"
+msgstr "Предел {}%"
+
+msgid "Battery power"
+msgstr "Мощность"
+
+msgid "Voltage"
+msgstr "Напряжение"
+
+msgid "Power profile"
+msgstr "Профиль питания"
+
+msgid "Power saver"
+msgstr "Экономия"
+
+msgid "Balanced"
+msgstr "Баланс"
+
+msgid "Performance"
+msgstr "Производительность"
+
+msgid "Lower CPU and GPU speeds. Responds to heat sooner."
+msgstr "Ограничивает частоты CPU и GPU и раньше реагирует на нагрев."
+
+msgid "Standard CPU and GPU limits based on skin temperature."
+msgstr "Штатные лимиты CPU и GPU по температуре корпуса."
+
+msgid "Higher CPU and GPU speeds. Charging protection stays on."
+msgstr "Выше производительность CPU и GPU. Защита зарядки сохраняется."
+
+msgid "Profile unavailable"
+msgstr "Профиль недоступен"
+
+msgid "Charging settings"
+msgstr "Настройки зарядки"
+
+msgid "Charge to 100% once"
+msgstr "Зарядить до 100% один раз"
+
+msgid "Stop at {}% · resume at {}%"
+msgstr "Стоп на {}% · старт при {}%"
+
+msgid "Charge to 100%"
+msgstr "Зарядка до 100%"
+
+msgid "Readings"
+msgstr "Показания"
+
+msgid "Power, current and temperatures"
+msgstr "Мощность, ток и температура"
+
+msgid "Battery health"
+msgstr "Состояние батареи"
+
+msgid "Pause charging"
+msgstr "Пауза зарядки"
+
+msgid "Until disconnected"
+msgstr "До отключения питания"
+
+msgid "No external power"
+msgstr "Нет внешнего питания"
+
+msgid "Limit charging"
+msgstr "Ограничить заряд"
+
+msgid "Kept across restarts"
+msgstr "Сохраняется после перезагрузки"
+
+msgid "Stop at {}%"
+msgstr "Остановить на {}%"
+
+msgid "Resume at {}%"
+msgstr "Возобновить при {}%"
+
+msgid "Separate thresholds avoid repeated charging near the limit."
+msgstr "Между порогами зарядка не будет постоянно включаться и выключаться."
+
+msgid "Reset at full charge or unplug"
+msgstr "До полного заряда или отключения"
+
+msgid "Power sources"
+msgstr "Источники питания"
+
+msgid "Wireless charging"
+msgstr "Беспроводная зарядка"
+
+msgid "USB takes priority"
+msgstr "USB имеет приоритет"
+
+msgid "PPS fast charging"
+msgstr "Быстрая зарядка PPS"
+
+msgid "On compatible USB chargers"
+msgstr "Для совместимых блоков питания"
+
+msgid "Fixed USB PD remains available without PPS. All profiles retain thermal protection."
+msgstr "Без PPS остаётся доступен обычный USB PD. Защита от перегрева работает во всех профилях."
+
+msgid "Current"
+msgstr "Ток"
+
+msgid "Average current"
+msgstr "Средний ток"
+
+msgid "Voltage target"
+msgstr "Целевое напряжение"
+
+msgid "Battery current limit"
+msgstr "Лимит тока батареи"
+
+msgid "Receiver output"
+msgstr "Выход приёмника"
+
+msgid "WCIN limit"
+msgstr "Лимит WCIN"
+
+msgid "USB input limit"
+msgstr "Лимит входа USB"
+
+msgid "Skin estimate"
+msgstr "Корпус · оценка"
+
+msgid "USB connector"
+msgstr "Разъём USB"
+
+msgid "Coil"
+msgstr "Катушка"
+
+msgid "Thermal level"
+msgstr "Уровень ограничения"
+
+msgid "Positive battery current means charging. Negative current means discharging."
+msgstr "Положительный ток означает заряд, отрицательный — разряд."
+
+msgid "Estimated capacity"
+msgstr "Оценка ёмкости"
+
+msgid "Full vs. design"
+msgstr "Доля от проектной"
+
+msgid "Full charge"
+msgstr "При полном заряде"
+
+msgid "Design capacity"
+msgstr "Проектная ёмкость"
+
+msgid "Remaining charge"
+msgstr "Остаток заряда"
+
+msgid "Cycles"
+msgstr "Циклы"
+
+msgid "Battery temperature"
+msgstr "Температура батареи"
+
+msgid "Health"
+msgstr "Состояние"
+
+msgid "Good"
+msgstr "В норме"
+
+msgid "Check battery status"
+msgstr "Проверь состояние батареи"
+
+msgid "Capacity is an estimate from the fuel gauge. It can change after calibration."
+msgstr "Оценка контроллера батареи может меняться после калибровки."
+
+msgid "USB PD disconnected"
+msgstr "Нет подключения USB PD"
+
+msgid "Pixel request"
+msgstr "Запрос Pixel"
+
+msgid "Contract up to {}"
+msgstr "По контракту до {}"
+
+msgid "Measured input · {}"
+msgstr "Измерено на входе · {}"
+
+msgid "Measured current · {}"
+msgstr "Измеренный ток · {}"
+
+msgid "Source capabilities"
+msgstr "Профили блока питания"
+
+msgid "* Power limited. Maximum voltage and current may not be available together."
+msgstr "* Есть ограничение мощности. Максимальные напряжение и ток могут быть недоступны одновременно."
+
+msgid "Port and cable"
+msgstr "Порт и кабель"
+
+msgid "Cable identity available"
+msgstr "Кабель опознан"
+
+msgid "No e-marker data"
+msgstr "Нет данных e-marker"
+
+msgid "Contract details"
+msgstr "Детали контракта"
+
+msgid "Source does not meet the requested power."
+msgstr "Источник не обеспечивает запрошенную мощность."
+
+msgid "Pixel sink capabilities"
+msgstr "Профили приёма Pixel"
+
+msgid "Power role"
+msgstr "Роль питания"
+
+msgid "Sink"
+msgstr "Получатель"
+
+msgid "Source"
+msgstr "Источник"
+
+msgid "Data role"
+msgstr "Роль данных"
+
+msgid "Host"
+msgstr "Хост"
+
+msgid "Orientation"
+msgstr "Ориентация"
+
+msgid "Reverse"
+msgstr "Обратная"
+
+msgid "Normal"
+msgstr "Обычная"
+
+msgid "Sourcing"
+msgstr "Подаётся"
+
+msgid "Not sourcing"
+msgstr "Не подаётся"
+
+msgid "Port PD revision"
+msgstr "Версия PD порта"
+
+msgid "Power adapter"
+msgstr "Блок питания"
+
+msgid "PD revision"
+msgstr "Версия PD"
+
+msgid "Cable"
+msgstr "Кабель"
+
+msgid "No cable identity reported. The adapter current rating does not tell us the cable rating."
+msgstr "Ядро не получило данные кабеля. По току блока питания нельзя определить допустимый ток кабеля."
+
+msgid "Type"
+msgstr "Тип"
+
+msgid "Active"
+msgstr "Активный"
+
+msgid "Passive"
+msgstr "Пассивный"
+
+msgid "Rated current"
+msgstr "Допустимый ток"
+
+msgid "{} A"
+msgstr "{} А"
+
+msgid "Maximum voltage"
+msgstr "Макс. напряжение"
+
+msgid "{} V"
+msgstr "{} В"
+
+msgid "Yes"
+msgstr "Да"
+
+msgid "No"
+msgstr "Нет"
+
+msgid "USB speed"
+msgstr "Скорость USB"
+
+msgid "Negotiated power"
+msgstr "Согласовано"
