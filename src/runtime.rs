@@ -138,6 +138,10 @@ impl Compositor {
         bar.bar
             .global::<shell_ui::Preferences>()
             .set_screen(output.screen.clone());
+        #[cfg(feature = "phone")]
+        if let backend::Backend::Phone(phone) = &backend {
+            output::offer_sizes(&bar.bar.global::<shell_ui::Preferences>(), phone);
+        }
         let mut scheduler = FrameScheduler::default();
         scheduler.invalidate();
 

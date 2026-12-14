@@ -1,6 +1,6 @@
 # Submit one transaction per CRTC
 
-The native backend uses Smithay for device discovery, libseat, the event source, GBM allocation, swapchain slots and DMA-BUF import. [Kms](../src/kms.rs) builds DRM requests for one DSI connector, one CRTC and its primary plane. It discovers property handles from the device. It accepts modes of the current pixel size and negotiates a linear render target with an opaque scanout format where needed. A different panel size would require a new swapchain, layout and full repaint.
+The native backend uses Smithay for device discovery, libseat, the event source, GBM allocation, swapchain slots and DMA-BUF import. [Kms](../src/kms.rs) builds DRM requests for one DSI connector, one CRTC and its primary plane. It discovers property handles from the device and negotiates a linear render target with an opaque scanout format where needed. The swapchain has the pixel size of one mode. Refresh rates of that size share it. Another size takes new buffers, a new layout and a full repaint.
 
 ## Ownership and completion
 
@@ -11,12 +11,27 @@ The native backend uses Smithay for device discovery, libseat, the event source,
 | Composition | GBM slot, source and destination, optional input fence | Frame number, scene, presentation feedback and any attached settings |
 | Direct scanout | Imported primary FB, tested with its actual configuration | Same frame data with zero-copy feedback |
 | Color or refresh alone | CRTC properties only | Applied settings, retaining the current buffer and input map |
+| Resolution | Mode of the other size with a frame drawn for it, CRTC active | Frame data and the mode, releasing the last buffer of the old size |
 | Power off | Detach plane and connector, clear ACTIVE and MODE_ID | Release scanout, forget applied color and mode |
 | Wake or seat recovery | Enable with a freshly selected frame and full output state | Replacement buffer, scene and accepted settings |
 
-A successful submission uses NONBLOCK and PAGE_FLIP_EVENT. Mode and power changes allow modesetting. TEST_ONLY validates a candidate without expecting a completion. A failed direct candidate falls back to rendering the same snapshot. The GPU path exports a fence or waits for rendering before submission. The primary plane on gs-decon lacks FB_DAMAGE_CLIPS. Damage and buffer age still matter for the renderer.
+A successful submission uses NONBLOCK and PAGE_FLIP_EVENT. Mode, resolution and power changes allow modesetting. TEST_ONLY validates a candidate without expecting a completion. A failed direct candidate falls back to rendering the same snapshot. The GPU path exports a fence or waits for rendering before submission. The primary plane on gs-decon lacks FB_DAMAGE_CLIPS. Damage and buffer age still matter for the renderer.
 
 The transaction owns the replacement slot or imported framebuffer and client buffer until completion. The previous buffer stays pinned until replacement. Only a transaction carrying a real frame can advance [Presentation](../src/presentation.rs), report a client presentation or complete a lock frame. When settings change from A to B and back to A during a flip, the event confirms B. The next comparison requests A again.
+
+## Resolution
+
+The connector can list 1080 × 2340 next to 1440 × 3120. gs-decon switches between them on an active CRTC when one commit carries the new MODE_ID and a primary framebuffer of exactly that size. The plane does not scale. The pitch may be padded to any multiple of four bytes that holds the mode width. The same commit can change the refresh rate. A request without a frame keeps the mode, because the current framebuffer has the wrong size.
+
+Phone follows the preference while nothing is in flight. It first lets the swapchain forget its buffers and destroys their EGL images. Only the buffer on the panel remains, held by its transaction. It allocates one buffer of the new size and validates it with the mode using TEST_ONLY. From then on Phone reports the new size, and the shell lays out and draws for it. Output plans Resize for the first frame because the target and the displayed mode differ in size. Completion publishes the mode and drops the old buffer. During the switch the compositor therefore holds one buffer of each size in the 92 MiB scanout pool, 26.8 MiB together. A client buffer of the new size can carry the switch as direct scanout.
+
+The output scale is the display scale times mode width / 1440. Logical sizes and the touch viewport stay the same. libinput reports contacts as fractions of the panel. Popups, layer surfaces and the lock surface receive the new preferred scale together with the toplevel trees.
+
+A refused test changes nothing. The old size is restored in the swapchain before any frame is drawn. If the real commit is refused after a successful test, the frame is dropped without backoff, the swapchain returns to the displayed size and the next frame is drawn for it. In both cases the shell restores the preference and does not try that size again until the request changes. The preference file takes a new size only after the panel has confirmed it.
+
+Waking and seat recovery enable the CRTC directly in the selected mode. If the panel does not start at a smaller size after the usual retries, the backend returns to the native size.
+
+The output tests cover planning, refusal and reset of a switch. The path has not yet run on the panel.
 
 ## Failures and reset
 
@@ -68,9 +83,9 @@ For adjustments on encoded SDR input the shell assumes sRGB. Native pairs a 65-p
 
 ## Checks
 
-Run the binary tests with and without `--features phone`. The output tests inject rejected commits, delayed events, in-flight reversals, seat loss and DPMS. The desktop checks exercise [scheduling](0007-frame-scheduler.md) and composition.
+Run the binary tests with and without `--features phone`. The output tests inject rejected commits, delayed events, in-flight reversals, seat loss, DPMS and a resolution switch that is accepted or refused. The desktop checks exercise [scheduling](0007-frame-scheduler.md) and composition.
 
-For device acceptance set `CHEETAH_TRACE_FRAMES=1`. Compare `KMS atomic` records with driver statistics and all DRM ioctls. Check idle including TEST_ONLY, a color-only change on a static direct client, a combined frame and mode change, direct fallback, DPMS and seat recovery. Verify calibration readback after wake and compare grey ramps on the panel. An ordinary framebuffer capture precedes DQE.
+For device acceptance set `CHEETAH_TRACE_FRAMES=1`. Compare `KMS atomic` records with driver statistics and all DRM ioctls. Check idle including TEST_ONLY, a color-only change on a static direct client, a combined frame and mode change, direct fallback, DPMS and seat recovery. Switch the resolution in both directions at 60 and 120 Hz, during direct scanout and before sleep, and compare CMA usage before, during and after. Verify calibration readback after wake and compare grey ramps on the panel. An ordinary framebuffer capture precedes DQE.
 
 
 Also check the added cost of one optional sync_file per accepted request.

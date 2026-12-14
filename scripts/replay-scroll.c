@@ -1,4 +1,7 @@
 // Run as root on the Pixel with Settings at the top, portrait, scale 3.5.
+// The virtual touchscreen has its own 1440 x 3120 axis range, which libinput
+// turns into fractions of the panel. The gesture covers the same part of
+// the glass in either panel mode.
 #include <fcntl.h>
 #include <linux/uinput.h>
 #include <stdio.h>

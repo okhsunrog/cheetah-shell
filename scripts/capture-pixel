@@ -22,12 +22,18 @@ dir=$(mktemp -d /run/cheetah-capture.XXXXXX)
 trap 'rm -f "$dir/sample-kms"; rmdir "$dir"' EXIT
 cat > "$dir/sample-kms"
 chmod 700 "$dir/sample-kms"
+# Frames have the size of the panel mode in use. The reader stops with an
+# error if the resolution changes after the encoder has started.
+mode=$("$dir/sample-kms" size)
+[[ $mode =~ ^([1-9][0-9]*)x([1-9][0-9]*)$ ]]
 if [[ $1 == 0 ]]; then
-    "$dir/sample-kms" 0 | ffmpeg -nostdin -loglevel error -f rawvideo -pixel_format bgr0 \
-        -video_size 1440x3120 -i pipe:0 -frames:v 1 -pix_fmt rgb24 -c:v png -f image2pipe pipe:1
+    "$dir/sample-kms" 0 "$mode" | ffmpeg -nostdin -loglevel error -f rawvideo -pixel_format bgr0 \
+        -video_size "$mode" -i pipe:0 -frames:v 1 -pix_fmt rgb24 -c:v png -f image2pipe pipe:1
 else
-    "$dir/sample-kms" "$1" | ffmpeg -nostdin -loglevel error -f rawvideo -pixel_format bgr0 \
-        -video_size 480x1040 -framerate 30 -i pipe:0 -vf format=yuv420p -threads 3 \
+    # The reader keeps the center pixel of each 3x3 block.
+    sampled=$((BASH_REMATCH[1] / 3))x$((BASH_REMATCH[2] / 3))
+    "$dir/sample-kms" "$1" "$mode" | ffmpeg -nostdin -loglevel error -f rawvideo -pixel_format bgr0 \
+        -video_size "$sampled" -framerate 30 -i pipe:0 -vf format=yuv420p -threads 3 \
         -c:v libx264 -preset ultrafast -crf 18 -movflags frag_keyframe+empty_moov+default_base_moof \
         -f mp4 pipe:1
 fi

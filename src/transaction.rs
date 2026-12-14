@@ -3,11 +3,20 @@
 use crate::dqe::Color;
 use std::time::{Duration, Instant};
 
+/// Modes of one pixel size can replace each other under the same framebuffer.
+pub trait Extent {
+    fn extent(&self) -> (u16, u16);
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModeChange<M> {
     Keep,
     Enable(M),
+    /// Another refresh rate at the displayed size.
     Switch(M),
+    /// Another pixel size on the active CRTC. Only a frame of that size can
+    /// carry it.
+    Resize(M),
     Disable,
 }
 
@@ -26,6 +35,18 @@ impl<M> Changes<M> {
 pub struct OutputTransaction<M, B, F> {
     pub changes: Changes<M>,
     pub frame: Option<(B, F)>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Attempt<M, P> {
+    /// The kernel took these changes. Record them and the proof of the
+    /// request with [`Output::accepted`].
+    Sent(Changes<M>, P),
+    /// Nothing is in flight. A required part waits for its retry time.
+    Deferred,
+    /// The kernel refused the mode of another size. The frame drawn for it
+    /// fits no other mode and the panel still shows the previous one.
+    Refused,
 }
 
 #[derive(Default)]
@@ -82,7 +103,7 @@ pub struct Output<M, B, F, P = ()> {
     pub frame_retry: Retry,
 }
 
-impl<M: Copy + Eq, B, F, P> Output<M, B, F, P> {
+impl<M: Copy + Eq + Extent, B, F, P> Output<M, B, F, P> {
     pub fn new(target: M) -> Self {
         Self {
             powered: true,
@@ -148,6 +169,15 @@ impl<M: Copy + Eq, B, F, P> Output<M, B, F, P> {
         let mode = match self.mode {
             None if !frame => return None, // never wake onto an old framebuffer
             None => Enable(self.target),
+            // The backend draws every frame for the target size. That frame
+            // cannot be shown without the mode, nor the mode without it.
+            Some(old) if old.extent() != self.target.extent() => {
+                if frame {
+                    Resize(self.target)
+                } else {
+                    Keep
+                }
+            }
             Some(old) if old != self.target && self.mode_retry.ready(now) => Switch(self.target),
             Some(_) => Keep,
         };
@@ -160,19 +190,21 @@ impl<M: Copy + Eq, B, F, P> Output<M, B, F, P> {
 
     /// A rejected ioctl has no event. Isolate optional properties so a bad
     /// profile or rate cannot prevent a protected frame reaching the panel.
+    /// A refused size leaves the displayed state untouched. The backend
+    /// must return to that size before it draws again.
     pub fn attempt(
         &mut self,
         now: Instant,
         mut changes: Changes<M>,
         frame: bool,
         mut submit: impl FnMut(Changes<M>, Option<Color>) -> anyhow::Result<P>,
-    ) -> anyhow::Result<Option<(Changes<M>, P)>> {
+    ) -> anyhow::Result<Attempt<M, P>> {
         loop {
             if changes.empty() && !frame {
-                return Ok(None);
+                return Ok(Attempt::Deferred);
             }
             match submit(changes, self.color) {
-                Ok(proof) => return Ok(Some((changes, proof))),
+                Ok(proof) => return Ok(Attempt::Sent(changes, proof)),
                 Err(e) if changes.color.is_some() => {
                     let retry = self.color_retry.failed(now);
                     tracing::warn!(%e, retry, "atomic update rejected, deferring DQE");
@@ -183,12 +215,16 @@ impl<M: Copy + Eq, B, F, P> Output<M, B, F, P> {
                     tracing::warn!(%e, retry, "atomic update rejected, retaining displayed mode");
                     changes.mode = ModeChange::Keep;
                 }
+                Err(e) if matches!(changes.mode, ModeChange::Resize(_)) => {
+                    tracing::error!(%e, "atomic resolution switch rejected, retaining displayed mode");
+                    return Ok(Attempt::Refused);
+                }
                 Err(e) => {
                     if !self.frame_retry.failed(now) {
                         return Err(e.context("primary atomic request failed after retries"));
                     }
                     tracing::warn!(%e, "retry primary atomic request after backoff");
-                    return Ok(None);
+                    return Ok(Attempt::Deferred);
                 }
             }
         }
@@ -275,7 +311,7 @@ impl<M: Copy + Eq, B, F, P> Output<M, B, F, P> {
         }
         match tx.changes.mode {
             ModeChange::Keep => {}
-            ModeChange::Enable(mode) | ModeChange::Switch(mode) => {
+            ModeChange::Enable(mode) | ModeChange::Switch(mode) | ModeChange::Resize(mode) => {
                 self.mode = Some(mode);
                 self.known_off = false;
                 self.mode_retry = Retry::default();
@@ -321,6 +357,21 @@ impl<M: Copy + Eq, B, F, P> Output<M, B, F, P> {
 mod tests {
     use super::{ModeChange::*, *};
     type TestOutput = Output<u16, &'static str, u32>;
+    // Width and refresh rate.
+    type Timing = (u16, u16);
+    type SizedOutput = Output<Timing, &'static str, u32>;
+
+    impl Extent for u16 {
+        fn extent(&self) -> (u16, u16) {
+            (1440, 3120)
+        }
+    }
+
+    impl Extent for Timing {
+        fn extent(&self) -> (u16, u16) {
+            (self.0, self.0 / 6 * 13)
+        }
+    }
 
     fn color(profile: i32) -> Color {
         Color::new(&crate::display::parse(&format!("profile={profile}")), 12)
@@ -409,7 +460,7 @@ mod tests {
         let result = out
             .attempt(t, changes, false, |_, _| anyhow::bail!("busy"))
             .unwrap();
-        assert_eq!(result, None);
+        assert_eq!(result, Attempt::Deferred);
         assert_eq!(out.color, Some(color(1)));
         assert!(!out.busy());
         assert_eq!(out.plan(t, false), None);
@@ -440,14 +491,16 @@ mod tests {
         out.configure(120, Some(color(2)));
         let mut attempts = vec![];
         let changes = out.plan(t, true).unwrap();
-        let (sent, ()) = out
+        let result = out
             .attempt(t, changes, true, |delta, _| {
                 attempts.push(delta);
                 anyhow::ensure!(delta.empty(), "invalid optional property");
                 Ok(())
             })
-            .unwrap()
             .unwrap();
+        let Attempt::Sent(sent, ()) = result else {
+            panic!("{result:?}")
+        };
         assert_eq!(attempts.len(), 3);
         assert!(sent.empty());
         out.accepted(
@@ -473,10 +526,10 @@ mod tests {
         out.configure(60, Some(color(2)));
         for delay in [Some(50), Some(250), Some(1000), None] {
             let changes = out.plan(t, false).unwrap();
-            assert!(
+            assert_eq!(
                 out.attempt(t, changes, false, |_, _| anyhow::bail!("bad profile"))
-                    .unwrap()
-                    .is_none()
+                    .unwrap(),
+                Attempt::Deferred
             );
             assert_eq!(out.timeout(t), delay.map(Duration::from_millis));
             t += Duration::from_millis(delay.unwrap_or(5000));
@@ -494,7 +547,7 @@ mod tests {
         let sent = out
             .attempt(t, changes, true, |_, _| anyhow::bail!("busy"))
             .unwrap();
-        assert_eq!(sent, None);
+        assert_eq!(sent, Attempt::Deferred);
         assert!(!out.busy());
         assert_eq!(out.displayed, Some("direct"));
         let wake = t + out.timeout(t).unwrap();
@@ -710,5 +763,182 @@ mod tests {
         );
         assert_eq!(out.complete(), Some(3));
         assert_eq!(out.displayed, Some("protected"));
+    }
+
+    const FULL: Timing = (1440, 60);
+    const SMALL: Timing = (1080, 60);
+    const SMALL_FAST: Timing = (1080, 120);
+
+    fn full(now: Instant) -> SizedOutput {
+        let mut output = SizedOutput::new(FULL);
+        output.configure(FULL, Some(color(1)));
+        let changes = output.plan(now, true).unwrap();
+        assert_eq!(changes.mode, Enable(FULL));
+        output.accepted(
+            now,
+            (),
+            OutputTransaction {
+                changes,
+                frame: Some(("full", 1)),
+            },
+        );
+        assert_eq!(output.complete(), Some(1));
+        output
+    }
+
+    #[test]
+    fn resolution_rides_on_a_frame_of_the_new_size_and_then_releases_the_old_buffer() {
+        let t = Instant::now();
+        let mut out = full(t);
+        out.configure(SMALL_FAST, Some(color(1)));
+        // The current framebuffer cannot take a mode of another size.
+        assert_eq!(out.plan(t, false), None);
+        assert_eq!(out.timeout(t), None);
+        out.configure(SMALL_FAST, Some(color(2)));
+        assert_eq!(
+            out.plan(t, false),
+            Some(Changes {
+                mode: Keep,
+                color: Some(color(2))
+            })
+        );
+        let changes = out.plan(t, true).unwrap();
+        assert_eq!(
+            changes,
+            Changes {
+                mode: Resize(SMALL_FAST),
+                color: Some(color(2))
+            }
+        );
+        out.accepted(
+            t,
+            (),
+            OutputTransaction {
+                changes,
+                frame: Some(("small", 2)),
+            },
+        );
+        // Both sizes stay allocated only until the switch completes.
+        assert_eq!(out.displayed, Some("full"));
+        assert_eq!(out.mode, Some(FULL));
+        assert_eq!(out.plan(t, true), None);
+        assert_eq!(out.complete(), Some(2));
+        assert_eq!(out.displayed, Some("small"));
+        assert_eq!(out.mode, Some(SMALL_FAST));
+        assert_eq!(out.color, Some(color(2)));
+        assert_eq!(out.plan(t, false), None);
+        // A rate at the new size is again a property of the same framebuffer.
+        out.configure(SMALL, Some(color(2)));
+        let changes = out.plan(t, false).unwrap();
+        assert_eq!(changes.mode, Switch(SMALL));
+        out.accepted(
+            t,
+            (),
+            OutputTransaction {
+                changes,
+                frame: None,
+            },
+        );
+        assert_eq!(out.complete(), None);
+        assert_eq!(out.mode, Some(SMALL));
+        assert_eq!(out.displayed, Some("small"));
+    }
+
+    #[test]
+    fn refused_resolution_changes_nothing_and_does_not_delay_the_next_frame() {
+        let t = Instant::now();
+        let mut out = full(t);
+        out.configure(SMALL, Some(color(2)));
+        let changes = out.plan(t, true).unwrap();
+        let mut attempts = vec![];
+        let result = out
+            .attempt(t, changes, true, |delta, _| {
+                attempts.push(delta);
+                anyhow::bail!("no seamless switch")
+            })
+            .unwrap();
+        assert_eq!(result, Attempt::Refused);
+        // Never offer the frame of the new size to the old mode.
+        assert_eq!(
+            attempts,
+            [
+                changes,
+                Changes {
+                    mode: Resize(SMALL),
+                    color: None
+                }
+            ]
+        );
+        assert!(!out.busy());
+        assert_eq!(out.mode, Some(FULL));
+        assert_eq!(out.color, Some(color(1)));
+        assert_eq!(out.displayed, Some("full"));
+        // The backend returns to the displayed size and draws again at once.
+        out.configure(FULL, Some(color(2)));
+        assert_eq!(
+            out.plan(t, true),
+            Some(Changes {
+                mode: Keep,
+                color: None
+            })
+        );
+        let wait = out.timeout(t).unwrap();
+        assert_eq!(
+            out.plan(t + wait, false),
+            Some(Changes {
+                mode: Keep,
+                color: Some(color(2))
+            })
+        );
+    }
+
+    #[test]
+    fn selected_resolution_survives_dpms_and_seat_loss() {
+        let t = Instant::now();
+        let mut out = full(t);
+        out.configure(SMALL, Some(color(1)));
+        let changes = out.plan(t, true).unwrap();
+        assert_eq!(changes.mode, Resize(SMALL));
+        out.accepted(
+            t,
+            (),
+            OutputTransaction {
+                changes,
+                frame: Some(("small", 2)),
+            },
+        );
+        // The old event still retires the full-size buffer.
+        out.reset();
+        assert_eq!(out.complete(), None);
+        assert_eq!(out.displayed, Some("small"));
+        assert_eq!(out.mode, None);
+        assert_eq!(out.plan(t, false), None);
+        let changes = out.plan(t, true).unwrap();
+        assert_eq!(changes.mode, Enable(SMALL));
+        out.accepted(
+            t,
+            (),
+            OutputTransaction {
+                changes,
+                frame: Some(("resumed", 3)),
+            },
+        );
+        assert_eq!(out.complete(), Some(3));
+        out.powered = false;
+        let off = out.plan(t, false).unwrap();
+        assert_eq!(off.mode, Disable);
+        out.accepted(
+            t,
+            (),
+            OutputTransaction {
+                changes: off,
+                frame: None,
+            },
+        );
+        assert_eq!(out.complete(), None);
+        assert_eq!(out.displayed, None);
+        out.powered = true;
+        out.configure(SMALL_FAST, Some(color(1)));
+        assert_eq!(out.plan(t, true).unwrap().mode, Enable(SMALL_FAST));
     }
 }

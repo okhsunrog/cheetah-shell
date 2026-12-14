@@ -32,7 +32,7 @@ The wakeup lead including margin never exceeds one refresh interval. Direct
 scanout preserves the existing composition estimate. Invalidating the
 scheduler clears pending timestamps and the estimate.
 
-Automatic refresh requests 120 Hz during interaction, held touches, shell animation and rapid visible client updates, then 60 Hz after a two-second grace period. Until content hints are available, three visible client changes within 50 ms count as motion. This can also boost a 60 fps video. Fixed modes override automatic selection. The panel and kernel handle LTPO. [Output transactions](0008-output-transactions.md) can apply refresh or color changes on the current framebuffer. A color change can itself cause a hardware frame.
+Automatic refresh requests 120 Hz during interaction, held touches, shell animation and rapid visible client updates, then 60 Hz after a two-second grace period. Until content hints are available, three visible client changes within 50 ms count as motion. This can also boost a 60 fps video. Fixed modes override automatic selection. The rate is looked up among the modes of the selected resolution. The panel and kernel handle LTPO. [Output transactions](0008-output-transactions.md) can apply refresh or color changes on the current framebuffer. A color change can itself cause a hardware frame.
 
 ## Verification and limits
 

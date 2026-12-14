@@ -1,5 +1,6 @@
 //! Atomic DRM for gs-decon's single primary plane. Only this module submits
 //! output changes. Property blobs and exported fences live through the ioctl.
+//! The swapchain has the size of one mode and is rebuilt for another.
 use crate::{
     dqe::{Blobs, Color, Profiles},
     transaction::{Changes, ModeChange},
@@ -57,9 +58,12 @@ impl<H: ResourceHandle> Props<H> {
     }
 }
 
+/// The primary plane covers the whole mode and never scales. `size` is the
+/// mode size this framebuffer was made for.
 pub struct Plane {
     pub fb: framebuffer::Handle,
     pub src: Rectangle<f64, Buffer>,
+    pub size: (u16, u16),
     pub fence: Option<OwnedFd>,
 }
 
@@ -70,7 +74,6 @@ pub struct Kms {
     connector: Props<connector::Handle>,
     crtc: Props<crtc::Handle>,
     plane: Props<plane::Handle>,
-    size: (u16, u16),
     trace: bool,
     out_fence: std::cell::Cell<bool>,
 }
@@ -93,14 +96,12 @@ impl Kms {
         connector: connector::Handle,
         crtc: crtc::Handle,
         plane: PlaneInfo,
-        mode: Mode,
     ) -> Result<Self> {
         Ok(Self {
             connector: Props::new(&fd, connector)?,
             crtc: Props::new(&fd, crtc)?,
             plane: Props::new(&fd, plane.handle)?,
             formats: plane.formats,
-            size: mode.size(),
             out_fence: std::cell::Cell::new(true),
             trace: std::env::var_os("CHEETAH_TRACE_FRAMES").is_some(),
             fd,
@@ -152,8 +153,8 @@ impl Kms {
             ("SRC_H", fixed(p.src.size.h)),
             ("CRTC_X", 0),
             ("CRTC_Y", 0),
-            ("CRTC_W", self.size.0.into()),
-            ("CRTC_H", self.size.1.into()),
+            ("CRTC_W", p.size.0.into()),
+            ("CRTC_H", p.size.1.into()),
         ] {
             self.plane.set(req, name, value)?;
         }
@@ -201,13 +202,22 @@ impl Kms {
         let mut req = AtomicModeReq::new();
         let mut blobs = Blobs::new(&self.fd);
         match changes.mode {
-            Enable(mode) | Switch(mode) => {
-                ensure!(mode.size() == self.size, "mode needs a new swapchain");
-                if matches!(changes.mode, Enable(_)) {
-                    ensure!(plane.is_some(), "enable without a safe frame");
-                    self.connector
-                        .set(&mut req, "CRTC_ID", u32::from(self.crtc.object))?;
-                    self.crtc.set(&mut req, "ACTIVE", 1u64)?;
+            Enable(mode) | Switch(mode) | Resize(mode) => {
+                ensure!(
+                    plane.is_none_or(|p| p.size == mode.size()),
+                    "framebuffer does not match the mode"
+                );
+                match changes.mode {
+                    Enable(_) => {
+                        ensure!(plane.is_some(), "enable without a safe frame");
+                        self.connector
+                            .set(&mut req, "CRTC_ID", u32::from(self.crtc.object))?;
+                        self.crtc.set(&mut req, "ACTIVE", 1u64)?;
+                    }
+                    // The CRTC stays active. The kernel changes the panel
+                    // between two frames once it has a framebuffer to show.
+                    Resize(_) => ensure!(plane.is_some(), "resolution change without a frame"),
+                    _ => {}
                 }
                 self.crtc
                     .set(&mut req, "MODE_ID", blobs.make(Some(&mode))?)?;
@@ -262,6 +272,7 @@ impl Kms {
 pub struct Buffers {
     chain: Swapchain<GbmAllocator<DrmDeviceFd>>,
     opaque: bool,
+    size: (u16, u16),
 }
 
 impl Buffers {
@@ -306,24 +317,29 @@ impl Buffers {
             let mut buffers = Self {
                 chain: Swapchain::new(allocator, w.into(), h.into(), code, vec![modifier]),
                 opaque,
+                size: (w, h),
             };
-            let result = buffers.acquire(kms).and_then(|(_, _, plane)| {
-                kms.commit(
-                    Changes {
-                        mode: ModeChange::Enable(mode),
-                        color: None,
-                    },
-                    None,
-                    Some(&plane),
-                    true,
-                )
-            });
-            match result {
-                Ok(_) => return Ok(buffers),
-                Err(e) => tracing::warn!(%e, ?code, "reject primary buffer format"),
+            match buffers.test(kms, ModeChange::Enable(mode)) {
+                Ok(()) => return Ok(buffers),
+                Err(e) => {
+                    tracing::warn!(e = %format_args!("{e:#}"), ?code, "reject primary buffer format")
+                }
             }
         }
         bail!("no renderable linear primary buffer passed atomic validation")
+    }
+
+    /// Let the kernel check one buffer of this chain together with the mode
+    /// change it is meant for. Nothing reaches the panel. The allocator may
+    /// pad the pitch. A refusal names it with the size for the log.
+    pub fn test(&mut self, kms: &Kms, mode: ModeChange<Mode>) -> Result<()> {
+        let (slot, _, plane) = self.acquire(kms)?;
+        kms.commit(Changes { mode, color: None }, None, Some(&plane), true)
+            .with_context(|| {
+                let (w, h) = self.size;
+                format!("{w}x{h} framebuffer with pitch {}", slot.stride())
+            })?;
+        Ok(())
     }
 
     pub fn acquire(&mut self, kms: &Kms) -> Result<(Slot<GbmBuffer>, Dmabuf, Plane)> {
@@ -334,7 +350,7 @@ impl Buffers {
         }
         let fb = *slot.userdata().get::<GbmFramebuffer>().unwrap().as_ref();
         let dmabuf = slot.export()?;
-        let (w, h) = kms.size;
+        let (w, h) = self.size;
         let src = Rectangle::from_size((f64::from(w), f64::from(h)).into());
         Ok((
             slot,
@@ -342,9 +358,23 @@ impl Buffers {
             Plane {
                 fb,
                 src,
+                size: self.size,
                 fence: None,
             },
         ))
+    }
+
+    pub fn size(&self) -> (u16, u16) {
+        self.size
+    }
+
+    /// Continue with buffers of another mode size in the negotiated format.
+    /// The chain forgets every old buffer. One that is on the panel or in
+    /// flight stays alive in its transaction until a later frame replaces
+    /// it. The scanout pool never has to hold two complete chains.
+    pub fn resize(&mut self, size: (u16, u16)) {
+        self.chain.resize(size.0.into(), size.1.into());
+        self.size = size;
     }
 
     pub fn depth(&self) -> i32 {
@@ -372,6 +402,7 @@ mod tests {
         for change in [
             ModeChange::Enable(60),
             ModeChange::Switch(120),
+            ModeChange::Resize(120),
             ModeChange::Disable,
         ] {
             assert_eq!(flags(&change, false), event | Flags::ALLOW_MODESET);

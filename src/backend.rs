@@ -147,6 +147,18 @@ impl Backend {
             Self::Phone(_) => Transform::Normal,
         }
     }
+    /// Whether the output runs the resolution these preferences ask for.
+    /// Only the panel has modes to choose from.
+    pub fn shows(&self, prefs: &crate::shell_ui::ScreenPrefs) -> bool {
+        match self {
+            Self::Headless(_) | Self::Nested(_) => {
+                let _ = prefs;
+                true
+            }
+            #[cfg(feature = "phone")]
+            Self::Phone(b) => b.shows(prefs),
+        }
+    }
     pub fn toggle_power(&mut self) {
         #[cfg(feature = "phone")]
         if let Self::Phone(b) = self {

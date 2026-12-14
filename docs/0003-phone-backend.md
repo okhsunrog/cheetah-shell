@@ -13,7 +13,8 @@ device. Mesa's kmsro driver pairs that device with Panfrost for GLES. This
 avoids a second compositor and lets Smithay negotiate a common
 format/modifier with the primary plane. CHEETAH_DRM_DEVICE overrides the
 card path. Session pause suspends libinput and releases KMS. Resume resets
-the swapchain.
+the swapchain. The swapchain has the size of the selected mode and is
+rebuilt when [the resolution changes](0008-output-transactions.md#resolution).
 
 Verified on the Pixel 7 Pro with Phoc and Phosh stopped: DSI-1 at
 1440×3120, 120 Hz, Mesa 26.3.1, Mali-G710 MC7. A KMS capture of the

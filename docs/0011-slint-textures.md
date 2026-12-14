@@ -10,7 +10,8 @@ translates its source rectangle into local bottom-origin texture pixels.
 
 These are nominal RGBA8 sizes for 1440 × 3120 at scale 3.5. They exclude
 stencil storage, padding, driver allocations, cached layers, client images
-and scanout buffers.
+and scanout buffers. In the 1080 × 2340 panel mode each dimension is 0.75
+of these figures and each allocation about 56 % of them.
 
 | Texture | Pixels | MiB | Contents |
 | --- | ---: | ---: | --- |

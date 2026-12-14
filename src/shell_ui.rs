@@ -610,9 +610,12 @@ impl ShellUi {
         self.bar.set_settings_x(logical(a.settings_x));
         self.bar.set_settings_y(logical(a.settings_y));
         self.bar.set_settings_open(a.settings_open);
+        // 2.625 at the smaller panel mode needs its third decimal.
+        let scale = format!("{:.3}", a.scale);
+        let scale = scale.trim_end_matches('0').trim_end_matches('.');
         self.bar
             .global::<Preferences>()
-            .set_resolution(format!("{} × {} px · {:.2}×", a.pw, a.ph, a.scale).into());
+            .set_resolution(format!("{} × {} px · {scale}×", a.pw, a.ph).into());
         self.bar.set_shelf_height(logical(a.shelf()));
         self.update_rows();
         self.update_page(self.bar.get_page());

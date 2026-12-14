@@ -103,8 +103,8 @@ performance, physical confirmation and end-to-end authentication open.
 Keep a separate record of the installed binary and kernel. Run the
 [output checklist](0008-output-transactions.md) with direct scanout,
 a banner forcing composition and a return to direct scanout. Check
-60/120 Hz, DQE, rotation, touch, Squeekboard, lock, display power and
-seat reacquisition. Record idle commits separately from panel activity.
+60/120 Hz, both panel resolutions and the switch between them, DQE,
+rotation, touch, Squeekboard, lock, display power and seat reacquisition. Record idle commits separately from panel activity.
 Compare touch-to-presentation percentiles, missed deadlines and the first
 frame after idle using the same workload and display mode. A host test or
 a successful cross-build does not establish physical display behavior.
