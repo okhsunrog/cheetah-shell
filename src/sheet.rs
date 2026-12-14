@@ -8,6 +8,10 @@ pub struct Sheet {
     settle: Option<(Instant, f64)>,
 }
 impl Sheet {
+    /// Revoke focus as soon as opening starts. Restore it after the last closing sample.
+    pub fn engaged(&self) -> bool {
+        self.target > 0. || self.position > 0.
+    }
     pub fn captures(&self, y: f64) -> bool {
         self.position > 0. && (self.target == 1. || y <= self.position)
     }

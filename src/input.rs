@@ -1,5 +1,6 @@
-use crate::scheduler::{Reason, Requests};
-use crate::{sheet::Sheet, wm::WindowManager};
+use crate::focus::KeyboardTarget;
+use crate::scheduler::Reason;
+use crate::state::ShellState;
 use smithay::backend::{
     input::{
         AbsolutePositionEvent, ButtonState, Event, InputBackend, InputEvent, KeyState,
@@ -7,7 +8,7 @@ use smithay::backend::{
     },
     winit::WinitEvent,
 };
-use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+
 use smithay::reexports::winit::keyboard::{Key, NamedKey};
 use smithay::utils::{Clock, Monotonic};
 use std::time::{Duration, Instant};
@@ -120,131 +121,11 @@ pub mod control;
 mod playground;
 pub use playground::Playground;
 
-pub struct Input {
-    pub playground: Option<Playground>,
-    pub cards: crate::recents::Overlay,
-    pub reload_edges: bool,
-    pub light: Light,
-    pub opening: Option<crate::launcher::Opening>,
-    pub wm: WindowManager<WlSurface>,
-    pub shade: Sheet,
-    pub drawer: Sheet,
-    pub pins_top: f64,
-    pub pins_height: f64,
-    pub events: Vec<ShellEvent>,
-    pub client_events: Vec<ClientEvent>,
-    pub handle_x: [f64; 2],
-    pub viewport: [f64; 4],
-    pub height_dp: f64,
-    pub layers: Vec<[f64; 4]>,
-    pointer: [f64; 2],
-    touch_slot: Option<TouchSlot>,
-    app_slots: Vec<TouchSlot>,
-    back_start: Option<[f64; 2]>,
-    contact: Option<Contact>,
-    moved: bool,
-    pub handle_top: f64,
-    pub side_status: bool,
-    pub immersive: bool,
-    pub client_height: f64,
-    pub requests: Requests,
-    #[cfg(feature = "phone")]
-    pub presented: Option<Instant>,
-    pub activity: bool,
-    pub access: Vec<crate::accessibility::Event>,
-    pub locked: bool,
-    pub wake_screen: bool,
-    pub covered: bool,
-    pub dark: bool,
-    pub pull: f64,
-    pub volume_until: Option<Instant>,
-    pub volume_key: Option<(i32, Instant, Instant)>,
-    pub banner: i32,
-    pub notice_actions: Vec<(i32, i32)>,
-    pub orientation: crate::panel::Rotation,
-    pub rotation_locked: bool,
-    pub touch_transform: smithay::utils::Transform,
-    pub power_toggle: bool,
-    pub touch_time_us: Option<u64>,
-    pub close: bool,
-}
-impl Input {
-    pub fn new(wake_screen: bool) -> Self {
-        Self {
-            playground: None,
-            cards: Default::default(),
-            reload_edges: false,
-            light: Light::default(),
-            opening: None,
-            wm: Default::default(),
-            shade: Sheet::default(),
-            drawer: Sheet::default(),
-            pins_top: 0.28,
-            pins_height: 0.1,
-            events: vec![],
-            client_events: vec![],
-            handle_x: [0., 1.],
-            viewport: [0., 0., 1., 1.],
-            height_dp: 1.,
-            layers: Vec::new(),
-            pointer: [0.; 2],
-            touch_slot: None,
-            app_slots: vec![],
-            back_start: None,
-            contact: None,
-            moved: false,
-            handle_top: 1.,
-            side_status: false,
-            immersive: false,
-            client_height: 1.,
-            requests: Requests::default(),
-            #[cfg(feature = "phone")]
-            presented: None,
-            activity: false,
-            access: vec![],
-            locked: false,
-            wake_screen,
-            covered: wake_screen,
-            dark: false,
-            pull: 0.,
-            volume_until: None,
-            volume_key: None,
-            banner: 0,
-            notice_actions: vec![],
-            orientation: crate::panel::Rotation::Upright,
-            rotation_locked: false,
-            touch_transform: smithay::utils::Transform::Normal,
-            power_toggle: false,
-            touch_time_us: None,
-            close: false,
-        }
-    }
-    pub fn configure_geometry(
-        &mut self,
-        panel: &crate::panel::Panel,
-        atlas: crate::shell_ui::Atlas,
-    ) {
-        let size = panel.output_size;
-        self.wm.lift.rise = atlas.rise() as f64 / panel.app.size.h as f64;
-        self.wm.lift.shelf = atlas.overview_shelf() as f64 / panel.app.size.h as f64;
-        self.pins_top = atlas.pins_top() as f64 / panel.app.size.h as f64;
-        self.pins_height = (80. * atlas.scale).round() / panel.app.size.h as f64;
-        // Keep the gesture target generous independently of the visible ink.
-        let half_target = (90. * panel.pixels_per_logical).round() as i32;
-        self.handle_x = [size.w / 2 - half_target, size.w / 2 + half_target]
-            .map(|x| f64::from(x - panel.app.loc.x) / f64::from(panel.app.size.w));
-        self.height_dp = f64::from(panel.app.size.h) / panel.pixels_per_logical;
-        self.light.width = panel.app.size.w as f64 / panel.pixels_per_logical;
-        self.handle_top = 1. - crate::gesture::NAVIGATION_HEIGHT_DP / self.height_dp;
-        self.side_status = panel.side_status;
-        self.immersive = false;
-        self.viewport = [
-            panel.app.loc.x as f64 / size.w as f64,
-            panel.app.loc.y as f64 / size.h as f64,
-            panel.app.size.w as f64 / size.w as f64,
-            panel.app.size.h as f64 / size.h as f64,
-        ];
-    }
+mod router;
+use router::Dispatch;
+pub use router::InputRouter;
+
+impl ShellState {
     fn content(&self, x: f64, y: f64) -> [f64; 2] {
         let p = self.touch_transform.transform_point_in(
             smithay::utils::Point::<_, smithay::utils::Logical>::from((x, y)),
@@ -254,19 +135,6 @@ impl Input {
         let [l, t, w, h] = self.viewport;
         [(x - l) / w, (y - t) / h]
     }
-    pub fn toggle_screen_power(&mut self, session_locked: bool) {
-        self.dark = !self.dark;
-        // Block desktop input while blank even when no swipe is required.
-        // An external session lock owns its own surfaces and unlock path.
-        if self.dark {
-            if !session_locked {
-                self.covered = true;
-            }
-        } else {
-            self.covered &= self.wake_screen;
-        }
-    }
-
     fn top_shade_edge(&self, p: [f64; 2]) -> bool {
         if self.immersive {
             // content() uses the normal work area, even for pixels above it.
@@ -277,44 +145,14 @@ impl Input {
             p[1] < 0. || (self.side_status && p[1] * self.height_dp < 8.)
         }
     }
-    #[cfg(feature = "phone")]
-    pub fn touching(&self) -> bool {
-        self.touch_slot.is_some() || !self.app_slots.is_empty()
-    }
-
-    pub fn animating(&self, ui: &crate::shell_ui::ShellUi) -> bool {
-        !self.locked
-            && ((self.motion_running()
-                && (self.wm.lift.animating() || self.drawer.animating() || self.shade.animating()))
-                || (self.settings_active() && ui.animating())
-                || self
-                    .opening
-                    .as_ref()
-                    .is_some_and(|o| !o.expanded || !o.waiting()))
-    }
 
     pub fn tasks_changed(&mut self, now: Instant) {
         // Header coordinates point into a compact atlas. Never replay a tap
         // against the replacement header when its sprite slot is reused.
-        if matches!(self.contact, Some(Contact::Card { .. })) && !self.moved {
+        if matches!(self.router.contact, Some(Contact::Card { .. })) && !self.router.moved {
             self.cancel(now);
         }
         self.cards = Default::default();
-    }
-    pub fn settings_active(&self) -> bool {
-        self.wm.active().is_some_and(|t| t.surface().is_none())
-    }
-    pub fn show_settings(&mut self, now: Instant) {
-        self.drawer = Sheet::default();
-        self.shade.close(now);
-        self.wm.show_settings(now);
-        self.requests.request(Reason::Shell);
-    }
-    pub fn overlays(&self) -> bool {
-        self.covered || self.volume_until.is_some() || self.banner != 0
-    }
-    pub fn volume_top(&self) -> f64 {
-        (self.height_dp * 0.23).min((self.height_dp - 178.).max(0.))
     }
     fn audio_hit(&self, p: [f64; 2]) -> bool {
         self.volume_until.is_some()
@@ -333,18 +171,18 @@ impl Input {
         let percent = ((1. - (p[1] * self.height_dp - self.volume_top() - 9.) / 113.) * 100.)
             .clamp(0., 100.)
             .round() as u32;
-        self.events.push(ShellEvent::VolumeTo(percent));
+        self.router.events.push(ShellEvent::VolumeTo(percent));
         self.requests.request(Reason::Shell);
     }
     pub fn repeat_volume(&mut self, now: Instant) {
-        if let Some((step, due, end)) = self.volume_key
+        if let Some((step, due, end)) = self.router.volume_key
             && now >= due
         {
             if now >= end {
-                self.volume_key = None;
+                self.router.volume_key = None;
             } else {
-                self.events.push(ShellEvent::Volume(step));
-                self.volume_key = Some((step, now + Duration::from_millis(100), end));
+                self.router.events.push(ShellEvent::Volume(step));
+                self.router.volume_key = Some((step, now + Duration::from_millis(100), end));
             }
         }
     }
@@ -353,7 +191,7 @@ impl Input {
         self.requests.request(Reason::Shell);
     }
     pub fn audio_held(&self) -> bool {
-        matches!(self.contact, Some(Contact::Audio(_)))
+        matches!(self.router.contact, Some(Contact::Audio(_)))
     }
     fn over_app(&self, p: [f64; 2]) -> bool {
         if self.covered || self.dark || self.audio_hit(p) || self.banner_hit(p) {
@@ -365,8 +203,8 @@ impl Input {
             let [left, top, width, height] = self.viewport;
             return self.wm.lift.active_index().is_some()
                 && !self.settings_active()
-                && self.drawer.position == 0.
-                && self.shade.position == 0.
+                && !self.drawer.engaged()
+                && !self.shade.engaged()
                 && (0. ..=1.).contains(&(left + p[0] * width))
                 && (0. ..=1.).contains(&(top + p[1] * height));
         }
@@ -377,18 +215,18 @@ impl Input {
             || (self.wm.lift.active_index().is_some()
                 && !self.settings_active()
                 && p[1] < self.client_height
-                && self.drawer.position == 0.))
-            && self.shade.position == 0.
+                && !self.drawer.engaged()))
+            && !self.shade.engaged()
             && p.iter().all(|v| (0. ..=1.).contains(v))
     }
     fn on_handle(&self, p: [f64; 2]) -> bool {
         p[1] >= self.handle_top && (self.handle_x[0]..=self.handle_x[1]).contains(&p[0])
     }
     pub fn preview(&self) -> bool {
-        matches!(self.contact, Some(Contact::Light { preview: true }))
+        matches!(self.router.contact, Some(Contact::Light { preview: true }))
     }
     pub fn sliding(&self) -> bool {
-        matches!(self.contact, Some(Contact::Light { .. }))
+        matches!(self.router.contact, Some(Contact::Light { .. }))
     }
     fn hit_light(&self, p: [f64; 2]) -> bool {
         let y = p[1] * self.height_dp;
@@ -402,7 +240,7 @@ impl Input {
         }
         self.shade.position == 0.
             && self.settings_active()
-            && self.drawer.position == 0.
+            && !self.drawer.engaged()
             && (66. ..self.height_dp - 28.).contains(&y)
             && self
                 .light
@@ -410,7 +248,7 @@ impl Input {
                 .is_some_and(|top| (top..top + 60.).contains(&y))
     }
     fn down(&mut self, p: [f64; 2], now: Instant) {
-        if self.contact.is_some() {
+        if self.router.contact.is_some() {
             return;
         }
         if self.dark {
@@ -418,7 +256,7 @@ impl Input {
         }
         if self.audio_hit(p) {
             let mute = p[1] * self.height_dp - self.volume_top() >= 124.;
-            self.contact = Some(Contact::Audio(mute));
+            self.router.contact = Some(Contact::Audio(mute));
             self.show_volume();
             if !mute {
                 self.audio_drag(p);
@@ -429,26 +267,26 @@ impl Input {
             self.requests.request(Reason::Shell);
         }
         if self.covered {
-            self.contact = Some(Contact::Cover(p));
+            self.router.contact = Some(Contact::Cover(p));
             return;
         }
         if self.banner_hit(p) {
-            self.contact = Some(Contact::Banner(self.banner, p));
+            self.router.contact = Some(Contact::Banner(self.banner, p));
             return;
         }
         if self.opening.take().is_some_and(|o| o.waiting()) {
             self.requests.request(Reason::Shell);
             return;
         }
-        self.moved = false;
+        self.router.moved = false;
         let side_bar = self.side_status && !self.immersive;
-        self.contact = Some(if side_bar && !(0. ..=1.).contains(&p[0]) {
+        self.router.contact = Some(if side_bar && !(0. ..=1.).contains(&p[0]) {
             Contact::SideBar(p)
         } else if p[1] >= self.handle_top && (self.drawer.position > 0. || self.shade.position > 0.)
         {
             // Reserve the entire bottom strip before the sheet can claim it.
             let shade = self.shade.position > 0.;
-            self.client_events.push(ClientEvent::Leave);
+            self.router.client_events.push(ClientEvent::Leave);
             if shade {
                 self.shade.begin(p[1], now);
             } else {
@@ -463,7 +301,7 @@ impl Input {
             }
         } else if self.top_shade_edge(p) || self.shade.captures(p[1]) {
             let open = self.shade.position >= 0.99;
-            self.client_events.push(ClientEvent::Leave);
+            self.router.client_events.push(ClientEvent::Leave);
             self.shade.begin(p[1], now);
             Contact::Shade { start: p, open }
         } else if self.wm.lift.in_overview()
@@ -496,12 +334,13 @@ impl Input {
             if !(0.045..=0.955).contains(&p[0]) {
                 Contact::SettingsEdge(p)
             } else {
-                self.events
+                self.router
+                    .events
                     .push(ShellEvent::SettingsTouch(p, TouchPhase::Started, now));
                 Contact::Settings
             }
         } else if self.over_app(p) && p[1] < self.handle_top {
-            self.client_events.extend([
+            self.router.client_events.extend([
                 ClientEvent::Motion(p),
                 ClientEvent::Button(ButtonState::Pressed),
             ]);
@@ -510,13 +349,13 @@ impl Input {
             // Keep bottom-edge drags for navigation, including those starting
             // beside the handle. A stationary tap there belongs to the client.
             let tap_at = (self.over_app(p) && !self.on_handle(p)).then_some(p);
-            self.client_events.push(ClientEvent::Leave);
+            self.router.client_events.push(ClientEvent::Leave);
             self.wm.lift.down(p[0], p[1], self.height_dp, now);
             Contact::Navigation { tap_at }
         });
     }
     fn motion(&mut self, p: [f64; 2], now: Instant) {
-        let start = match self.contact {
+        let start = match self.router.contact {
             Some(Contact::Cover(start)) => {
                 self.pull = ((start[1] - p[1]) * self.height_dp).clamp(0., 150.);
                 self.requests.request(Reason::Shell);
@@ -545,7 +384,7 @@ impl Input {
                 start
             }
             Some(Contact::Card { start, modal }) => {
-                self.moved |= (p[0] - start[0]).abs().max((p[1] - start[1]).abs()) > 0.012;
+                self.router.moved |= (p[0] - start[0]).abs().max((p[1] - start[1]).abs()) > 0.012;
                 if !modal {
                     self.wm.lift.motion(p[0], p[1], now);
                 }
@@ -553,7 +392,8 @@ impl Input {
                 return;
             }
             Some(Contact::Settings) => {
-                self.events
+                self.router
+                    .events
                     .push(ShellEvent::SettingsTouch(p, TouchPhase::Moved, now));
                 self.requests.request(Reason::Shell);
                 return;
@@ -581,19 +421,21 @@ impl Input {
                 start
             }
             Some(Contact::Client) => {
-                self.client_events.push(ClientEvent::Motion(p));
+                self.router.client_events.push(ClientEvent::Motion(p));
                 return;
             }
             Some(Contact::Navigation { tap_at }) => {
                 if let Some(start) = tap_at {
-                    self.moved |= (p[0] - start[0]).abs().max((p[1] - start[1]).abs()) > 0.012;
+                    self.router.moved |=
+                        (p[0] - start[0]).abs().max((p[1] - start[1]).abs()) > 0.012;
                 }
                 self.wm.lift.motion(p[0], p[1], now);
                 self.requests.request(Reason::Shell);
                 return;
             }
             None => {
-                self.client_events
+                self.router
+                    .client_events
                     .push(if self.over_app(p) && !self.on_handle(p) {
                         ClientEvent::Motion(p)
                     } else {
@@ -603,12 +445,15 @@ impl Input {
             }
         };
         self.requests.request(Reason::Shell);
-        self.moved |= (start[0] - p[0]).abs() > 0.025 || (start[1] - p[1]).abs() > 0.016;
+        self.router.moved |= (start[0] - p[0]).abs() > 0.025 || (start[1] - p[1]).abs() > 0.016;
     }
     fn up(&mut self, now: Instant) {
-        let shell = !matches!(self.contact, None | Some(Contact::Client));
-        let p = self.pointer;
-        match self.contact.take() {
+        self.finish_contact(now, None);
+    }
+    fn finish_contact(&mut self, now: Instant, touch: Option<(TouchSlot, u32, u32)>) {
+        let shell = !matches!(self.router.contact, None | Some(Contact::Client));
+        let p = self.router.pointer;
+        match self.router.contact.take() {
             Some(Contact::Cover(start)) => {
                 let up = (start[1] - p[1]) * self.height_dp;
                 if !self.dark && up >= 68. && up > ((p[0] - start[0]) * self.light.width).abs() {
@@ -618,7 +463,7 @@ impl Input {
             }
             Some(Contact::Audio(mute)) => {
                 if mute && self.audio_hit(p) {
-                    self.events.push(ShellEvent::Mute);
+                    self.router.events.push(ShellEvent::Mute);
                 }
                 self.show_volume();
             }
@@ -635,7 +480,7 @@ impl Input {
                 } else {
                     0
                 };
-                self.events.push(ShellEvent::Banner(id, action));
+                self.router.events.push(ShellEvent::Banner(id, action));
             }
             Some(Contact::Banner(..)) => {}
             Some(Contact::Light { .. }) => self.light.slide(p[0]),
@@ -646,7 +491,7 @@ impl Input {
                     self.drawer.close(now);
                     self.cards.selected = None;
                     self.wm.lift.go_home(now);
-                } else if shade && !self.moved && self.on_handle(p) {
+                } else if shade && !self.router.moved && self.on_handle(p) {
                     self.shade.close(now);
                 } else if shade {
                     self.shade.cancel(now);
@@ -655,14 +500,15 @@ impl Input {
                 }
             }
             Some(Contact::Card { start, modal }) => {
-                if self.moved && !modal {
+                if self.router.moved && !modal {
                     self.wm.lift.up(now);
                 } else {
                     self.wm.lift.cancel(now);
-                    if !self.moved
+                    if !self.router.moved
                         && let Some(point) = self.cards.hit(start)
                     {
-                        self.events
+                        self.router
+                            .events
                             .push(ShellEvent::Tap(point, Layer::Recents, false));
                     } else {
                         self.cards.selected = None;
@@ -670,45 +516,52 @@ impl Input {
                 }
             }
             Some(Contact::Settings) => {
-                self.events
+                self.router
+                    .events
                     .push(ShellEvent::SettingsTouch(p, TouchPhase::Ended, now))
             }
             Some(Contact::SettingsEdge(start)) => {
                 let inward = (p[0] - start[0]) * if start[0] < 0.5 { 1. } else { -1. };
                 if inward > 0.15 && (p[1] - start[1]).abs() < 0.1 {
-                    self.events.push(ShellEvent::SettingsBack);
-                } else if !self.moved {
-                    self.events
-                        .push(ShellEvent::SettingsTouch(start, TouchPhase::Started, now));
-                    self.events
+                    self.router.events.push(ShellEvent::SettingsBack);
+                } else if !self.router.moved {
+                    self.router.events.push(ShellEvent::SettingsTouch(
+                        start,
+                        TouchPhase::Started,
+                        now,
+                    ));
+                    self.router
+                        .events
                         .push(ShellEvent::SettingsTouch(p, TouchPhase::Ended, now));
                 }
             }
             Some(Contact::SideBar(start)) => {
                 let inward = (p[0] - start[0]) * if start[0] < 0. { 1. } else { -1. };
-                if !self.moved {
+                if !self.router.moved {
                     if self.shade.position > 0. {
                         self.shade.close(now);
                     } else {
                         self.shade.open(now);
                     }
-                } else if inward > 0.15 && self.settings_active() && self.shade.position == 0. {
-                    self.events.push(ShellEvent::SettingsBack);
+                } else if inward > 0.15 && self.settings_active() && !self.shade.engaged() {
+                    self.router.events.push(ShellEvent::SettingsBack);
                 } else if inward > 0.15
                     && (p[1] - start[1]).abs() < 0.10
                     && self.wm.lift.active_index().is_some()
-                    && self.shade.position == 0.
-                    && self.drawer.position == 0.
+                    && !self.shade.engaged()
+                    && !self.drawer.engaged()
                 {
-                    self.client_events.push(ClientEvent::Back(
-                        (self.touch_time_us.unwrap_or(0) / 1000) as u32,
+                    self.router.client_events.push(ClientEvent::Back(
+                        (self.router.touch_time_us.unwrap_or(0) / 1000) as u32,
                     ));
                 }
             }
             Some(Contact::Shade { open, .. }) => {
                 self.shade.end(p[1], now);
-                if open && !self.moved && p[1] >= 0. {
-                    self.events.push(ShellEvent::Tap(p, Layer::Shade, false));
+                if open && !self.router.moved && p[1] >= 0. {
+                    self.router
+                        .events
+                        .push(ShellEvent::Tap(p, Layer::Shade, false));
                 }
             }
             Some(Contact::Launcher {
@@ -722,13 +575,13 @@ impl Input {
                     self.drawer.end(-p[1] / travel, now);
                 } else {
                     self.drawer.cancel(now);
-                    if !self.moved {
+                    if !self.router.moved {
                         let held = now.duration_since(down) >= Duration::from_millis(450);
                         if self.wm.lift.in_overview() && top > 0. && p[1] >= 1. - self.wm.lift.rise
                         {
                             // Gauges are informational, swipes still open the catalog.
                         } else if p[1] >= top {
-                            self.events.push(ShellEvent::Tap(
+                            self.router.events.push(ShellEvent::Tap(
                                 [p[0], p[1] - top],
                                 Layer::Drawer,
                                 held,
@@ -738,29 +591,43 @@ impl Input {
                         } else if self.wm.lift.home_visible()
                             && (self.pins_top..self.pins_top + self.pins_height).contains(&p[1])
                         {
-                            self.events.push(ShellEvent::Tap(
+                            self.router.events.push(ShellEvent::Tap(
                                 [p[0], p[1] - self.pins_top],
                                 Layer::Shortcuts,
                                 held,
                             ));
                         }
                     } else if top < 0.01 && (p[0] - start[0]).abs() > 0.12 {
-                        self.events
+                        self.router
+                            .events
                             .push(ShellEvent::Page(if p[0] < start[0] { 1 } else { -1 }));
                     }
                 }
             }
             Some(Contact::Navigation { tap_at }) => {
                 self.wm.lift.up(now);
-                if tap_at.is_some() && !self.moved {
-                    self.client_events.extend([
-                        ClientEvent::Motion(p),
-                        ClientEvent::Button(ButtonState::Pressed),
-                        ClientEvent::Button(ButtonState::Released),
-                    ]);
+                if let Some(start) = tap_at
+                    && !self.router.moved
+                {
+                    // A tentative edge contact that ended as a tap retains its
+                    // original device type, coordinates, slot and timestamps.
+                    if let Some((slot, down, up)) = touch {
+                        self.router.client_events.extend([
+                            ClientEvent::TouchDown(slot, start, down),
+                            ClientEvent::TouchFrame,
+                            ClientEvent::TouchUp(slot, up),
+                        ]);
+                    } else {
+                        self.router.client_events.extend([
+                            ClientEvent::Motion(p),
+                            ClientEvent::Button(ButtonState::Pressed),
+                            ClientEvent::Button(ButtonState::Released),
+                        ]);
+                    }
                 }
             }
             Some(Contact::Client) => self
+                .router
                 .client_events
                 .push(ClientEvent::Button(ButtonState::Released)),
             None => {}
@@ -771,16 +638,17 @@ impl Input {
     }
     pub fn cancel(&mut self, now: Instant) {
         self.reset_pointer();
-        let shell = !matches!(self.contact, None | Some(Contact::Client));
+        let shell = !matches!(self.router.contact, None | Some(Contact::Client));
         self.pull = 0.;
-        self.client_events.push(ClientEvent::Leave);
-        match self.contact.take() {
-            Some(Contact::Settings) => self.events.push(ShellEvent::SettingsTouch(
-                self.pointer,
+        self.router.client_events.push(ClientEvent::Leave);
+        match self.router.contact.take() {
+            Some(Contact::Settings) => self.router.events.push(ShellEvent::SettingsTouch(
+                self.router.pointer,
                 TouchPhase::Cancelled,
                 now,
             )),
             Some(Contact::Client) => self
+                .router
                 .client_events
                 .push(ClientEvent::Button(ButtonState::Released)),
             Some(Contact::HomeEdge { shade: true, .. } | Contact::Shade { .. }) => {
@@ -792,12 +660,7 @@ impl Input {
             Some(Contact::Navigation { .. } | Contact::Card { .. }) => self.wm.lift.cancel(now),
             _ => {}
         }
-        self.touch_slot = None;
-        if !self.app_slots.is_empty() {
-            self.client_events.push(ClientEvent::TouchCancel);
-        }
-        self.app_slots.clear();
-        self.back_start = None;
+        self.router.cancel_touch();
         if shell {
             self.requests.request(Reason::Shell);
         }
@@ -831,69 +694,42 @@ impl Input {
         self.touch(sample, us, self.motion_time(now));
     }
     pub fn touch(&mut self, sample: Touch, us: u64, now: Instant) {
-        if matches!(sample, Touch::Down(..) | Touch::Motion(..) | Touch::Up(_)) {
-            self.touch_time_us = Some(us);
+        if self.dark {
+            return;
         }
-        let time = (us / 1000) as u32;
-        match sample {
-            Touch::Down(slot, [x, y]) => {
-                let p = self.content(x, y);
-                if self.locked
-                    || !self.app_slots.is_empty()
-                    || (self.contact.is_none()
-                        && self.touch_slot.is_none()
-                        && !self.top_shade_edge(p)
-                        && self.over_app(p)
-                        && p[1] < self.handle_top)
-                {
-                    self.back_start = (!self.locked
-                        && self.app_slots.is_empty()
-                        && (p[0] < 0.045 || p[0] > 0.955))
-                        .then_some(p);
-                    self.app_slots.push(slot);
-                    self.client_events
-                        .push(ClientEvent::TouchDown(slot, p, time));
-                } else if self.touch_slot.is_none() && self.contact.is_none() {
-                    self.touch_slot = Some(slot);
-                    self.pointer = p;
-                    self.down(p, now);
-                }
+        if matches!(sample, Touch::Down(..) | Touch::Motion(..) | Touch::Up(_)) {
+            self.router.touch_time_us = Some(us);
+        }
+        let sample = match sample {
+            Touch::Down(id, [x, y]) => Touch::Down(id, self.content(x, y)),
+            Touch::Motion(id, [x, y]) => Touch::Motion(id, self.content(x, y)),
+            other => other,
+        };
+        let client = match sample {
+            Touch::Down(_, p) => {
+                self.locked
+                    || (!self.top_shade_edge(p) && self.over_app(p) && p[1] < self.handle_top)
             }
-            Touch::Motion(slot, [x, y]) => {
-                let p = self.content(x, y);
-                if self.app_slots.contains(&slot) {
-                    if let Some(start) = self.back_start {
-                        let inward = (p[0] - start[0]) * if start[0] < 0.5 { 1. } else { -1. };
-                        if (p[1] - start[1]).abs() > 0.04 {
-                            self.back_start = None;
-                        } else if inward > 0.15 {
-                            self.client_events
-                                .extend([ClientEvent::TouchCancel, ClientEvent::Back(time)]);
-                            self.back_start = None;
-                            self.app_slots.clear();
-                            return;
-                        }
-                    }
-                    self.client_events
-                        .push(ClientEvent::TouchMotion(slot, p, time));
-                } else if self.touch_slot == Some(slot) {
-                    self.pointer = p;
-                    self.motion(p, now);
-                }
+            _ => false,
+        };
+        match self
+            .router
+            .route(sample, client, self.locked, (us / 1000) as u32)
+        {
+            Dispatch::Down(p) => {
+                self.router.pointer = p;
+                self.down(p, now);
             }
-            Touch::Up(slot) => {
-                if let Some(i) = self.app_slots.iter().position(|s| *s == slot) {
-                    self.app_slots.swap_remove(i);
-                    self.back_start = None;
-                    self.client_events.push(ClientEvent::TouchUp(slot, time));
-                } else if self.touch_slot == Some(slot) {
-                    self.touch_slot = None;
-                    self.up(now);
-                    self.client_events.push(ClientEvent::Leave);
-                }
+            Dispatch::Motion(p) => {
+                self.router.pointer = p;
+                self.motion(p, now);
             }
-            Touch::Cancel => self.cancel(now),
-            Touch::Frame => self.client_events.push(ClientEvent::TouchFrame),
+            Dispatch::Up(slot, down) => {
+                self.finish_contact(now, Some((slot, down, (us / 1000) as u32)));
+                self.router.client_events.push(ClientEvent::Leave);
+            }
+            Dispatch::Cancel => self.cancel(now),
+            Dispatch::Consumed => {}
         }
     }
 
@@ -902,28 +738,28 @@ impl Input {
         &mut self,
         event: InputEvent<smithay::backend::libinput::LibinputInputBackend>,
     ) {
-        self.activity = true;
+        self.router.activity = true;
         if let InputEvent::Keyboard { event } = event {
             let code = event.key_code().raw();
             if (122..=124).contains(&code) {
                 if code == 124 {
                     if event.state() == KeyState::Pressed {
-                        self.volume_key = None;
-                        self.power_toggle = !self.power_toggle;
+                        self.router.volume_key = None;
+                        self.router.power_toggle = !self.router.power_toggle;
                     }
                 } else {
                     let step = if code == 122 { -1 } else { 1 };
                     if event.state() == KeyState::Pressed {
                         let now = Instant::now();
-                        self.events.push(ShellEvent::Volume(step));
+                        self.router.events.push(ShellEvent::Volume(step));
                         // Stop even if a device disappears without a release.
-                        self.volume_key = Some((
+                        self.router.volume_key = Some((
                             step,
                             now + Duration::from_millis(400),
                             now + Duration::from_secs(3),
                         ));
-                    } else if self.volume_key.is_some_and(|(s, _, _)| s == step) {
-                        self.volume_key = None;
+                    } else if self.router.volume_key.is_some_and(|(s, _, _)| s == step) {
+                        self.router.volume_key = None;
                     }
                 }
                 return;
@@ -933,15 +769,37 @@ impl Input {
             self.touch_input(event);
         }
     }
-    fn forward_key(&mut self, code: smithay::input::keyboard::Keycode, state: KeyState, time: u32) {
-        if !self.covered || self.locked {
-            self.client_events.push(ClientEvent::Key(code, state, time));
+    pub(crate) fn forward_key(&mut self, code: Keycode, state: KeyState, time: u32) {
+        let target = self.keyboard_target();
+        if matches!(
+            target,
+            KeyboardTarget::Application | KeyboardTarget::Editor | KeyboardTarget::Lock
+        ) || state == KeyState::Released
+        {
+            self.router.forward_key(code, state, time);
+        } else if target == KeyboardTarget::Shell && code.raw() == 9 {
+            self.escape(self.motion_time(Instant::now()));
         }
+    }
+
+    fn escape(&mut self, now: Instant) {
+        if self.cards.selected.is_some() {
+            self.cards.selected = None;
+        } else if self.shade.engaged() {
+            self.shade.close(now);
+        } else if self.drawer.engaged() {
+            self.drawer.close(now);
+        } else if self.settings_active() {
+            self.router.events.push(ShellEvent::SettingsBack);
+        } else {
+            return;
+        }
+        self.requests.request(Reason::Shell);
     }
     pub fn handle(&mut self, event: WinitEvent) {
         let wall = Instant::now();
         let now = self.motion_time(wall);
-        self.activity |= matches!(event, WinitEvent::Input(_));
+        self.router.activity |= matches!(event, WinitEvent::Input(_));
         match event {
             WinitEvent::CloseRequested => self.close = true,
             WinitEvent::Focus(false) => self.cancel(now),
@@ -998,16 +856,16 @@ impl Input {
                 );
             }
             WinitEvent::Input(InputEvent::PointerMotionAbsolute { event })
-                if self.touch_slot.is_none() =>
+                if !self.router.touching() =>
             {
-                self.pointer = self.content(event.x_transformed(1), event.y_transformed(1));
-                self.motion(self.pointer, event_instant(event.time()));
+                self.router.pointer = self.content(event.x_transformed(1), event.y_transformed(1));
+                self.motion(self.router.pointer, event_instant(event.time()));
             }
             WinitEvent::Input(InputEvent::PointerButton { event })
-                if self.touch_slot.is_none() && event.button_code() == 0x110 =>
+                if !self.router.touching() && event.button_code() == 0x110 =>
             {
                 if event.state() == ButtonState::Pressed {
-                    self.down(self.pointer, event_instant(event.time()))
+                    self.down(self.router.pointer, event_instant(event.time()))
                 } else {
                     self.up(event_instant(event.time()))
                 }
@@ -1024,41 +882,17 @@ impl Input {
                     } else {
                         -1
                     };
-                    self.events.push(ShellEvent::Volume(step));
+                    self.router.events.push(ShellEvent::Volume(step));
                 }
             }
-            WinitEvent::Input(InputEvent::Keyboard { .. }) if self.covered => {}
-            WinitEvent::Input(InputEvent::Keyboard { event }) if self.over_app([0.5, 0.5]) => {
-                self.client_events.push(ClientEvent::Key(
-                    event.key_code(),
-                    event.state(),
-                    event.time_msec(),
-                ));
-            }
-            WinitEvent::Input(InputEvent::Keyboard { event })
-                if event.state() == KeyState::Pressed =>
-            {
-                if event.logical_key == Key::Named(NamedKey::Escape)
-                    && self.cards.selected.is_some()
+            WinitEvent::Input(InputEvent::Keyboard { event }) => {
+                if event.state() == KeyState::Released
+                    || self.keyboard_target() != KeyboardTarget::Shell
                 {
-                    self.cards.selected = None;
-                    self.requests.request(Reason::Shell);
-                } else if event.logical_key == Key::Named(NamedKey::Escape)
-                    && self.shade.position > 0.
-                {
-                    self.shade.close(now);
-                    self.requests.request(Reason::Shell);
-                } else if event.logical_key == Key::Named(NamedKey::Escape)
-                    && self.drawer.position > 0.
-                {
-                    self.drawer.close(now);
-                    self.requests.request(Reason::Shell);
-                } else if self.settings_active()
-                    && event.logical_key == Key::Named(NamedKey::Escape)
-                {
-                    self.events.push(ShellEvent::SettingsBack);
-                    self.requests.request(Reason::Shell);
-                } else if self.shade.position == 0.
+                    self.forward_key(event.key_code(), event.state(), event.time_msec());
+                } else if event.logical_key == Key::Named(NamedKey::Escape) {
+                    self.escape(now);
+                } else if !self.shade.engaged()
                     && (self.drawer.position >= 0.99 || self.settings_active())
                 {
                     let special = match event.logical_key {
@@ -1074,7 +908,7 @@ impl Input {
                             .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
                     });
                     if let Some(text) = text {
-                        self.events.push(ShellEvent::Key(text));
+                        self.router.events.push(ShellEvent::Key(text));
                         self.requests.request(Reason::Shell);
                     }
                 }
@@ -1087,12 +921,13 @@ impl Input {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sheet::Sheet;
 
     #[test]
     fn fullscreen_search_receives_taps_below_the_shade_gesture() {
         use crate::panel::{Panel, Rotation};
         let panel = Panel::new((1440, 3120).into(), Rotation::Upright, false);
-        let mut input = Input::new(false);
+        let mut input = ShellState::new(false);
         input.wm.lift.reconcile(1, 0.);
         input.height_dp = f64::from(panel.app.size.h) / panel.pixels_per_logical;
         input.viewport = [
@@ -1108,14 +943,14 @@ mod tests {
         assert!(input.over_app(search) && !input.top_shade_edge(search));
         assert!(input.top_shade_edge(input.content(0.5, 12. / 3120.)));
         input.down(search, Instant::now());
-        assert!(matches!(input.contact, Some(Contact::Client)));
+        assert!(matches!(input.router.contact, Some(Contact::Client)));
         assert_eq!(input.shade.position, 0.);
     }
 
     #[test]
     fn hidden_side_status_strip_is_part_of_the_fullscreen_client() {
         for left in [true, false] {
-            let mut input = Input::new(false);
+            let mut input = ShellState::new(false);
             input.wm.lift.reconcile(1, 0.);
             input.side_status = true;
             input.height_dp = 411.;
@@ -1125,14 +960,14 @@ mod tests {
             input.immersive = true;
             assert!(input.over_app(p));
             input.down(p, Instant::now());
-            assert!(matches!(input.contact, Some(Contact::Client)));
+            assert!(matches!(input.router.contact, Some(Contact::Client)));
         }
     }
 
     #[test]
     fn home_routes_the_bottom_edge_to_overview_and_the_workspace_to_all_apps() {
         let t = Instant::now();
-        let mut input = Input::new(false);
+        let mut input = ShellState::new(false);
         input.height_dp = 850.;
         input.handle_top = 0.96;
         input.handle_x = [0.35, 0.65];
@@ -1149,8 +984,8 @@ mod tests {
         input.wm.lift.animate(t + Duration::from_secs(2));
         assert!(input.wm.lift.home_visible());
         input.down([0.5, 0.78], t + Duration::from_secs(2));
-        input.pointer = [0.5, 0.24];
-        input.motion(input.pointer, t + Duration::from_millis(2300));
+        input.router.pointer = [0.5, 0.24];
+        input.motion(input.router.pointer, t + Duration::from_millis(2300));
         input.up(t + Duration::from_millis(2310));
         input.drawer.tick(t + Duration::from_secs(3));
         assert_eq!(input.drawer.position, 1.);
@@ -1167,7 +1002,7 @@ mod tests {
                     (0.25, 50., false, false),
                     (0., 90., false, true),
                 ] {
-                    let mut input = Input::new(false);
+                    let mut input = ShellState::new(false);
                     input.height_dp = height;
                     input.handle_top = 1. - 34. / height;
                     input.handle_x = [0.30, 0.70];
@@ -1183,8 +1018,8 @@ mod tests {
                     input.drawer.tick(t);
                     input.shade.tick(t);
                     input.down([0.1, 0.98], t);
-                    input.pointer = [0.1 + dx, 0.98 - dy / height];
-                    input.motion(input.pointer, t);
+                    input.router.pointer = [0.1 + dx, 0.98 - dy / height];
+                    input.motion(input.router.pointer, t);
                     if cancel {
                         input.cancel(t);
                     } else {
@@ -1197,7 +1032,7 @@ mod tests {
                     assert_eq!(input.wm.lift.home_visible(), home);
                     assert_eq!(input.drawer.position, if home { 0. } else { 1. });
                     assert_eq!(input.shade.position, if shade && !home { 1. } else { 0. });
-                    assert!(input.events.is_empty());
+                    assert!(input.router.events.is_empty());
                 }
             }
         }
@@ -1206,7 +1041,7 @@ mod tests {
     #[test]
     fn tapping_the_handle_dismisses_only_the_shade() {
         let t = Instant::now();
-        let mut input = Input::new(false);
+        let mut input = ShellState::new(false);
         input.height_dp = 850.;
         input.handle_top = 0.96;
         input.handle_x = [0.3, 0.7];
@@ -1214,8 +1049,8 @@ mod tests {
         input.shade.open(t);
         let t = t + Duration::from_secs(1);
         input.shade.tick(t);
-        input.pointer = [0.5, 0.98];
-        input.down(input.pointer, t);
+        input.router.pointer = [0.5, 0.98];
+        input.down(input.router.pointer, t);
         input.up(t);
         input.shade.tick(t + Duration::from_secs(1));
         assert_eq!(input.shade.position, 0.);
@@ -1232,7 +1067,7 @@ mod tests {
                     (40., 260., false, 1.),
                     (height * 0.215, 260., false, 1.),
                 ] {
-                    let mut input = Input::new(false);
+                    let mut input = ShellState::new(false);
                     input.height_dp = height;
                     input.handle_top = 1. - 34. / height;
                     input.wm.lift.reconcile(count, 0.);
@@ -1244,8 +1079,8 @@ mod tests {
                     input.wm.lift.animate(t);
                     assert!(input.wm.lift.in_overview());
                     input.down([0.2, 1. - offset / height], t);
-                    input.pointer = [0.2, 1. - (offset + travel) / height];
-                    input.motion(input.pointer, t + Duration::from_millis(200));
+                    input.router.pointer = [0.2, 1. - (offset + travel) / height];
+                    input.motion(input.router.pointer, t + Duration::from_millis(200));
                     if home {
                         assert!(input.wm.lift.progress > 1.);
                     }
@@ -1264,22 +1099,22 @@ mod tests {
     fn side_bar_tap_opens_shade_and_an_inward_swipe_sends_back() {
         let now = Instant::now();
         for (start, end) in [(-0.02, 0.3), (1.02, 0.7)] {
-            let mut input = Input::new(false);
+            let mut input = ShellState::new(false);
             input.side_status = true;
             input.height_dp = 411.;
             input.wm.lift.reconcile(1, 0.);
-            input.pointer = [start, 0.5];
-            input.down(input.pointer, now);
+            input.router.pointer = [start, 0.5];
+            input.down(input.router.pointer, now);
             input.up(now);
             input.shade.tick(now + Duration::from_secs(1));
             assert_eq!(input.shade.position, 1.);
             input.shade = Sheet::default();
-            input.down(input.pointer, now);
-            input.pointer = [end, 0.51];
-            input.motion(input.pointer, now);
+            input.down(input.router.pointer, now);
+            input.router.pointer = [end, 0.51];
+            input.motion(input.router.pointer, now);
             input.up(now);
             assert!(matches!(
-                input.client_events.as_slice(),
+                input.router.client_events.as_slice(),
                 [ClientEvent::Back(_)]
             ));
         }
@@ -1287,15 +1122,15 @@ mod tests {
     #[test]
     fn a_tap_beside_the_handle_reaches_the_app_but_a_bottom_swipe_does_not() {
         let now = Instant::now();
-        let mut input = Input::new(false);
+        let mut input = ShellState::new(false);
         input.wm.lift.reconcile(1, 0.);
         input.handle_top = 0.96;
         input.handle_x = [0.35, 0.65];
-        input.pointer = [0.91, 0.98];
-        input.down(input.pointer, now);
+        input.router.pointer = [0.91, 0.98];
+        input.down(input.router.pointer, now);
         input.up(now);
         assert!(matches!(
-            input.client_events.as_slice(),
+            input.router.client_events.as_slice(),
             [
                 ClientEvent::Leave,
                 ClientEvent::Motion([0.91, 0.98]),
@@ -1304,13 +1139,13 @@ mod tests {
             ]
         ));
 
-        input.client_events.clear();
-        input.down(input.pointer, now);
-        input.pointer = [0.90, 0.68];
-        input.motion(input.pointer, now);
+        input.router.client_events.clear();
+        input.down(input.router.pointer, now);
+        input.router.pointer = [0.90, 0.68];
+        input.motion(input.router.pointer, now);
         input.up(now);
         assert!(matches!(
-            input.client_events.as_slice(),
+            input.router.client_events.as_slice(),
             [ClientEvent::Leave]
         ));
     }
@@ -1318,14 +1153,14 @@ mod tests {
     #[test]
     fn pressing_in_content_immediately_delivers_motion_and_button_and_cancel_releases_it() {
         let now = Instant::now();
-        let mut input = Input::new(false);
+        let mut input = ShellState::new(false);
         input.wm.lift.reconcile(1, 0.);
-        input.pointer = [0.9, 0.8];
-        input.down(input.pointer, now);
+        input.router.pointer = [0.9, 0.8];
+        input.down(input.router.pointer, now);
         input.motion([0.8, 0.7], now);
         input.cancel(now);
         assert!(matches!(
-            input.client_events.as_slice(),
+            input.router.client_events.as_slice(),
             [
                 ClientEvent::Motion([0.9, 0.8]),
                 ClientEvent::Button(ButtonState::Pressed),
@@ -1340,7 +1175,7 @@ mod tests {
 #[test]
 fn wake_screen_policy_applies_at_start_and_after_power_cycles() {
     for enabled in [false, true] {
-        let mut input = Input::new(enabled);
+        let mut input = ShellState::new(enabled);
         assert_eq!(input.covered, enabled);
         for next in [enabled, !enabled] {
             input.covered = false; // Swipe completed.
@@ -1357,7 +1192,7 @@ fn wake_screen_policy_applies_at_start_and_after_power_cycles() {
 
 #[test]
 fn power_cannot_unlock_an_external_locker() {
-    let mut input = Input::new(false);
+    let mut input = ShellState::new(false);
     input.locked = true;
     input.toggle_screen_power(true);
     input.toggle_screen_power(true);
@@ -1366,19 +1201,23 @@ fn power_cannot_unlock_an_external_locker() {
 
 #[test]
 fn cover_consumes_taps_and_rejects_short_or_sideways_swipes() {
-    let mut input = Input::new(false);
+    let mut input = ShellState::new(false);
     input.height_dp = 800.;
     input.light.width = 400.;
     input.covered = true;
     let now = Instant::now();
     for end in [[0.5, 0.9], [0.5, 0.83], [1., 0.72]] {
         input.down([0.5, 0.9], now);
-        input.pointer = end;
+        input.router.pointer = end;
         input.up(now);
-        assert!(input.covered && input.client_events.is_empty() && input.events.is_empty());
+        assert!(
+            input.covered
+                && input.router.client_events.is_empty()
+                && input.router.events.is_empty()
+        );
     }
     input.down([0.5, 0.9], now);
-    input.pointer = [0.5, 0.55];
+    input.router.pointer = [0.5, 0.55];
     input.up(now);
     assert!(!input.covered);
 }

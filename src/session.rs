@@ -1,7 +1,8 @@
 use crate::{
-    input::{Input, ShellEvent},
+    input::ShellEvent,
     settings::{self, Settings, Toggle},
     shell_ui::{Action, CardAction, LaunchNotice, OutputRow, Preferences, SettingsError, ShellUi},
+    state::ShellState,
 };
 use slint::{ComponentHandle, Model};
 use smithay::{
@@ -63,7 +64,7 @@ impl Session {
     pub fn focus_launch(
         &mut self,
         dh: &DisplayHandle,
-        input: &mut Input,
+        input: &mut ShellState,
         ui: &mut ShellUi,
     ) -> bool {
         let Some(opening) = input
@@ -94,7 +95,7 @@ impl Session {
     pub fn update(
         &mut self,
         ui: &mut ShellUi,
-        input: &mut Input,
+        input: &mut ShellState,
         socket: &OsStr,
         activation: &mut smithay::wayland::xdg_activation::XdgActivationState,
     ) -> bool {
@@ -110,9 +111,10 @@ impl Session {
         // Compare in Slint units. Near the end of a fling two different
         // samples can round to the same physical pixel.
         let old_scroll = ui.bar.global::<Preferences>().get_scroll_y();
-        let mut dirty = !input.events.is_empty() || (input.settings_active() && ui.animating());
+        let mut dirty =
+            !input.router.events.is_empty() || (input.settings_active() && ui.animating());
         slint::platform::update_timers_and_animations();
-        for event in std::mem::take(&mut input.events) {
+        for event in std::mem::take(&mut input.router.events) {
             motion &= matches!(event, ShellEvent::SettingsTouch(..));
             match event {
                 ShellEvent::SettingsTouch(p, phase, time) => {

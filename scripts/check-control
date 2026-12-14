@@ -43,10 +43,14 @@ ctl key 1
 ctl screenshot "$artifacts/app.png"
 # The simulated camera is at the top. A vertical readback inversion puts it at the bottom.
 [[ $(magick "$artifacts/app.png" -format '%[hex:p{720,72}]' info:) == 000000* ]]
-ctl scene shade
+ctl scene shade | jq -e '.focus.keyboard == null and .focus.active == "org.cheetah.FrameProbe"'
+ctl key 30 | jq -e '.focus.keyboard == null'
 ctl advance 50ms > "$artifacts/step.json"
 ctl inspect | jq -e --slurpfile prev "$artifacts/step.json" '.shade > 0 and .shade < 1 and .shade == $prev[0].shade'
 ctl screenshot "$artifacts/step.png"
+ctl key 1
+ctl advance 1000ms | jq -e '.shade == 0 and .focus.keyboard == "org.cheetah.FrameProbe"'
+
 ctl scene app
 ctl advance 1000ms
 ctl touch down 0 720 3090

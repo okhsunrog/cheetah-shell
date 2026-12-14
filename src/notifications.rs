@@ -1,6 +1,6 @@
 use crate::{
-    input::Input,
     shell_ui::{Notice, ShellUi, SystemUi},
+    state::ShellState,
 };
 use slint::ComponentHandle;
 use smithay::reexports::calloop::{
@@ -258,7 +258,7 @@ pub struct Hub {
     deadline: Option<Instant>,
 }
 impl Hub {
-    pub fn new(handle: &LoopHandle<'_, Input>, enable: bool) -> anyhow::Result<Self> {
+    pub fn new(handle: &LoopHandle<'_, ShellState>, enable: bool) -> anyhow::Result<Self> {
         let (out, rx) = mpsc::channel();
         let inbox = Arc::new(Mutex::new(Inbox {
             next: 0,
@@ -315,7 +315,7 @@ impl Hub {
         self.deadline
             .map(|d| d.saturating_duration_since(Instant::now()))
     }
-    pub fn update(&mut self, input: &mut Input, ui: &mut ShellUi) {
+    pub fn update(&mut self, input: &mut ShellState, ui: &mut ShellUi) {
         let mut inbox = self.inbox.lock().unwrap();
         let now = Instant::now();
         inbox.expire(now);

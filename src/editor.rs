@@ -93,16 +93,18 @@ impl Editor {
             let _ = connection.flush();
         }
     }
-    pub fn connect(&self, socket: UnixStream, events: &LoopHandle<'_, crate::Input>) -> Result<()> {
+    pub fn connect(
+        &self,
+        socket: UnixStream,
+        events: &LoopHandle<'_, crate::ShellState>,
+    ) -> Result<()> {
         let (send, receive) = channel::channel();
         events
             .insert_source(receive, |ev, _, state| {
                 if let channel::Event::Msg(ev) = ev
-                    && !state.locked
-                    && (state.drawer.position >= 0.99 || state.settings_active())
-                    && state.shade.position == 0.
+                    && state.keyboard_target() == crate::focus::KeyboardTarget::Editor
                 {
-                    state.events.push(ev);
+                    state.router.events.push(ev);
                     state.requests.request(crate::scheduler::Reason::Shell);
                 }
             })

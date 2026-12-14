@@ -9,6 +9,7 @@ mod display;
 mod dqe;
 #[cfg(feature = "phone")]
 mod editor;
+mod focus;
 mod gesture;
 #[cfg(feature = "phone")]
 mod haptics;
@@ -32,6 +33,7 @@ mod server;
 mod shell_ui;
 mod sleep;
 mod snapshot;
+mod state;
 mod status;
 
 use anyhow::{Context, Result, anyhow, ensure};
@@ -48,7 +50,6 @@ mod sheet;
 mod touch_test;
 mod wifi;
 mod wm;
-use input::Input;
 use server::Server;
 use smithay::{
     backend::{allocator::Fourcc, renderer::ExportMem},
@@ -61,6 +62,7 @@ use smithay::{
     },
     utils::Rectangle,
 };
+use state::ShellState;
 use std::{
     ffi::OsString,
     os::fd::AsFd,
@@ -324,9 +326,9 @@ fn main() -> Result<()> {
             .map_err(|e| anyhow!(e.error))?;
     }
     let wake_screen = !playground && settings::load_wake_screen(native);
-    let mut input = Input::new(wake_screen);
+    let mut shell = ShellState::new(wake_screen);
     if playground {
-        input.playground = Some(input::Playground::new(Instant::now()));
+        shell.playground = Some(input::Playground::new(Instant::now()));
         tracing::info!(
             "F1 Home · F2 Drawer · F3 Shade · F4 Overview · F5 App · F6 Pause/resume · F7 Step · F8 Slow/normal"
         );
@@ -364,7 +366,7 @@ fn main() -> Result<()> {
             phone.flush_state()?;
         }
         let now = Instant::now();
-        scheduler.collect(&mut input.requests);
+        scheduler.collect(&mut shell.requests);
         scheduler.collect(&mut server.requests);
         let timeout = [
             sleep.timeout(now, session.sleep_requested),
@@ -378,25 +380,26 @@ fn main() -> Result<()> {
                 now,
                 backend.ready(),
                 backend.refresh(),
-                input.animating(&bar),
+                shell.animating(&bar),
             ),
-            input.hold_wait(now),
+            shell.hold_wait(now),
             capture.as_ref().map(|_| Duration::from_secs(1)),
             slint::platform::duration_until_next_timer_update(),
             notices.timeout(),
-            input
+            shell
+                .router
                 .volume_key
                 .map(|(_, due, _)| due.saturating_duration_since(Instant::now())),
-            input
+            shell
                 .volume_until
-                .filter(|_| !input.audio_held())
+                .filter(|_| !shell.audio_held())
                 .map(|t| t.saturating_duration_since(Instant::now())),
-            input
+            shell
                 .opening
                 .as_ref()
                 .filter(|o| o.waiting())
                 .map(|o| o.deadline().saturating_duration_since(now)),
-            if input.locked {
+            if shell.locked {
                 None
             } else {
                 session.timeout(Instant::now())
@@ -406,21 +409,21 @@ fn main() -> Result<()> {
         .flatten()
         .min();
         let wait = next_status.saturating_duration_since(Instant::now());
-        events.dispatch(Some(timeout.unwrap_or(wait).min(wait)), &mut input)?;
+        events.dispatch(Some(timeout.unwrap_or(wait).min(wait)), &mut shell)?;
         #[cfg(feature = "phone")]
-        if let Some(timestamp) = input.presented.take() {
+        if let Some(timestamp) = shell.presented.take() {
             scheduler.presented(timestamp);
         }
         if let Some(ctl) = &mut control {
-            Control::dispatch(ctl, &mut input, &mut backend, &mut forced_rotation);
+            Control::dispatch(ctl, &mut shell, &mut backend, &mut forced_rotation);
         }
-        let power = std::mem::take(&mut input.power_toggle);
+        let power = std::mem::take(&mut shell.router.power_toggle);
         let request = std::mem::take(&mut session.sleep_requested);
         let toggle = sleep.step(
             Instant::now(),
-            native && request && !server.lock.held() && !input.covered,
+            native && request && !server.lock.held() && !shell.covered,
             power,
-            input.dark,
+            shell.dark,
         );
         if bar.bar.get_sleep_failed() != sleep.failed() {
             bar.bar.set_sleep_failed(sleep.failed());
@@ -428,52 +431,52 @@ fn main() -> Result<()> {
             scheduler.request(Reason::Shell);
         }
         if toggle {
-            if !input.dark && !server.lock.held() {
-                input.volume_until = None;
-                input.cancel(Instant::now());
-                input.events.clear();
-                input.client_events.clear();
-                input.shade = Default::default();
-                input.cards = Default::default();
+            if !shell.dark && !server.lock.held() {
+                shell.volume_until = None;
+                shell.cancel(Instant::now());
+                shell.router.events.clear();
+                shell.router.reset_client();
+                shell.shade = Default::default();
+                shell.cards = Default::default();
                 server.clear_focus();
             }
             if server.lock.held() {
-                input.cancel(Instant::now());
-                input.client_events.clear();
+                shell.cancel(Instant::now());
+                shell.router.client_events.clear();
                 server.cancel_touch();
             }
             backend.toggle_power();
             frames.borrow_mut().invalidate();
-            input.toggle_screen_power(server.lock.held());
-            if sleep.failed() && !input.covered && !server.lock.held() {
-                input.shade.open(Instant::now());
+            shell.toggle_screen_power(server.lock.held());
+            if sleep.failed() && !shell.covered && !server.lock.held() {
+                shell.shade.open(Instant::now());
             }
             scheduler.invalidate();
         }
         server.lock.confirm_shown(frames.borrow().shown_id());
-        input.repeat_volume(Instant::now());
-        if covered != input.covered {
-            covered = input.covered;
+        shell.repeat_volume(Instant::now());
+        if covered != shell.covered {
+            covered = shell.covered;
             bar.bar.global::<shell_ui::SystemUi>().set_covered(covered);
             bar.invalidate_chrome();
             scene.invalidate();
             scheduler.request(Reason::Shell);
         }
-        if !input.audio_held() && input.volume_until.is_some_and(|t| Instant::now() >= t) {
-            input.volume_until = None;
+        if !shell.audio_held() && shell.volume_until.is_some_and(|t| Instant::now() >= t) {
+            shell.volume_until = None;
             scene.invalidate();
             scheduler.request(Reason::Shell);
         }
         protocol_events.dispatch(Duration::ZERO, &mut server)?;
         server.update_inhibitors();
-        let activity = std::mem::take(&mut input.activity);
+        let activity = std::mem::take(&mut shell.router.activity);
         if activity {
             server.notify_activity();
         }
-        for e in input.access.drain(..) {
+        for e in shell.router.access.drain(..) {
             bar.access_event(e, server.lock.held() || covered);
         }
-        for event in input.client_events.drain(..) {
+        for event in shell.router.client_events.drain(..) {
             if !covered || server.lock.held() {
                 server.client_event(event, start.elapsed().as_millis() as u32);
             }
@@ -486,23 +489,23 @@ fn main() -> Result<()> {
             if server.reload_edge_apps() {
                 scheduler.request(Reason::Layout);
             }
-            if bar.refresh(input.wm.lift.in_overview()) {
+            if bar.refresh(shell.wm.lift.in_overview()) {
                 scheduler.request(Reason::Layout);
             }
             next_status = Instant::now() + Duration::from_secs(5);
         }
         let now = Instant::now();
-        let animate = input.take_step()
+        let animate = shell.take_step()
             || backend.ready()
-                && input.animating(&bar)
+                && shell.animating(&bar)
                 && scheduler.sample_animation(now, backend.refresh());
         if animate {
-            let now = input.motion_time(now);
-            input.drawer.tick(now);
-            input.shade.tick(now);
+            let now = shell.motion_time(now);
+            shell.drawer.tick(now);
+            shell.shade.tick(now);
         }
         if covered {
-            input.events.retain(|e| {
+            shell.router.events.retain(|e| {
                 matches!(
                     e,
                     input::ShellEvent::Volume(_)
@@ -513,35 +516,35 @@ fn main() -> Result<()> {
             bar.actions.borrow_mut().clear();
         }
         if !server.lock.held()
-            && session.update(&mut bar, &mut input, &socket, &mut server.activation)
+            && session.update(&mut bar, &mut shell, &socket, &mut server.activation)
         {
             scheduler.request(Reason::Shell);
         }
-        notices.update(&mut input, &mut bar);
+        notices.update(&mut shell, &mut bar);
         let now = Instant::now();
-        if (animate || input.hold_wait(now) == Some(Duration::ZERO))
-            && input.wm.lift.animate(input.motion_time(now))
+        if (animate || shell.hold_wait(now) == Some(Duration::ZERO))
+            && shell.wm.lift.animate(shell.motion_time(now))
         {
             scheduler.request(Reason::Animation);
         }
         #[cfg(feature = "phone")]
         if let Some(h) = &mut feedback {
-            h.update(&input);
+            h.update(&shell);
         }
 
-        if std::mem::take(&mut input.reload_edges) && server.reload_edge_apps() {
+        if std::mem::take(&mut shell.reload_edges) && server.reload_edge_apps() {
             scheduler.request(Reason::Layout);
         }
-        match input.wm.take_close() {
+        match shell.wm.take_close() {
             Some(wm::Content::Settings) => {
-                input.tasks_changed(input.motion_time(Instant::now()));
+                shell.tasks_changed(shell.motion_time(Instant::now()));
                 bar.reset_settings();
                 scheduler.request(Reason::Shell);
             }
             Some(wm::Content::Window(_, surface)) => server.request_close(&surface),
             None => {}
         }
-        if input.close {
+        if shell.close {
             ensure!(
                 capture.is_none(),
                 "host closed before the frame check completed"
@@ -550,38 +553,38 @@ fn main() -> Result<()> {
         }
         server.accept(&listener, &mut dh)?;
         display.dispatch_clients(&mut server)?;
-        if input.locked != server.lock.held() {
+        if shell.locked != server.lock.held() {
             bar.reset_settings();
             bar.invalidate_settings();
-            input.opening = None;
+            shell.opening = None;
             scene.invalidate();
-            input.cancel(Instant::now());
-            input.events.clear();
-            input.client_events.clear();
-            input.locked = server.lock.held();
+            shell.cancel(Instant::now());
+            shell.router.events.clear();
+            shell.router.reset_client();
+            shell.locked = server.lock.held();
             scheduler.request(Reason::Output);
         }
         server.import_buffers(backend.renderer());
         display.flush_clients()?;
-        scheduler.collect(&mut input.requests);
+        scheduler.collect(&mut shell.requests);
         scheduler.collect(&mut server.requests);
         let prefs = bar.bar.global::<shell_ui::Preferences>();
         let mut next = prefs.get_screen();
-        if let Some(value) = input.light.pending.take() {
+        if let Some(value) = shell.light.pending.take() {
             next.brightness = value;
             prefs.set_screen(next.clone());
-        } else if !input.sliding() {
-            input.light.value = (next.brightness as f64 - 1.) / 99.;
+        } else if !shell.sliding() {
+            shell.light.value = (next.brightness as f64 - 1.) / 99.;
         }
         let rescaled = screen.density != next.density;
-        if !playground && saved != next && !input.sliding() {
+        if !playground && saved != next && !shell.sliding() {
             if let Err(e) = settings::save_option("display", &display::encode(&next)) {
                 tracing::warn!(%e,"save display preferences");
             }
             saved = next.clone();
         }
         if screen != next {
-            if rescaled || screen.reduced != next.reduced || input.settings_active() {
+            if rescaled || screen.reduced != next.reduced || shell.settings_active() {
                 scheduler.request(Reason::Shell);
             }
             screen = next;
@@ -600,7 +603,7 @@ fn main() -> Result<()> {
             let hz = scheduler.refresh_target(
                 Instant::now(),
                 screen.hz,
-                activity || input.touching() || input.animating(&bar),
+                activity || shell.router.touching() || shell.animating(&bar),
             );
             phone.configure(&screen, hz, hour);
             // Only publish the confirmed refresh. A rate-only completion
@@ -625,14 +628,14 @@ fn main() -> Result<()> {
         }
         if settings_changed {
             bar.invalidate_settings();
-            if input.wm.settings_index().is_some() {
+            if shell.wm.settings_index().is_some() {
                 scheduler.request(Reason::Layout);
             }
         }
         if playground {
             match &backend {
                 backend::Backend::Headless(_) => {}
-                backend::Backend::Nested(nested) => input.update_title(nested.window()),
+                backend::Backend::Nested(nested) => shell.update_title(nested.window()),
                 #[cfg(feature = "phone")]
                 backend::Backend::Phone(_) => unreachable!(),
             }
@@ -655,10 +658,10 @@ fn main() -> Result<()> {
             continue;
         }
         let next_rotation = forced_rotation.unwrap_or(if native {
-            if input.rotation_locked {
+            if shell.rotation_locked {
                 rotation
             } else {
-                input.orientation
+                shell.orientation
             }
         } else if size.w > size.h {
             panel::Rotation::Right
@@ -675,7 +678,7 @@ fn main() -> Result<()> {
                 != layout(size, next_rotation, session.beside_camera).pixels_per_logical
         {
             if size != output_size || rotation != next_rotation || rescaled {
-                input.cancel(input.motion_time(Instant::now()));
+                shell.cancel(shell.motion_time(Instant::now()));
                 server.cancel_touch();
                 frames.borrow_mut().invalidate();
             }
@@ -688,19 +691,19 @@ fn main() -> Result<()> {
         }
         let damage = Rectangle::from_size(size);
         let mut panel = layout(size, rotation, session.beside_camera);
-        layers::layout(&output, &mut panel, &mut input.layers);
-        input.touch_transform = display_transform(rotation);
+        layers::layout(&output, &mut panel, &mut shell.layers);
+        shell.touch_transform = display_transform(rotation);
         let size = panel.output_size;
-        bar.resize(shell_ui::Atlas::new(&panel).with_settings(input.wm.settings_index().is_some()));
-        input.configure_geometry(&panel, bar.atlas);
+        bar.resize(shell_ui::Atlas::new(&panel).with_settings(shell.wm.settings_index().is_some()));
+        shell.configure_geometry(&panel, bar.atlas);
         let prefs = bar.bar.global::<shell_ui::Preferences>();
-        input.light.settings_y = (prefs.get_section() == shell_ui::Section::Display)
+        shell.light.settings_y = (prefs.get_section() == shell_ui::Section::Display)
             .then(|| 66. + f64::from(prefs.get_light_y() + prefs.get_scroll_y()));
         server.configure_work_area(&panel);
         if server.lock.held() {
-            input.cards = Default::default();
-            bar.access.update(&input, panel, bar.atlas, bar.list_inset);
-            input.events.clear();
+            shell.cards = Default::default();
+            bar.access.update(&shell, panel, bar.atlas, bar.list_inset);
+            shell.router.events.clear();
             let transform = display_transform(rotation).invert();
             let mode = backend.size();
             let snapshot =
@@ -734,7 +737,13 @@ fn main() -> Result<()> {
                     },
                 );
             }
-            if !backend.submit(id, &[damage], sync, feedback, input.touch_time_us.take())? {
+            if !backend.submit(
+                id,
+                &[damage],
+                sync,
+                feedback,
+                shell.router.touch_time_us.take(),
+            )? {
                 scheduler.invalidate();
                 continue;
             }
@@ -744,51 +753,44 @@ fn main() -> Result<()> {
             display.flush_clients()?;
             continue;
         }
-        let expanding = input
+        let expanding = shell
             .opening
             .as_ref()
             .is_some_and(launcher::Opening::expanding);
-        if server.sync_tasks(&mut input.wm, expanding) {
-            input.tasks_changed(input.motion_time(Instant::now()));
+        if server.sync_tasks(&mut shell.wm, expanding) {
+            shell.tasks_changed(shell.motion_time(Instant::now()));
         }
         if !expanding && let Some(surface) = server.activation_target.as_ref() {
-            if let Some(id) = input.wm.find_window(|s| s == surface) {
-                input.wm.activate(id, input.motion_time(Instant::now()));
-                input.drawer = Default::default();
+            if let Some(id) = shell.wm.find_window(|s| s == surface) {
+                shell.wm.activate(id, shell.motion_time(Instant::now()));
+                shell.drawer = Default::default();
                 server.activation_target = None;
             } else if !smithay::reexports::wayland_server::Resource::is_alive(surface) {
                 server.activation_target = None;
             }
         }
-        if session.focus_launch(&dh, &mut input, &mut bar) {
+        if session.focus_launch(&dh, &mut shell, &mut bar) {
             bar.bar.set_launch_notice(shell_ui::LaunchNotice::None);
             bar.invalidate_chrome();
         }
-        if recents::update(&mut input, &mut bar, &panel) {
+        if recents::update(&mut shell, &mut bar, &panel) {
             bar.invalidate_chrome();
         }
-        let active = input
-            .wm
-            .active()
-            .and_then(wm::Task::surface)
-            .cloned()
-            .filter(|_| !covered);
-        let active = active.as_ref();
-        input.client_height =
+        #[cfg(feature = "phone")]
+        {
+            shell.editing = native && bar.editing();
+        }
+        let plan = shell.focus_plan(&server.dialogs, server.editor_surface.as_ref());
+        let active = plan.active.as_ref();
+        shell.client_height =
             f64::from(panel.client_height(active.is_some_and(server::edge_to_edge)))
                 / f64::from(panel.app.size.h);
-        #[cfg(feature = "phone")]
-        let editing = native
-            && !covered
-            && bar.editing()
-            && (input.drawer.position >= 0.99 || input.settings_active())
-            && input.shade.position == 0.;
-        #[cfg(not(feature = "phone"))]
-        let editing = false;
-        server.activate(&dh, active, editing, start.elapsed().as_millis() as u32);
-        if bench && input.wm.tasks().iter().any(|t| t.surface().is_some()) {
+        if server.apply_focus(&plan, start.elapsed().as_millis() as u32) {
+            shell.router.forget_client_touch();
+        }
+        if bench && shell.wm.tasks().iter().any(|t| t.surface().is_some()) {
             // Same fullscreen-to-overview trajectory on every run.
-            input.wm.lift.progress =
+            shell.wm.lift.progress =
                 0.5 - 0.5 * (bench_frames.len() as f64 * std::f64::consts::TAU / 120.).cos();
         }
         scene.transform = if native {
@@ -797,22 +799,22 @@ fn main() -> Result<()> {
             backend.transform()
         };
         let immersive = active.is_some_and(|s| server.fullscreen.contains(s))
-            && input.opening.is_none()
-            && input.shade.position == 0.
-            && input.drawer.position == 0.;
-        input.immersive = immersive;
+            && shell.opening.is_none()
+            && shell.shade.position == 0.
+            && shell.drawer.position == 0.;
+        shell.immersive = immersive;
         // Leave hidden chrome pending while an immersive client owns the screen.
-        if !immersive || input.overlays() {
+        if !immersive || shell.overlays() {
             let revision = bar.revision;
             bar.paint_pending(backend.renderer())?;
             if bar.revision != revision {
                 requests.request(Reason::Shell);
             }
         }
-        bar.access.update(&input, panel, bar.atlas, bar.list_inset);
+        bar.access.update(&shell, panel, bar.atlas, bar.list_inset);
         let scene_panel = if immersive { panel.fullscreen() } else { panel };
         let snapshot = std::rc::Rc::new(snapshot::SceneSnapshot::build(
-            &input,
+            &shell,
             &scene_panel,
             &server.dialogs,
             &output,
@@ -827,16 +829,16 @@ fn main() -> Result<()> {
         };
         #[cfg(feature = "phone")]
         if immersive
-            && !input.overlays()
+            && !shell.overlays()
             && rotation == panel::Rotation::Upright
             && !bench
             && capture.is_none()
             && let (Some(root), backend::Backend::Phone(phone)) =
                 (snapshot.scanout_candidate(), &mut backend)
-            && phone.try_scanout(id, root, &output, input.touch_time_us)
+            && phone.try_scanout(id, root, &output, shell.router.touch_time_us)
         {
             scene.invalidate();
-            input.touch_time_us = None;
+            shell.router.touch_time_us = None;
             scheduler.submitted(prepare_start, Instant::now(), false);
             snapshot.send_callbacks(start.elapsed());
             display.flush_clients()?;
@@ -846,7 +848,7 @@ fn main() -> Result<()> {
         let (renderer, mut target, age) = backend.bind()?;
         scene.age = age;
         let visible = &snapshot.windows;
-        let sync = scene.draw(renderer, &mut target, &snapshot, &bar, &input, &scene_panel)?;
+        let sync = scene.draw(renderer, &mut target, &snapshot, &bar, &shell, &scene_panel)?;
         let mapping = if control.as_ref().is_some_and(Control::capture)
             || (capture.is_some() && committed && !visible.is_empty())
         {
@@ -875,7 +877,13 @@ fn main() -> Result<()> {
         } else {
             &scene.damage
         };
-        if !backend.submit(id, damage, sync, feedback, input.touch_time_us.take())? {
+        if !backend.submit(
+            id,
+            damage,
+            sync,
+            feedback,
+            shell.router.touch_time_us.take(),
+        )? {
             scene.invalidate();
             scheduler.invalidate();
             continue;
@@ -914,7 +922,7 @@ fn main() -> Result<()> {
                 .as_ref()
                 .map(|m| capture::read_pixels(backend.renderer(), m, size.w))
                 .transpose()?;
-            ctl.finish(&input, &server, rotation, pixels);
+            ctl.finish(&shell, &server, rotation, pixels);
         } else if let (Some(c), Some(mapping)) = (&mut capture, mapping) {
             let first = c.first();
             c.record(
@@ -925,14 +933,14 @@ fn main() -> Result<()> {
                 server::edge_to_edge(&visible[0].root),
             )?;
             if first {
-                input
+                shell
                     .wm
                     .lift
-                    .down(0.5, 0.98, input.height_dp, Instant::now());
+                    .down(0.5, 0.98, shell.height_dp, Instant::now());
                 // Hold at the detent. A slow PNG readback can otherwise span
                 // the hold timer and change geometry between the two frames.
-                let y = 0.98 - (1. - input.wm.lift.card_scale() + input.wm.lift.shelf) * 0.5;
-                input.wm.lift.motion(0.5, y, Instant::now());
+                let y = 0.98 - (1. - shell.wm.lift.card_scale() + shell.wm.lift.shelf) * 0.5;
+                shell.wm.lift.motion(0.5, y, Instant::now());
             }
         }
         snapshot.send_callbacks(start.elapsed());

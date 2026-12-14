@@ -1,5 +1,5 @@
 //! The first settled pause under a held finger confirms entry to Overview.
-use crate::input::Input;
+use crate::state::ShellState;
 use evdev::{Device, FFEffect, FFEffectData, FFEffectKind, FFReplay};
 
 pub struct Haptics {
@@ -52,7 +52,7 @@ impl Haptics {
         Ok(Self { tap, paused: false })
     }
 
-    pub fn update(&mut self, input: &Input) {
+    pub fn update(&mut self, input: &ShellState) {
         let now = input.wm.lift.paused();
         if now
             && !self.paused

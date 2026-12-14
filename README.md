@@ -194,6 +194,35 @@ If the clock is paused, advance it to settle the transition. A successful
 close request allows a Wayland client to prompt, defer or decline. Query
 the list again to observe actual removal. A stale ID is rejected.
 
+## Input ownership and focus
+
+[ShellState](src/state.rs) is the state passed to calloop. Its window manager
+owns the task list and navigation. The [input router](src/input/router.rs)
+tracks the current contact sequence, key presses and the queues for Slint
+and Wayland. [Input handling](src/input.rs) converts device coordinates
+and interprets shell gestures. Hardware touch, nested touch and the test
+socket all use the same path.
+
+The first finger chooses a shell gesture or a Wayland sequence. Additional
+client contacts retain the original seat grab. A second finger cancels the
+one-finger Back candidate. A tap beside the navigation handle is deferred
+until release to distinguish it from a swipe. A touch tap preserves its
+slot, initial location and down/up times. Mouse clicks remain pointer events.
+
+[Focus policy](src/focus.rs) chooses the keyboard recipient independently
+of the active task. A shade or drawer can leave an application active while
+withdrawing keyboard and clipboard focus. The policy blocks new application
+keys from the start of opening until the panel finishes closing. Escape
+dismisses the panel. IME events are accepted only while the built-in editor
+owns focus. The Wayland server applies the plan and owns the protocol grabs.
+Session lock has its own surface and focus path.
+
+The [fixture](src/server/fixture.rs) observes keyboard enter, leave and key
+events on the client side and exercises both outcomes of a bottom-edge
+touch. Run it with `cargo test --locked --bin cheetah-shell server::fixture`.
+The standalone test exposes the active application and keyboard recipient
+in `cheetahctl inspect focus`.
+
 ## Behavioral tests
 
 ```sh

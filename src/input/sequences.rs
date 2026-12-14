@@ -26,7 +26,7 @@ fn op() -> impl Strategy<Value = Op> {
     ]
 }
 
-fn geometry(input: &mut Input, landscape: bool) {
+fn geometry(input: &mut ShellState, landscape: bool) {
     let (size, rotation) = if landscape {
         ((3120, 1440), Rotation::Right)
     } else {
@@ -45,7 +45,7 @@ proptest! {
 }
 
 fn check_sequence(ops: Vec<Op>) -> Result<(), TestCaseError> {
-    let mut input = Input::new(false);
+    let mut input = ShellState::new(false);
     let mut landscape = false;
     geometry(&mut input, landscape);
     let mut held = [false; 3];
@@ -103,17 +103,14 @@ fn check_sequence(ops: Vec<Op>) -> Result<(), TestCaseError> {
         }
         prop_assert!(input.wm.lift.active_index().is_none_or(|i| i < count));
         prop_assert!(input.wm.lift.close_request.take().is_none_or(|i| i < count));
-        prop_assert!(input.app_slots.is_empty() || input.touch_slot.is_none());
-        for slot in input.app_slots.iter().chain(input.touch_slot.iter()) {
+        for slot in input.router.slots() {
             prop_assert!((0..3).any(|i| held[i] && *slot == Some(i as u32).into()));
         }
         if !held.contains(&true) {
-            prop_assert!(
-                input.contact.is_none() && input.app_slots.is_empty() && input.touch_slot.is_none()
-            );
+            prop_assert!(input.router.contact.is_none() && !input.router.touching());
         }
-        input.events.clear();
-        input.client_events.clear();
+        input.router.events.clear();
+        input.router.client_events.clear();
     }
     Ok(())
 }

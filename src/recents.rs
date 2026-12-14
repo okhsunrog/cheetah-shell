@@ -1,11 +1,11 @@
 use crate::wm::TaskId;
 use crate::{
-    input::Input,
     launcher::SETTINGS_ID,
     panel::{Panel, Rect, rect},
     server::edge_to_edge,
     session::app_id,
     shell_ui::{AppTile, Header, ShellUi},
+    state::ShellState,
 };
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
@@ -88,7 +88,7 @@ pub fn bounds(
     )
 }
 
-pub fn update(input: &mut Input, ui: &mut ShellUi, panel: &Panel) -> bool {
+pub fn update(input: &mut ShellState, ui: &mut ShellUi, panel: &Panel) -> bool {
     let lift = &input.wm.lift;
     let overlay = &mut input.cards;
     overlay.sprites = [None; 4];

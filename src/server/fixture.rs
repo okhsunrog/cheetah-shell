@@ -1,11 +1,12 @@
 //! Run the production Wayland server without EGL, a compositor socket or a seat device.
 use super::{ClientState, Server};
 use crate::{
-    input::{Input, Touch},
+    input::Touch,
     panel::{Panel, Rotation},
     presentation::FrameId,
     shell_ui::Atlas,
     snapshot::SceneSnapshot,
+    state::ShellState,
 };
 use smithay::{
     output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
@@ -19,7 +20,10 @@ use std::{
 };
 use wayland_client::{
     Connection, Dispatch, EventQueue, QueueHandle, delegate_noop,
-    protocol::{wl_buffer, wl_callback, wl_compositor, wl_registry, wl_seat, wl_surface, wl_touch},
+    protocol::{
+        wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_registry, wl_seat, wl_surface,
+        wl_touch,
+    },
 };
 use wayland_protocols::{
     wp::{
@@ -35,6 +39,7 @@ struct Client {
     serials: Vec<u32>,
     size: (i32, i32),
     touch: Vec<wl_touch::Event>,
+    keys: Vec<wl_keyboard::Event>,
     surface: Option<wl_surface::WlSurface>,
     role: Option<xdg_surface::XdgSurface>,
     top: Option<xdg_toplevel::XdgToplevel>,
@@ -72,8 +77,9 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Client {
                     )
                 }
                 "wl_seat" => {
-                    r.bind::<wl_seat::WlSeat, _, _>(name, 1, q, ())
-                        .get_touch(q, ());
+                    let seat = r.bind::<wl_seat::WlSeat, _, _>(name, 1, q, ());
+                    seat.get_touch(q, ());
+                    seat.get_keyboard(q, ());
                 }
                 "xdg_wm_base" => s.wm = Some(r.bind(name, 1, q, ())),
                 "wp_viewporter" => s.viewporter = Some(r.bind(name, 1, q, ())),
@@ -93,6 +99,18 @@ impl Dispatch<wl_callback::WlCallback, ()> for Client {
         _: &QueueHandle<Self>,
     ) {
         s.synced = true;
+    }
+}
+impl Dispatch<wl_keyboard::WlKeyboard, ()> for Client {
+    fn event(
+        s: &mut Self,
+        _: &wl_keyboard::WlKeyboard,
+        e: wl_keyboard::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        s.keys.push(e);
     }
 }
 impl Dispatch<wl_touch::WlTouch, ()> for Client {
@@ -143,7 +161,7 @@ struct Fixture {
     conn: Connection,
     queue: EventQueue<Client>,
     client: Client,
-    input: Input,
+    input: ShellState,
     start: Instant,
 }
 impl Fixture {
@@ -173,7 +191,7 @@ impl Fixture {
         );
         server.output = Some(output);
         server.configure_work_area(&panel);
-        let mut input = Input::new(false);
+        let mut input = ShellState::new(false);
         input.configure_geometry(&panel, Atlas::new(&panel));
         let (a, b) = UnixStream::pair().unwrap();
         dh.insert_client(a, Arc::new(ClientState::default()))
@@ -259,8 +277,8 @@ impl Fixture {
     fn submit(&mut self) -> FrameId {
         self.server.sync_tasks(&mut self.input.wm, false);
         let active = self.input.wm.active().unwrap().surface().unwrap();
-        self.server
-            .activate(&self.display.handle(), Some(active), false, 0);
+        let plan = self.input.focus_plan(&self.server.dialogs, None);
+        self.server.apply_focus(&plan, 0);
         self.input.immersive = self.server.fullscreen.contains(active);
         assert!(self.input.immersive);
         let scene = SceneSnapshot::build(
@@ -277,7 +295,7 @@ impl Fixture {
         for event in [sample, Touch::Frame] {
             self.input.touch(event, ms * 1000, now);
         }
-        for event in self.input.client_events.drain(..) {
+        for event in self.input.router.client_events.drain(..) {
             self.server.client_event(event, ms as u32);
         }
         self.sync();
@@ -337,4 +355,114 @@ fn fullscreen_touch_requires_a_displayed_frame() {
         f.client.touch
     );
     assert_eq!(f.input.shade.position, 0.);
+}
+
+#[test]
+fn shade_revokes_keyboard_without_replacing_the_active_task() {
+    use smithay::backend::input::KeyState;
+    use wl_keyboard::Event::*;
+    let mut f = Fixture::new();
+    f.map_fullscreen();
+    let id = f.submit();
+    assert!(f.server.frames.borrow_mut().complete(id));
+    f.sync();
+    let active = f.server.active.clone();
+    assert!(active.is_some());
+    assert!(f.client.keys.iter().any(|e| matches!(e, Enter { .. })));
+    f.client.keys.clear();
+
+    let send_key = |f: &mut Fixture, state| {
+        f.input.forward_key(38u32.into(), state, 5);
+        for event in f.input.router.client_events.drain(..) {
+            f.server.client_event(event, 5);
+        }
+        f.sync();
+    };
+    send_key(&mut f, KeyState::Pressed);
+    assert!(
+        f.client
+            .keys
+            .iter()
+            .any(|e| matches!(e, Key { key: 30, .. }))
+    );
+    f.client.keys.clear();
+
+    f.input.shade.open(f.start);
+    // A second key arrives before a frame can apply the new focus.
+    f.input.forward_key(39u32.into(), KeyState::Pressed, 6);
+    f.input.forward_key(39u32.into(), KeyState::Released, 7);
+    assert!(f.input.router.client_events.is_empty());
+    let plan = f.input.focus_plan(&f.server.dialogs, None);
+    f.server.apply_focus(&plan, 8);
+    send_key(&mut f, KeyState::Released);
+    assert_eq!(f.server.active, active);
+    assert!(f.client.keys.iter().any(|e| matches!(e, Leave { .. })));
+    assert!(!f.client.keys.iter().any(|e| matches!(e, Key { .. })));
+    assert!(
+        f.server
+            .seat_handle
+            .get_keyboard()
+            .unwrap()
+            .pressed_keys()
+            .is_empty()
+    );
+    f.client.keys.clear();
+    f.input.shade.tick(f.start + Duration::from_secs(1));
+    f.input.shade.close(f.start + Duration::from_secs(1));
+    assert!(
+        f.input
+            .focus_plan(&f.server.dialogs, None)
+            .keyboard
+            .is_none()
+    );
+    f.input.shade.tick(f.start + Duration::from_secs(2));
+    let plan = f.input.focus_plan(&f.server.dialogs, None);
+    f.server.apply_focus(&plan, 10);
+    f.sync();
+    assert!(
+        f.client
+            .keys
+            .iter()
+            .any(|e| matches!(e,Enter{keys,..} if keys.is_empty()))
+    );
+}
+
+#[test]
+fn navigation_edge_replays_a_touch_tap_but_consumes_a_swipe() {
+    use wl_touch::Event::*;
+    let mut f = Fixture::new();
+    f.map_fullscreen();
+    let id = f.submit();
+    assert!(f.server.frames.borrow_mut().complete(id));
+    let slot = Some(3).into();
+    let edge = [0.9, 0.99];
+    f.send(11, Touch::Down(slot, edge));
+    assert!(f.client.touch.is_empty());
+    f.send(54, Touch::Up(slot));
+    assert!(
+        matches!(
+            f.client.touch.as_slice(),
+            [
+                Down {
+                    id: 3,
+                    time: 11,
+                    ..
+                },
+                Frame,
+                Up {
+                    id: 3,
+                    time: 54,
+                    ..
+                },
+                Frame
+            ]
+        ),
+        "{:?}",
+        f.client.touch
+    );
+    f.client.touch.clear();
+    f.send(100, Touch::Down(slot, edge));
+    f.send(180, Touch::Motion(slot, [0.9, 0.6]));
+    f.send(200, Touch::Up(slot));
+    assert!(f.client.touch.is_empty(), "{:?}", f.client.touch);
 }

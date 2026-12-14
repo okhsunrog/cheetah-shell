@@ -1,4 +1,4 @@
-use crate::{input::Input, panel::Rect};
+use crate::{panel::Rect, state::ShellState};
 use anyhow::{Result, anyhow};
 use smithay::{
     backend::{
@@ -70,7 +70,10 @@ impl Backend {
         }
     }
 
-    pub fn nested(attributes: WindowAttributes, handle: &LoopHandle<'_, Input>) -> Result<Self> {
+    pub fn nested(
+        attributes: WindowAttributes,
+        handle: &LoopHandle<'_, ShellState>,
+    ) -> Result<Self> {
         let (backend, events) = winit::init_from_attributes_with_gl_attr(
             attributes,
             GlAttributes {

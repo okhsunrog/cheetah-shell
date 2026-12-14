@@ -1,4 +1,4 @@
-use crate::{input::Input, panel::Rotation};
+use crate::{panel::Rotation, state::ShellState};
 use anyhow::{Result, anyhow};
 use futures_lite::{StreamExt, future};
 use smithay::reexports::calloop::{LoopHandle, channel};
@@ -23,7 +23,7 @@ trait Sensor {
     fn accelerometer_orientation(&self) -> zbus::Result<String>;
 }
 
-pub fn listen(handle: &LoopHandle<'_, Input>) -> Result<()> {
+pub fn listen(handle: &LoopHandle<'_, ShellState>) -> Result<()> {
     let (tx, rx) = channel::channel();
     handle
         .insert_source(rx, |event, _, input| {

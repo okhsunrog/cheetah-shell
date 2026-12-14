@@ -1,9 +1,9 @@
 //! The client part of one output frame. The renderer and input router use
 //! the same front-to-back order, rounded origins, clip and frozen regions.
 use crate::{
-    input::Input,
     panel::{Panel, Rect},
     server::{Dialogs, edge_to_edge, window_geometry, window_stack},
+    state::ShellState,
 };
 use smithay::{
     backend::renderer::{
@@ -405,7 +405,7 @@ impl SceneSnapshot {
             .chain(self.above.iter().chain(&self.below).flat_map(|l| &l.trees))
     }
 
-    pub fn build(input: &Input, panel: &Panel, dialogs: &Dialogs, output: &Output) -> Self {
+    pub fn build(input: &ShellState, panel: &Panel, dialogs: &Dialogs, output: &Output) -> Self {
         let lift = &input.wm.lift;
         let zoom = lift.scale();
         let shade = if input.preview() {
@@ -417,7 +417,7 @@ impl SceneSnapshot {
         if input.covered {
             return scene;
         }
-        if input.shade.position == 0. {
+        if !input.shade.engaged() {
             scene.access = Access::Desktop(None);
         }
         let map = layer_map_for_output(output);
@@ -481,8 +481,8 @@ impl SceneSnapshot {
                 trees.push(window);
             }
             if input.wm.view() == crate::wm::View::Application(task.id)
-                && input.shade.position == 0.
-                && input.drawer.position == 0.
+                && !input.shade.engaged()
+                && !input.drawer.engaged()
             {
                 scene.access = Access::Desktop(Some(root.clone()));
             }

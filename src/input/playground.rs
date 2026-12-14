@@ -51,7 +51,7 @@ impl Playground {
     }
 }
 
-impl Input {
+impl ShellState {
     pub fn motion_time(&self, now: Instant) -> Instant {
         self.playground.as_ref().map_or(now, |p| p.at(now))
     }
@@ -182,7 +182,7 @@ mod tests {
     use super::*;
     #[test]
     fn pause_step_and_resume_preserve_motion_time() {
-        let mut input = Input::new(false);
+        let mut input = ShellState::new(false);
         let start = Instant::now();
         input.playground = Some(Playground::new(start));
         let later = start + Duration::from_secs(10);

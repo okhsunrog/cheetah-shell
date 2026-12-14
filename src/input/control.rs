@@ -1,6 +1,6 @@
 //! Only enabled on the standalone test output. One request in flight, ordered
 //! by completed frames. No socket I/O or PNG compression on the render thread.
-use super::{ClientEvent, Input, KeyState, NamedKey, Reason, Touch};
+use super::{ClientEvent, KeyState, NamedKey, Reason, ShellState, Touch};
 use crate::wm::{Content, TaskId, View};
 use crate::{backend::Backend, panel::Rotation, server::Server};
 use anyhow::{Context, Result, bail, ensure};
@@ -74,7 +74,11 @@ impl Drop for Control {
 }
 
 impl Control {
-    pub fn listen(handle: &LoopHandle<'_, Input>, start: Instant, display: String) -> Result<Self> {
+    pub fn listen(
+        handle: &LoopHandle<'_, ShellState>,
+        start: Instant,
+        display: String,
+    ) -> Result<Self> {
         let path = crate::control_path::socket()?;
         let listener =
             UnixListener::bind(&path).with_context(|| format!("bind {}", path.display()))?;
@@ -117,7 +121,7 @@ impl Control {
 
     pub fn dispatch(
         &mut self,
-        input: &mut Input,
+        input: &mut ShellState,
         backend: &mut Backend,
         rotation: &mut Option<Rotation>,
     ) {
@@ -139,7 +143,7 @@ impl Control {
     fn apply(
         &mut self,
         args: &[&str],
-        input: &mut Input,
+        input: &mut ShellState,
         backend: &mut Backend,
         rotation: &mut Option<Rotation>,
     ) -> Result<()> {
@@ -249,18 +253,19 @@ impl Control {
                 match (*op, rest) {
                     ("move", [x, y]) => {
                         let [x, y] = point(x, y)?;
-                        input.pointer = input.content(x, y);
-                        input.motion(input.pointer, now);
+                        input.router.pointer = input.content(x, y);
+                        input.motion(input.router.pointer, now);
                     }
                     ("down", []) if !self.pressed => {
                         self.pressed = true;
-                        input.down(input.pointer, now);
+                        input.down(input.router.pointer, now);
                     }
                     ("up", []) if self.pressed => {
                         self.pressed = false;
                         input.up(now);
                     }
-                    ("scroll", [dy]) if input.over_app(input.pointer) => input
+                    ("scroll", [dy]) if input.over_app(input.router.pointer) => input
+                        .router
                         .client_events
                         .push(ClientEvent::Scroll(dy.parse::<i16>()?)),
                     _ => bail!("invalid pointer command or target"),
@@ -286,7 +291,7 @@ impl Control {
 
     pub fn finish(
         &mut self,
-        input: &Input,
+        input: &ShellState,
         server: &Server,
         rotation: Rotation,
         pixels: Option<Vec<u8>>,

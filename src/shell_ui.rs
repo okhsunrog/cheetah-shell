@@ -241,7 +241,7 @@ impl Platform for ShellPlatform {
 pub fn render_bar(
     renderer: &GlesRenderer,
     atlas: Atlas,
-    handle: &smithay::reexports::calloop::LoopHandle<'_, crate::input::Input>,
+    handle: &smithay::reexports::calloop::LoopHandle<'_, crate::state::ShellState>,
 ) -> Result<ShellUi> {
     let parent = renderer.egl_context();
     let context = Rc::new(EGLContext::new_shared(parent.display(), parent)?);

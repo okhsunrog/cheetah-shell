@@ -149,7 +149,7 @@ impl Scene {
         target: &mut GlesTarget<'_>,
         snapshot: &crate::snapshot::SceneSnapshot,
         ui: &ShellUi,
-        input: &crate::Input,
+        input: &crate::ShellState,
         panel: &Panel,
     ) -> Result<smithay::backend::renderer::sync::SyncPoint> {
         let size = panel.output_size;
@@ -738,7 +738,7 @@ fn light_rail(
 fn overlays(
     frame: &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
     ui: &ShellUi,
-    input: &crate::Input,
+    input: &crate::ShellState,
     panel: &Panel,
     damage: &[Rect],
 ) -> Result<()> {

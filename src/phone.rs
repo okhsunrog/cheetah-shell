@@ -1,7 +1,7 @@
 use crate::{
     dqe::{Color, ProfileId},
-    input::Input,
     kms::{Buffers, Kms, Plane},
+    state::ShellState,
     transaction::{ModeChange, Output, OutputTransaction, Retry},
 };
 use anyhow::{Context, Result, anyhow};
@@ -78,7 +78,7 @@ pub struct Phone {
 }
 
 impl Phone {
-    pub fn open(handle: &LoopHandle<'_, Input>, presentation: DisplayedScene) -> Result<Self> {
+    pub fn open(handle: &LoopHandle<'_, ShellState>, presentation: DisplayedScene) -> Result<Self> {
         let (mut session, notifier) = LibSeatSession::new().context("open libseat session")?;
         let path = std::env::var_os("CHEETAH_DRM_DEVICE")
             .map(PathBuf::from)

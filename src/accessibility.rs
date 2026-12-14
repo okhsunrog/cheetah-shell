@@ -1,4 +1,4 @@
-use crate::{input::Input, panel::Panel, shell_ui::Atlas};
+use crate::{panel::Panel, shell_ui::Atlas, state::ShellState};
 use accesskit::{ActionRequest, NodeId, Rect, TreeUpdate};
 use anyhow::{Result, anyhow};
 use i_slint_core::accessibility::accesskit_tree::{AccessKitHost, AccessKitTree};
@@ -62,7 +62,7 @@ struct View {
     locked: bool,
 }
 impl View {
-    fn from_scene(input: &Input, panel: Panel, atlas: Atlas, list_inset: i32) -> Self {
+    fn from_scene(input: &ShellState, panel: Panel, atlas: Atlas, list_inset: i32) -> Self {
         let workspace = input.wm.lift.workspace_opacity();
         let shelf = f64::from(atlas.shelf()) * workspace;
         Self {
@@ -172,12 +172,15 @@ pub struct Accessibility {
     view: Option<View>,
 }
 impl Accessibility {
-    pub fn new(window: Weak<dyn WindowAdapter>, handle: &LoopHandle<'_, Input>) -> Result<Self> {
+    pub fn new(
+        window: Weak<dyn WindowAdapter>,
+        handle: &LoopHandle<'_, ShellState>,
+    ) -> Result<Self> {
         let (tx, rx) = channel::channel();
         handle
             .insert_source(rx, |e, _, input| {
                 if let channel::Event::Msg(e) = e {
-                    input.access.push(e);
+                    input.router.access.push(e);
                     input.requests.request(crate::scheduler::Reason::Layout);
                 }
             })
@@ -217,7 +220,7 @@ impl Accessibility {
             _ => {}
         }
     }
-    pub fn update(&mut self, input: &Input, panel: Panel, atlas: Atlas, list_inset: i32) {
+    pub fn update(&mut self, input: &ShellState, panel: Panel, atlas: Atlas, list_inset: i32) {
         if !self.live {
             return;
         }

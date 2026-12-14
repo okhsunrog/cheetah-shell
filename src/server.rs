@@ -309,6 +309,11 @@ impl Server {
         let keyboard = self.seat_handle.get_keyboard().unwrap();
         keyboard.unset_grab(self);
         keyboard.set_focus(self, None, serial);
+        // No subsequent wl_keyboard.enter may inherit keys held before
+        // blanking or crossing a session lock boundary.
+        for key in keyboard.pressed_keys() {
+            self.key(key, smithay::backend::input::KeyState::Released, 0);
+        }
         self.cancel_touch();
         self.pointer.clone().unset_grab(self, serial, 0);
         self.client_event(ClientEvent::Leave, 0);
@@ -562,27 +567,11 @@ impl Server {
         }
         pointer.frame(self);
     }
-    pub fn activate(
-        &mut self,
-        dh: &DisplayHandle,
-        active: Option<&WlSurface>,
-        editing: bool,
-        time: u32,
-    ) {
-        let focus = if editing {
-            self.editor_surface.clone()
-        } else {
-            active
-                .map(|root| {
-                    self.dialogs
-                        .get(root)
-                        .and_then(|d| d.last())
-                        .unwrap_or(root)
-                })
-                .cloned()
-        };
+    pub fn apply_focus(&mut self, plan: &crate::focus::FocusPlan, time: u32) -> bool {
+        let active = plan.active.as_ref();
+        let focus = plan.keyboard.clone();
         if self.lock.held() || (self.active.as_ref() == active && self.focus == focus) {
-            return;
+            return false;
         }
         self.dismiss_popups();
         self.client_event(ClientEvent::Leave, time);
@@ -595,12 +584,12 @@ impl Server {
             SERIAL_COUNTER.next_serial(),
         );
         smithay::wayland::selection::primary_selection::set_primary_focus(
-            dh,
+            &self.dh,
             &self.seat_handle,
             focus.as_ref().and_then(Resource::client),
         );
         set_data_device_focus(
-            dh,
+            &self.dh,
             &self.seat_handle,
             focus.as_ref().and_then(Resource::client),
         );
@@ -616,6 +605,7 @@ impl Server {
                 top.send_pending_configure();
             }
         }
+        true
     }
     pub fn reload_edge_apps(&mut self) -> bool {
         let Some(path) = crate::shell_ui::config_file("edge-to-edge") else {
