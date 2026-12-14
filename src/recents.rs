@@ -15,24 +15,51 @@ pub struct Overlay {
     // Three consecutive cards can intersect the output. The fourth sprite
     // holds the action menu for the selected one.
     pub sprites: [Option<(Rect, Rect)>; 4],
-    app: Rect,
+    pub owners: [Option<TaskId>; 4],
+    pub(crate) app: Rect,
 }
 
+#[derive(Clone, Copy)]
+pub struct CardHit {
+    slot: usize,
+    task: TaskId,
+    source: Rect,
+    point: [f64; 2],
+}
+impl CardHit {
+    pub fn task(&self) -> TaskId {
+        self.task
+    }
+    pub fn resolve(self, current: &Overlay) -> Option<[f64; 2]> {
+        let (src, _) = current.sprites[self.slot]?;
+        (current.owners[self.slot] == Some(self.task) && src == self.source).then_some(self.point)
+    }
+}
 impl Overlay {
-    pub fn hit(&self, point: [f64; 2]) -> Option<[f64; 2]> {
+    pub fn hit(&self, point: [f64; 2]) -> Option<CardHit> {
         let w = f64::from(self.app.size.w);
         let h = f64::from(self.app.size.h);
         let x = self.app.loc.x + (point[0] * w).floor() as i32;
         let y = self.app.loc.y + (point[1] * h).floor() as i32;
-        self.sprites.iter().flatten().rev().find_map(|(src, dst)| {
-            if !dst.contains((x, y)) {
-                return None;
-            }
-            Some([
-                f64::from(x - dst.loc.x + src.loc.x) / w,
-                f64::from(y - dst.loc.y + src.loc.y) / h,
-            ])
-        })
+        self.sprites
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(slot, sprite)| {
+                let (src, dst) = sprite.as_ref()?;
+                if !dst.contains((x, y)) {
+                    return None;
+                }
+                Some(CardHit {
+                    slot,
+                    task: self.owners[slot]?,
+                    source: *src,
+                    point: [
+                        f64::from(x - dst.loc.x + src.loc.x) / w,
+                        f64::from(y - dst.loc.y + src.loc.y) / h,
+                    ],
+                })
+            })
     }
 }
 
@@ -92,6 +119,7 @@ pub fn update(input: &mut ShellState, ui: &mut ShellUi, panel: &Panel) -> bool {
     let lift = &input.wm.lift;
     let overlay = &mut input.cards;
     overlay.sprites = [None; 4];
+    overlay.owners = [None; 4];
     if !lift.in_overview()
         || lift.is_empty()
         || input.shade.position > 0.
@@ -175,6 +203,7 @@ pub fn update(input: &mut ShellState, ui: &mut ShellUi, panel: &Panel) -> bool {
             let max_y = panel.app.loc.y + a.ph - a.overview_shelf() - h - px(50.);
             left = x.min(max_x).max(panel.app.loc.x);
             top = y.min(max_y).max(panel.app.loc.y);
+            overlay.owners[3] = Some(card.task);
             overlay.sprites[3] = Some((
                 rect(atlas_x, px(134.), width, h),
                 rect(left, top + px(43.), width, h),
@@ -183,6 +212,7 @@ pub fn update(input: &mut ShellState, ui: &mut ShellUi, panel: &Panel) -> bool {
         let src = rect(atlas_x, px(1. + 44. * slot as f64), width, px(40.));
         let dst = rect(left, top, width, src.size.h);
         if dst.overlaps(panel.app) {
+            overlay.owners[slot] = Some(card.task);
             overlay.sprites[slot] = Some((src, dst));
         }
     }
@@ -224,4 +254,20 @@ pub fn toggle_inset(id: &str) -> anyhow::Result<()> {
     }
     next.persist(path)?;
     Ok(())
+}
+
+#[test]
+fn header_tap_follows_motion_but_never_a_reused_sprite() {
+    let mut overlay = Overlay {
+        app: rect(0, 40, 400, 800),
+        ..Default::default()
+    };
+    overlay.owners[0] = Some(TaskId(7));
+    let src = rect(400, 0, 100, 40);
+    overlay.sprites[0] = Some((src, rect(50, 120, 100, 40)));
+    let hit = overlay.hit([0.25, 0.125]).unwrap();
+    overlay.sprites[0] = Some((src, rect(150, 120, 100, 40)));
+    assert_eq!(hit.resolve(&overlay), Some([1.125, 0.025]));
+    overlay.owners[0] = Some(TaskId(8));
+    assert_eq!(hit.resolve(&overlay), None);
 }

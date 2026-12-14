@@ -192,6 +192,7 @@ impl Fixture {
         server.output = Some(output);
         server.configure_work_area(&panel);
         let mut input = ShellState::new(false);
+        input.frames = Some(server.frames.clone());
         input.configure_geometry(&panel, Atlas::new(&panel));
         let (a, b) = UnixStream::pair().unwrap();
         dh.insert_client(a, Arc::new(ClientState::default()))
@@ -283,7 +284,14 @@ impl Fixture {
         assert!(self.input.immersive);
         let scene = SceneSnapshot::build(
             &self.input,
-            &self.server.panel.unwrap().fullscreen(),
+            crate::layout::ShellFrame::new(
+                &self.input,
+                self.server.panel.unwrap(),
+                Atlas::new(&self.server.panel.unwrap()),
+                0,
+                0,
+                0,
+            ),
             &self.server.dialogs,
             self.server.output.as_ref().unwrap(),
         );
@@ -465,4 +473,43 @@ fn navigation_edge_replays_a_touch_tap_but_consumes_a_swipe() {
     f.send(180, Touch::Motion(slot, [0.9, 0.6]));
     f.send(200, Touch::Up(slot));
     assert!(f.client.touch.is_empty(), "{:?}", f.client.touch);
+}
+
+#[test]
+fn a_pending_or_rejected_banner_cannot_steal_touch() {
+    use wl_touch::Event::*;
+    let mut f = Fixture::new();
+    f.map_fullscreen();
+    let first = f.submit();
+    assert!(f.server.frames.borrow_mut().complete(first));
+    f.input.banner = 42;
+    let pending = f.submit();
+    let slot = Some(0).into();
+    let point = [0.5, 0.10];
+    f.send(1, Touch::Down(slot, point));
+    f.send(2, Touch::Up(slot));
+    assert!(matches!(
+        f.client.touch.as_slice(),
+        [Down { .. }, Frame, Up { .. }, Frame]
+    ));
+    f.client.touch.clear();
+    f.server.frames.borrow_mut().reject(pending);
+    let next = f.submit();
+    assert!(!f.server.frames.borrow_mut().complete(pending));
+    assert!(f.server.frames.borrow_mut().complete(next));
+    f.send(3, Touch::Down(slot, point));
+    f.send(4, Touch::Up(slot));
+    assert!(f.client.touch.is_empty());
+    assert!(matches!(
+        f.input.router.events.as_slice(),
+        [crate::input::ShellEvent::Banner(42, 0)]
+    ));
+    f.input.router.events.clear();
+    // Do not click either the replacement banner or the client behind it.
+    f.input.banner = 43;
+    let _next = f.submit();
+    f.send(5, Touch::Down(slot, point));
+    f.send(6, Touch::Up(slot));
+    assert!(f.input.router.events.is_empty());
+    assert!(f.client.touch.is_empty());
 }

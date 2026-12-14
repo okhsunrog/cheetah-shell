@@ -1,4 +1,4 @@
-//! The client part of one output frame. The renderer and input router use
+//! One output frame with shell and client geometry. The renderer and input router use
 //! the same front-to-back order, rounded origins, clip and frozen regions.
 use crate::{
     panel::{Panel, Rect},
@@ -219,6 +219,7 @@ enum Access<S> {
 }
 
 pub struct SceneSnapshot<S = WlSurface> {
+    pub shell: Option<crate::layout::ShellFrame>,
     pub above: Vec<LayerTree<S>>,
     pub below: Vec<LayerTree<S>>,
     pub windows: Vec<Window<S>>,
@@ -241,7 +242,8 @@ impl<S: PartialEq> SceneSnapshot<S> {
                     .zip(b)
                     .all(|(a, b)| a.coords == b.coords && nodes(&a.nodes, &b.nodes))
         };
-        layers(&self.above, &other.above)
+        self.shell == other.shell
+            && layers(&self.above, &other.above)
             && layers(&self.below, &other.below)
             && self.windows.len() == other.windows.len()
             && self.windows.iter().zip(&other.windows).all(|(a, b)| {
@@ -326,6 +328,7 @@ impl SceneSnapshot {
             clip: panel.output_size.to_f64().to_logical(scale).to_i32_ceil(),
         };
         Self {
+            shell: None,
             above: Vec::new(),
             below: Vec::new(),
             windows: vec![Window {
@@ -341,6 +344,7 @@ impl SceneSnapshot {
 
     fn blocked() -> Self {
         Self {
+            shell: None,
             above: Vec::new(),
             below: Vec::new(),
             windows: Vec::new(),
@@ -405,15 +409,15 @@ impl SceneSnapshot {
             .chain(self.above.iter().chain(&self.below).flat_map(|l| &l.trees))
     }
 
-    pub fn build(input: &ShellState, panel: &Panel, dialogs: &Dialogs, output: &Output) -> Self {
-        let lift = &input.wm.lift;
-        let zoom = lift.scale();
-        let shade = if input.preview() {
-            0.
-        } else {
-            input.shade.position
-        };
+    pub fn build(
+        input: &ShellState,
+        layout: crate::layout::ShellFrame,
+        dialogs: &Dialogs,
+        output: &Output,
+    ) -> Self {
+        let panel = layout.panel;
         let mut scene = Self::blocked();
+        scene.shell = Some(layout);
         if input.covered {
             return scene;
         }
@@ -453,22 +457,20 @@ impl SceneSnapshot {
                 }
             }
         }
-        if shade >= 1. || input.drawer.position >= 1. || zoom < 0.001 {
-            return scene;
-        }
-        for (index, task) in input.wm.tasks().iter().enumerate() {
-            let Some(root) = task.surface() else { continue };
-            let center = lift.center_x(index);
-            if center + zoom / 2. <= 0. || center - zoom / 2. >= 1. {
+        let layout = scene.shell.as_ref().unwrap();
+        for placement in &layout.placements {
+            let Some(index) = input.wm.index(placement.task) else {
                 continue;
-            }
+            };
+            let task = &input.wm.tasks()[index];
+            let Some(root) = task.surface() else { continue };
             let bounds = window_geometry(root);
             if bounds.is_empty() {
                 continue;
             }
-            let card = crate::recents::bounds(lift, panel, index, Some(root));
+            let card = placement.bounds;
             let available = (panel.app.size.w, panel.client_height(edge_to_edge(root))).into();
-            let placement = Placement::fit(card, zoom, available, bounds.size);
+            let placement = Placement::fit(card, input.wm.lift.scale(), available, bounds.size);
             let mut trees = Vec::new();
             let mut nodes = Vec::new();
             for (window, origin) in window_stack(root, dialogs) {
@@ -480,7 +482,7 @@ impl SceneSnapshot {
                 append_tree(&mut nodes, &window, origin);
                 trees.push(window);
             }
-            if input.wm.view() == crate::wm::View::Application(task.id)
+            if layout.view == crate::wm::View::Application(task.id)
                 && !input.shade.engaged()
                 && !input.drawer.engaged()
             {

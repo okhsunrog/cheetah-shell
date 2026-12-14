@@ -47,6 +47,8 @@ ctl scene shade | jq -e '.focus.keyboard == null and .focus.active == "org.cheet
 ctl key 30 | jq -e '.focus.keyboard == null'
 ctl advance 50ms > "$artifacts/step.json"
 ctl inspect | jq -e --slurpfile prev "$artifacts/step.json" '.shade > 0 and .shade < 1 and .shade == $prev[0].shade'
+ctl inspect scene >"$artifacts/step-scene.json"
+jq -e --slurpfile prev "$artifacts/step.json" '.shade[3] == ($prev[0].shade * .work[3] | round)' "$artifacts/step-scene.json"
 ctl screenshot "$artifacts/step.png"
 ctl key 1
 ctl advance 1000ms | jq -e '.shade == 0 and .focus.keyboard == "org.cheetah.FrameProbe"'
@@ -60,7 +62,17 @@ ctl advance 150ms
 ctl touch up 0
 ctl advance 1000ms
 ctl inspect | jq -e '.focus.active == null and .lift == 1'
+ctl inspect scene >"$artifacts/overview-scene.json"
+jq -e '(.cards | length) >= 1 and (.controls | length) >= 1' "$artifacts/overview-scene.json"
 ctl screenshot "$artifacts/overview.png"
+# Use the reported header placement rather than hardcoding an Overview layout.
+read -r task x y < <(jq -r '.controls[0] | [.task, (.bounds[0]+(.bounds[2]/2|floor)), (.bounds[1]+(.bounds[3]/2|floor))] | @tsv' "$artifacts/overview-scene.json")
+ctl touch down 0 "$x" "$y"
+ctl advance 30ms
+ctl touch up 0
+ctl inspect scene | jq -e --argjson id "$task" 'any(.controls[]; .menu and .task == $id)'
+ctl key 1
+ctl inspect scene | jq -e 'all(.controls[]; .menu == false)'
 ctl scene settings
 ctl advance 1000ms | jq -e '.settings'
 ctl rotate 90 | jq -e '.rotation == 90 and .width == 3120'

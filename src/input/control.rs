@@ -157,7 +157,7 @@ impl Control {
             Ok([x as f64 / size.w as f64, y as f64 / size.h as f64])
         };
         match args {
-            ["inspect"] | ["inspect", "focus" | "tasks"] | ["screenshot"] | ["quit"] => {}
+            ["inspect"] | ["inspect", "focus" | "tasks" | "scene"] | ["screenshot"] | ["quit"] => {}
             ["activate" | "close", raw] => {
                 let id = TaskId(raw.parse()?);
                 ensure!(input.wm.index(id).is_some(), "unknown task {}", id.0);
@@ -319,6 +319,17 @@ impl Control {
             let state = if request
                 .command
                 .split_ascii_whitespace()
+                .eq(["inspect", "scene"])
+            {
+                input
+                    .shown()
+                    .as_ref()
+                    .and_then(|shown| shown.shell.as_ref())
+                    .map(describe_scene)
+                    .unwrap_or_default()
+            } else if request
+                .command
+                .split_ascii_whitespace()
                 .eq(["inspect", "tasks"])
             {
                 let tasks:Vec<_>=input.wm.tasks().iter().map(|task|{
@@ -351,4 +362,38 @@ impl Control {
         };
         let _ = request.reply.send(reply);
     }
+}
+
+/// Report only the snapshot acknowledged by the backend, in output pixels.
+fn describe_scene(f: &crate::layout::ShellFrame) -> serde_json::Value {
+    use serde_json::json;
+    let bounds = |r: crate::panel::Rect| [r.loc.x, r.loc.y, r.size.w, r.size.h];
+    let cards = f
+        .placements
+        .iter()
+        .map(|card| {
+            json!({
+                "task":card.task.0,"bounds":bounds(card.bounds),
+            })
+        })
+        .collect::<Vec<_>>();
+    let controls = f
+        .cards
+        .sprites
+        .iter()
+        .zip(f.cards.owners)
+        .enumerate()
+        .filter_map(|(slot, (sprite, id))| {
+            let (_, dst) = sprite.as_ref()?;
+            Some(json!({"task":id?.0,"menu":slot==3,"bounds":bounds(*dst)}))
+        })
+        .collect::<Vec<_>>();
+    json!({
+        "output":[f.panel.output_size.w,f.panel.output_size.h],
+        "work":bounds(f.work),"app":bounds(f.panel.app),
+        "shade":bounds(f.shade),"drawer":bounds(f.drawer),
+        "cards":cards,"controls":controls,
+        "volume":f.volume.map(bounds),"banner":f.banner.map(|(_,r)|bounds(r)),
+        "cover":f.cover.map(bounds),"opening":f.opening.map(|v|bounds(v.card)),
+    })
 }

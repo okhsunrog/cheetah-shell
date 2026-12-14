@@ -87,6 +87,7 @@ enum Contact {
         shade: bool,
     },
     Card {
+        hit: Option<crate::recents::CardHit>,
         start: [f64; 2],
         modal: bool,
     },
@@ -136,7 +137,12 @@ impl ShellState {
         [(x - l) / w, (y - t) / h]
     }
     fn top_shade_edge(&self, p: [f64; 2]) -> bool {
-        if self.immersive {
+        if self
+            .shown()
+            .as_ref()
+            .and_then(|s| s.shell.as_ref())
+            .map_or(self.immersive, |f| f.immersive)
+        {
             // content() uses the normal work area, even for pixels above it.
             // Measure the shade gesture from the physical top of the output.
             let [_, top, _, height] = self.viewport;
@@ -155,11 +161,34 @@ impl ShellState {
         self.cards = Default::default();
     }
     fn audio_hit(&self, p: [f64; 2]) -> bool {
+        if let Some(scene) = self.shown()
+            && let Some(f) = &scene.shell
+        {
+            return f.volume.is_some_and(|r| {
+                let p = f.pixel(p);
+                let scale = f.atlas.scale;
+                let top = f64::from(r.loc.y);
+                p.x >= f64::from(r.loc.x) - 10. * scale
+                    && p.x < f64::from(r.loc.x + r.size.w) + 12. * scale
+                    && (top - 6. * scale..top + 172. * scale).contains(&p.y)
+            });
+        }
         self.volume_until.is_some()
             && (0. ..=80.).contains(&((1. - p[0]) * self.light.width))
             && (-6. ..=172.).contains(&(p[1] * self.height_dp - self.volume_top()))
     }
     fn banner_hit(&self, p: [f64; 2]) -> bool {
+        if let Some(scene) = self.shown()
+            && let Some(f) = &scene.shell
+        {
+            return f.banner.is_some_and(|(_, r)| {
+                let p = f.pixel(p);
+                let scale = f.atlas.scale;
+                (f64::from(r.loc.x)..f64::from(r.loc.x + r.size.w)).contains(&p.x)
+                    && (f64::from(r.loc.y) - 8. * scale..f64::from(r.loc.y + r.size.h) + 4. * scale)
+                        .contains(&p.y)
+            });
+        }
         self.banner != 0
             && (0. ..110.).contains(&(p[1] * self.height_dp))
             && ((p[0] - 0.5) * self.light.width).abs() <= self.banner_width() / 2.
@@ -197,27 +226,39 @@ impl ShellState {
         if self.covered || self.dark || self.audio_hit(p) || self.banner_hit(p) {
             return false;
         }
-        if self.immersive {
-            // Keep the original point for Server::pixel, which undoes content().
-            // Only the hit bounds expand into the hidden status and camera insets.
-            let [left, top, width, height] = self.viewport;
-            return self.wm.lift.active_index().is_some()
-                && !self.settings_active()
-                && !self.drawer.engaged()
-                && !self.shade.engaged()
-                && (0. ..=1.).contains(&(left + p[0] * width))
-                && (0. ..=1.).contains(&(top + p[1] * height));
+        if self.shade.engaged() {
+            return false;
         }
-        (self
-            .layers
-            .iter()
-            .any(|r| (r[0]..r[2]).contains(&p[0]) && (r[1]..r[3]).contains(&p[1]))
-            || (self.wm.lift.active_index().is_some()
-                && !self.settings_active()
-                && p[1] < self.client_height
-                && !self.drawer.engaged()))
-            && !self.shade.engaged()
-            && p.iter().all(|v| (0. ..=1.).contains(v))
+        if self.frames.is_some() {
+            let Some(scene) = self.shown() else {
+                return false;
+            };
+            let Some(frame) = &scene.shell else {
+                return false;
+            };
+            if frame.opening.is_some() || self.opening.is_some() {
+                return false;
+            }
+            let active = self
+                .wm
+                .active()
+                .and_then(|task| task.surface())
+                .filter(|_| !self.drawer.engaged());
+            return scene
+                .input_at(active, false, frame.pixel(p))
+                .is_some_and(|(_, hit)| hit.is_some());
+        }
+        // Gesture-only simulations have no Wayland scene.
+        let [left, top, width, height] = self.viewport;
+        let hit = if self.immersive {
+            [left + p[0] * width, top + p[1] * height]
+        } else {
+            p
+        };
+        self.wm.lift.active_index().is_some()
+            && !self.settings_active()
+            && !self.drawer.engaged()
+            && hit.iter().all(|v| (0. ..=1.).contains(v))
     }
     fn on_handle(&self, p: [f64; 2]) -> bool {
         p[1] >= self.handle_top && (self.handle_x[0]..=self.handle_x[1]).contains(&p[0])
@@ -254,7 +295,18 @@ impl ShellState {
         if self.dark {
             return;
         }
+        let shown = self.shown();
+        let frame = shown.as_ref().and_then(|s| s.shell.as_ref());
+        if self.frames.is_some() && frame.is_none() {
+            return;
+        }
+        if frame.is_some_and(|f| f.cover.is_some() && !self.covered) {
+            return;
+        }
         if self.audio_hit(p) {
+            if self.volume_until.is_none() {
+                return;
+            }
             let mute = p[1] * self.height_dp - self.volume_top() >= 124.;
             self.router.contact = Some(Contact::Audio(mute));
             self.show_volume();
@@ -271,7 +323,12 @@ impl ShellState {
             return;
         }
         if self.banner_hit(p) {
-            self.router.contact = Some(Contact::Banner(self.banner, p));
+            let id = frame
+                .and_then(|f| f.banner)
+                .map_or(self.banner, |(id, _)| id);
+            if id == self.banner {
+                self.router.contact = Some(Contact::Banner(id, p));
+            }
             return;
         }
         if self.opening.take().is_some_and(|o| o.waiting()) {
@@ -279,50 +336,80 @@ impl ShellState {
             return;
         }
         self.router.moved = false;
-        let side_bar = self.side_status && !self.immersive;
+        let side_bar = self.side_status && !frame.map_or(self.immersive, |f| f.immersive);
+        let shade_pos = frame.map_or(self.shade.position, |f| f.shade_position);
+        let drawer_pos = frame.map_or(self.drawer.position, |f| f.drawer_position);
+        let overlay = frame.map_or(&self.cards, |f| &f.cards);
+        let overview = frame.map_or(self.wm.lift.in_overview(), |f| {
+            f.view == crate::wm::View::Overview
+        });
+        let home = frame.map_or(self.wm.lift.home_visible(), |f| {
+            f.view == crate::wm::View::Home
+        });
+        let travel = 1. - self.wm.lift.sheet_fraction();
+        let top = frame.map_or(travel * (1. - drawer_pos), |f| f.drawer_top());
+        if frame.is_some_and(|f| {
+            f.opening.is_some() || f.view != self.wm.view() || f.immersive != self.immersive
+        }) {
+            return;
+        }
+        if (shade_pos == 0. && self.shade.engaged()) || (drawer_pos == 0. && self.drawer.engaged())
+        {
+            return;
+        }
+        let hit = overlay.hit(p);
+        let modal = overlay.selected.is_some();
         self.router.contact = Some(if side_bar && !(0. ..=1.).contains(&p[0]) {
             Contact::SideBar(p)
-        } else if p[1] >= self.handle_top && (self.drawer.position > 0. || self.shade.position > 0.)
-        {
+        } else if p[1] >= self.handle_top && (drawer_pos > 0. || shade_pos > 0.) {
             // Reserve the entire bottom strip before the sheet can claim it.
-            let shade = self.shade.position > 0.;
+            let shade = shade_pos > 0.;
             self.router.client_events.push(ClientEvent::Leave);
             if shade {
+                self.shade.position = shade_pos;
                 self.shade.begin(p[1], now);
             } else {
+                self.drawer.position = drawer_pos;
                 self.drawer.begin(p[1], now);
             }
             Contact::HomeEdge { start: p, shade }
-        } else if self.hit_light(p) {
+        } else if self.hit_light(p)
+            && frame.is_none_or(|f| {
+                f.settings_light == self.light.settings_y
+                    && (f.shade_position >= 0.99) == (self.shade.position >= 0.99)
+            })
+        {
             self.light.slide(p[0]);
             self.requests.request(Reason::Shell);
             Contact::Light {
                 preview: self.shade.position >= 0.99,
             }
-        } else if self.top_shade_edge(p) || self.shade.captures(p[1]) {
-            let open = self.shade.position >= 0.99;
+        } else if self.top_shade_edge(p) || shade_pos > 0. {
+            let open = shade_pos >= 0.99;
+            self.shade.position = shade_pos;
             self.router.client_events.push(ClientEvent::Leave);
             self.shade.begin(p[1], now);
             Contact::Shade { start: p, open }
-        } else if self.wm.lift.in_overview()
-            && p[1] < self.handle_top
-            && (self.cards.selected.is_some() || self.cards.hit(p).is_some())
-        {
-            let modal = self.cards.selected.is_some();
+        } else if overview && p[1] < self.handle_top && (modal || hit.is_some()) {
             if !modal {
+                let Some(index) = hit.and_then(|h| self.wm.index(h.task())) else {
+                    return;
+                };
                 self.wm.lift.down(p[0], p[1], self.height_dp, now);
+                self.wm.lift.bind_displayed_card(Some(index));
             }
-            Contact::Card { start: p, modal }
-        } else if self
-            .drawer
-            .captures((1. - p[1]) / (1. - self.wm.lift.sheet_fraction()))
-            || (self.wm.lift.home_visible() && p[1] < self.handle_top)
-            || (self.wm.lift.in_overview()
+            Contact::Card {
+                start: p,
+                modal,
+                hit,
+            }
+        } else if drawer_pos > 0.
+            || (home && p[1] < self.handle_top)
+            || (overview
                 && p[1] < self.handle_top
-                && (p[1] >= 1. - self.wm.lift.sheet_fraction() || self.wm.lift.below_cards(p[1])))
+                && (p[1] >= top || self.wm.lift.below_cards(p[1])))
         {
-            let travel = 1. - self.wm.lift.sheet_fraction();
-            let top = travel * (1. - self.drawer.position);
+            self.drawer.position = drawer_pos;
             self.drawer.begin(-p[1] / travel, now);
             Contact::Launcher {
                 start: p,
@@ -350,7 +437,15 @@ impl ShellState {
             // beside the handle. A stationary tap there belongs to the client.
             let tap_at = (self.over_app(p) && !self.on_handle(p)).then_some(p);
             self.router.client_events.push(ClientEvent::Leave);
+            let card = frame.and_then(|f| f.card_at(p));
+            let index = card.and_then(|id| self.wm.index(id));
+            if card.is_some() && index.is_none() {
+                return;
+            }
             self.wm.lift.down(p[0], p[1], self.height_dp, now);
+            if frame.is_some() && overview {
+                self.wm.lift.bind_displayed_card(index);
+            }
             Contact::Navigation { tap_at }
         });
     }
@@ -383,7 +478,7 @@ impl ShellState {
                 sheet.motion(p[1].min(start[1]));
                 start
             }
-            Some(Contact::Card { start, modal }) => {
+            Some(Contact::Card { start, modal, .. }) => {
                 self.router.moved |= (p[0] - start[0]).abs().max((p[1] - start[1]).abs()) > 0.012;
                 if !modal {
                     self.wm.lift.motion(p[0], p[1], now);
@@ -499,13 +594,13 @@ impl ShellState {
                     self.drawer.cancel(now);
                 }
             }
-            Some(Contact::Card { start, modal }) => {
+            Some(Contact::Card { hit, modal, .. }) => {
                 if self.router.moved && !modal {
                     self.wm.lift.up(now);
                 } else {
                     self.wm.lift.cancel(now);
                     if !self.router.moved
-                        && let Some(point) = self.cards.hit(start)
+                        && let Some(point) = hit.and_then(|h| h.resolve(&self.cards))
                     {
                         self.router
                             .events

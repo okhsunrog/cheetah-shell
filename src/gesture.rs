@@ -282,6 +282,15 @@ impl Lift {
             held: false,
         });
     }
+    /// The grab must follow the card that was visible at press time, even
+    /// if the next frame already moved the carousel under the finger.
+    pub fn bind_displayed_card(&mut self, index: Option<usize>) {
+        if let Some(grab) = &mut self.grab
+            && !grab.overview_edge
+        {
+            grab.card = index;
+        }
+    }
     pub fn motion(&mut self, x: f64, y: f64, now: Instant) {
         let stride = self.stride();
         let travel = self.travel();

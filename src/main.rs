@@ -42,6 +42,7 @@ mod input;
 mod language;
 mod launcher;
 mod layers;
+mod layout;
 mod lock;
 mod session;
 mod settings;
@@ -327,6 +328,7 @@ fn main() -> Result<()> {
     }
     let wake_screen = !playground && settings::load_wake_screen(native);
     let mut shell = ShellState::new(wake_screen);
+    shell.frames = Some(frames.clone());
     if playground {
         shell.playground = Some(input::Playground::new(Instant::now()));
         tracing::info!(
@@ -473,6 +475,7 @@ fn main() -> Result<()> {
         if activity {
             server.notify_activity();
         }
+        bar.access.update(&shell);
         for e in shell.router.access.drain(..) {
             bar.access_event(e, server.lock.held() || covered);
         }
@@ -562,6 +565,7 @@ fn main() -> Result<()> {
             shell.router.events.clear();
             shell.router.reset_client();
             shell.locked = server.lock.held();
+            bar.access.update(&shell);
             scheduler.request(Reason::Output);
         }
         server.import_buffers(backend.renderer());
@@ -691,7 +695,7 @@ fn main() -> Result<()> {
         }
         let damage = Rectangle::from_size(size);
         let mut panel = layout(size, rotation, session.beside_camera);
-        layers::layout(&output, &mut panel, &mut shell.layers);
+        layers::layout(&output, &mut panel);
         shell.touch_transform = display_transform(rotation);
         let size = panel.output_size;
         bar.resize(shell_ui::Atlas::new(&panel).with_settings(shell.wm.settings_index().is_some()));
@@ -702,7 +706,6 @@ fn main() -> Result<()> {
         server.configure_work_area(&panel);
         if server.lock.held() {
             shell.cards = Default::default();
-            bar.access.update(&shell, panel, bar.atlas, bar.list_inset);
             shell.router.events.clear();
             let transform = display_transform(rotation).invert();
             let mode = backend.size();
@@ -782,9 +785,6 @@ fn main() -> Result<()> {
         }
         let plan = shell.focus_plan(&server.dialogs, server.editor_surface.as_ref());
         let active = plan.active.as_ref();
-        shell.client_height =
-            f64::from(panel.client_height(active.is_some_and(server::edge_to_edge)))
-                / f64::from(panel.app.size.h);
         if server.apply_focus(&plan, start.elapsed().as_millis() as u32) {
             shell.router.forget_client_touch();
         }
@@ -811,11 +811,17 @@ fn main() -> Result<()> {
                 requests.request(Reason::Shell);
             }
         }
-        bar.access.update(&shell, panel, bar.atlas, bar.list_inset);
-        let scene_panel = if immersive { panel.fullscreen() } else { panel };
+        let layout = layout::ShellFrame::new(
+            &shell,
+            panel,
+            bar.atlas,
+            bar.revision,
+            bar.list_offset(),
+            bar.list_inset,
+        );
         let snapshot = std::rc::Rc::new(snapshot::SceneSnapshot::build(
             &shell,
-            &scene_panel,
+            layout,
             &server.dialogs,
             &output,
         ));
@@ -848,7 +854,7 @@ fn main() -> Result<()> {
         let (renderer, mut target, age) = backend.bind()?;
         scene.age = age;
         let visible = &snapshot.windows;
-        let sync = scene.draw(renderer, &mut target, &snapshot, &bar, &shell, &scene_panel)?;
+        let sync = scene.draw(renderer, &mut target, &snapshot, &bar)?;
         let mapping = if control.as_ref().is_some_and(Control::capture)
             || (capture.is_some() && committed && !visible.is_empty())
         {
@@ -892,6 +898,7 @@ fn main() -> Result<()> {
         if !native {
             // Nested submission is the best available estimate of host presentation.
             assert!(frames.borrow_mut().complete(id));
+            bar.access.update(&shell);
             server.update_inhibitors();
         }
         if trace_frames {

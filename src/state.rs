@@ -10,6 +10,7 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use std::time::Instant;
 
 pub struct ShellState {
+    pub frames: Option<crate::presentation::DisplayedScene>,
     pub router: InputRouter,
     pub playground: Option<Playground>,
     pub cards: crate::recents::Overlay,
@@ -25,11 +26,9 @@ pub struct ShellState {
     pub viewport: [f64; 4],
     pub touch_transform: smithay::utils::Transform,
     pub height_dp: f64,
-    pub layers: Vec<[f64; 4]>,
     pub handle_top: f64,
     pub side_status: bool,
     pub immersive: bool,
-    pub client_height: f64,
     pub requests: Requests,
     #[cfg(feature = "phone")]
     pub presented: Option<Instant>,
@@ -49,6 +48,7 @@ pub struct ShellState {
 impl ShellState {
     pub fn new(wake_screen: bool) -> Self {
         Self {
+            frames: None,
             router: Default::default(),
             playground: None,
             cards: Default::default(),
@@ -64,11 +64,9 @@ impl ShellState {
             viewport: [0., 0., 1., 1.],
             touch_transform: smithay::utils::Transform::Normal,
             height_dp: 1.,
-            layers: Vec::new(),
             handle_top: 1.,
             side_status: false,
             immersive: false,
-            client_height: 1.,
             requests: Requests::default(),
             #[cfg(feature = "phone")]
             presented: None,
@@ -85,6 +83,9 @@ impl ShellState {
             rotation_locked: false,
             close: false,
         }
+    }
+    pub fn shown(&self) -> Option<std::rc::Rc<crate::snapshot::SceneSnapshot>> {
+        self.frames.as_ref()?.borrow().shown().cloned()
     }
     pub fn configure_geometry(
         &mut self,

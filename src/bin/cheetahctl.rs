@@ -9,7 +9,7 @@ use std::{
 };
 
 const HELP: &str = "cheetahctl (requires cheetah-shell --test-mode)
-  inspect [focus|tasks]           JSON state
+  inspect [focus|tasks|scene]           JSON state
   activate TASK_ID | close TASK_ID
   scene home|drawer|shade|overview|app|settings
   pause | resume | advance 100ms

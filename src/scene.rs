@@ -149,11 +149,14 @@ impl Scene {
         target: &mut GlesTarget<'_>,
         snapshot: &crate::snapshot::SceneSnapshot,
         ui: &ShellUi,
-        input: &crate::ShellState,
-        panel: &Panel,
     ) -> Result<smithay::backend::renderer::sync::SyncPoint> {
+        let layout = snapshot
+            .shell
+            .as_ref()
+            .expect("ordinary frame requires shell layout");
+        let panel = &layout.panel;
         let size = panel.output_size;
-        if input.covered {
+        if let Some(dst) = layout.cover {
             // Never sample client buffers, layer surfaces or Overview while covered.
             self.invalidate();
             let a = ui.atlas;
@@ -164,8 +167,6 @@ impl Scene {
                 self.transform,
             )?;
             frame.clear(Color32F::new(0.063, 0.137, 0.173, 1.), &self.damage)?;
-            let mut dst = panel.app;
-            dst.loc.y -= (input.pull * a.scale * 0.52).round() as i32;
             blit(
                 &mut frame,
                 ui,
@@ -175,7 +176,7 @@ impl Scene {
                 &self.damage,
                 &[],
             )?;
-            overlays(&mut frame, ui, input, panel, &self.damage)?;
+            overlays(&mut frame, ui, layout, &self.damage)?;
             return Ok(frame.finish()?);
         }
         let width = panel.handle.size.w.max(1);
@@ -191,13 +192,8 @@ impl Scene {
             self.samples = renderer
                 .create_buffer(smithay::backend::allocator::Fourcc::Abgr8888, sample_size)?;
         }
-        let lift = &input.wm.lift;
-        let shade = if input.preview() {
-            0.
-        } else {
-            input.shade.position
-        };
-        let a = ui.atlas;
+        let shade = layout.shade_position;
+        let a = layout.atlas;
         let damage = Rectangle::from_size(size);
         let mut elements = Vec::new();
         for window in &snapshot.windows {
@@ -230,22 +226,23 @@ impl Scene {
         // A moving shell sheet, visible layer surface or changed atlas invalidates
         // the composed chrome. For an unobscured stationary app, reuse the KMS
         // buffer's preserved contents and Smithay's per-surface damage history.
-        let stationary = !input.sliding()
-            && !input.overlays()
-            && !input.settings_active()
-            && input.opening.is_none()
-            && lift.active_index().is_some()
-            && lift.progress == 0.
+        let stationary = !layout.sliding
+            && layout.banner.is_none()
+            && layout.volume.is_none()
+            && !layout.settings_active
+            && layout.opening.is_none()
+            && matches!(layout.view, crate::wm::View::Application(_))
+            && layout.progress == 0.
             && shade == 0.
-            && input.drawer.position == 0.
+            && layout.drawer_position == 0.
             && below.is_empty()
             && above.is_empty();
         let signature = (*panel, ui.revision, self.transform);
         let px = |dp: f64| (dp * a.scale).round() as i32;
-        let workspace = lift.workspace_opacity();
-        let home = (lift.progress - 1.).clamp(0., 1.);
+        let workspace = layout.workspace;
+        let home = (layout.progress - 1.).clamp(0., 1.);
         let shelf = f64::from(a.shelf()) * workspace;
-        let shown = (shelf + (f64::from(a.ph) - shelf) * input.drawer.position).round() as i32;
+        let shown = layout.drawer.size.h;
         let preserve = stationary && self.previous == Some(signature);
         self.previous = stationary.then_some(signature);
         if !preserve || self.tracker.is_none() {
@@ -267,21 +264,17 @@ impl Scene {
         } else {
             vec![damage]
         };
-        let drawer_only = !input.sliding()
-            && !input.overlays()
-            && input.opening.is_none()
-            && lift.is_empty()
+        let drawer_only = !layout.sliding
+            && layout.banner.is_none()
+            && layout.volume.is_none()
+            && layout.opening.is_none()
+            && layout.empty
             && home == 1.
             && below.is_empty()
             && above.is_empty()
             && shade == 0.;
-        let raised = a.raised(lift, input.drawer.position);
-        let sheet = crate::panel::rect(
-            panel.app.loc.x,
-            panel.app.loc.y + a.ph - shown - raised,
-            a.pw,
-            shown,
-        );
+        let raised = layout.raised;
+        let sheet = layout.drawer;
         if drawer_only {
             if let Some(old) = self
                 .age
@@ -324,7 +317,7 @@ impl Scene {
             .filter_map(|r| r.intersection(panel.app))
             .collect();
         let wallpaper = crate::panel::rect(a.pw.max(px(240.)) + 1, 1, px(286.) - 2, px(292.) - 2);
-        let blur = (lift.progress * 6.).min(1.) * (1. - home * home * (3. - 2. * home));
+        let blur = (layout.progress * 6.).min(1.) * (1. - home * home * (3. - 2. * home));
         if blur > 0. {
             self.prepare_backdrop(renderer, ui, wallpaper)?;
         }
@@ -378,7 +371,7 @@ impl Scene {
                 &[],
             )?;
         }
-        if lift.is_empty() && home < 1. {
+        if layout.empty && home < 1. {
             let (src, dst) = a.empty_overview_label(*panel);
             blit(
                 &mut frame,
@@ -410,16 +403,13 @@ impl Scene {
         }
         draw_render_elements(&mut frame, panel.pixels_per_logical, &below, &[damage])?;
         draw_render_elements(&mut frame, 1., &elements, &card_damage)?;
-        if let Some(index) = input.wm.settings_index()
+        if let Some(card) = layout.settings
             && a.settings_open
-            && shade < 1.
-            && input.drawer.position < 1.
         {
-            let card = crate::recents::bounds(lift, panel, index, None);
             let edge = |n: i32| (n as f64 * card.size.h as f64 / a.ph as f64).round() as i32;
             let header = px(66.).min(a.ph);
             let bottom = (a.ph - px(28.)).max(header);
-            let offset = ui.list_offset().clamp(0, a.overscan());
+            let offset = layout.list_offset.clamp(0, a.overscan());
             for (start, end, offset) in [
                 (0, header, 0),
                 (header, bottom, offset),
@@ -439,14 +429,14 @@ impl Scene {
                 );
                 blit(&mut frame, ui, src, dst, 1., &card_damage, &[])?;
             }
-            if let Some(y) = input.light.settings_y {
+            if let Some(y) = layout.settings_light {
                 let y = px(y);
                 light_rail(
                     &mut frame,
                     ui,
                     card,
                     y,
-                    input.light.value,
+                    layout.brightness,
                     (header, bottom),
                     &card_damage,
                 )?;
@@ -456,13 +446,10 @@ impl Scene {
         // backdrop here avoids an intermediate framebuffer per client.
         if blur > 0.
             && shade < 1.
-            && input.drawer.position < 1.
+            && layout.drawer_position < 1.
             && let Some((_, tex)) = &self.backdrop
         {
-            let settings = input
-                .wm
-                .settings_index()
-                .map(|i| crate::recents::bounds(lift, panel, i, None));
+            let settings = layout.settings;
             for card in snapshot.windows.iter().map(|w| w.card).chain(settings) {
                 let (w, h) = (card.size.w, card.size.h);
                 let (x, y) = (card.loc.x - panel.app.loc.x, card.loc.y - panel.app.loc.y);
@@ -505,15 +492,15 @@ impl Scene {
                 )?;
             }
         }
-        if input.cards.selected.is_some() {
+        if layout.cards.selected.is_some() {
             frame.draw_solid(
                 panel.app,
                 &[Rectangle::from_size(panel.app.size)],
                 Color32F::new(0., 0., 0., 0.38),
             )?;
         }
-        for &(src, dst) in input.cards.sprites.iter().flatten() {
-            let alpha = (1. - (lift.progress - 1.).abs() * 3.).clamp(0., 1.) as f32;
+        for &(src, dst) in layout.cards.sprites.iter().flatten() {
+            let alpha = (1. - (layout.progress - 1.).abs() * 3.).clamp(0., 1.) as f32;
             blit(&mut frame, ui, src, dst, alpha, &card_damage, &[])?;
         }
         // The suggestion row is the top of the same sheet as the catalog.
@@ -529,27 +516,14 @@ impl Scene {
             }
         }
         draw_render_elements(&mut frame, panel.pixels_per_logical, &above, &[damage])?;
-        if let Some(opening) = &input.opening {
-            let elapsed = opening.start.elapsed().as_secs_f64();
-            let remaining =
-                cheetah_look::sheet_remaining(elapsed / cheetah_look::LAUNCH_EXPAND.as_secs_f64());
-            let fade = opening.reveal.map_or(0., |t| {
-                (t.elapsed().as_secs_f64() / cheetah_look::LAUNCH_FADE.as_secs_f64()).min(1.)
-            });
-            let alpha = (1. - fade * fade * (3. - 2. * fade)) as f32;
-            let side = opening.size_dp * a.scale;
-            let axis = |length: i32, origin: f64| {
-                let full = f64::from(length);
-                let size = (full + (side - full) * remaining).round() as i32;
-                let start = (full * origin - side / 2.).clamp(0., (full - side).max(0.));
-                ((start * remaining).round() as i32, size)
-            };
-            let (x, w) = axis(a.pw, opening.origin[0]);
-            let (y, h) = axis(a.ph, opening.origin[1]);
-            let card = crate::panel::rect(panel.app.loc.x + x, panel.app.loc.y + y, w, h);
-            let pulse = 1.5 * (elapsed.min(cheetah_look::LAUNCH_EXPAND.as_secs_f64()) * 5.).sin();
-            let badge = (side * 0.5 * remaining + (38. + pulse) * a.scale * (1. - remaining))
-                * (1. + 0.16 * fade);
+        if let Some(opening) = &layout.opening {
+            let crate::layout::Launch {
+                card,
+                alpha,
+                corner,
+                badge,
+            } = *opening;
+            let (w, h) = (card.size.w, card.size.h);
             frame.render_texture_from_to(
                 &self.samples,
                 Rectangle::from_size(self.samples.size()).to_f64(),
@@ -561,8 +535,8 @@ impl Scene {
                 Some(&self.opening_program),
                 &[
                     Uniform::new("dimensions", (w as f32, h as f32)),
-                    Uniform::new("corner", (a.scale * 24. * remaining.sqrt()) as f32),
-                    Uniform::new("badge", badge as f32),
+                    Uniform::new("corner", corner),
+                    Uniform::new("badge", badge),
                 ],
             )?;
             let icon = (badge * 1.48).round() as i32;
@@ -582,11 +556,10 @@ impl Scene {
                 Color32F::new(0.06, 0.10, 0.13, 1.),
             )?;
         }
-        let shown = (shade * panel.app.size.h as f64).round() as i32;
+        let shown = layout.shade.size.h;
         if shown > 0 {
             let sample = crate::panel::rect(a.shade_x, a.shade_y, a.pw, shown);
-            let mut dst = panel.app;
-            dst.size.h = shown;
+            let dst = layout.shade;
             blit(
                 &mut frame,
                 ui,
@@ -597,15 +570,15 @@ impl Scene {
                 &[Rectangle::from_size(dst.size)],
             )?;
         }
-        if shown > 0 || input.preview() {
-            let y = px(crate::input::Light::shade_y(input.height_dp));
+        if shown > 0 || layout.preview {
+            let y = layout.shade_light;
             light_rail(
                 &mut frame,
                 ui,
                 panel.app,
                 y,
-                input.light.value,
-                (0, if input.preview() { a.ph } else { shown }),
+                layout.brightness,
+                (0, if layout.preview { a.ph } else { shown }),
                 &self.damage,
             )?;
         }
@@ -643,7 +616,7 @@ impl Scene {
                 .any(|w| crate::server::edge_to_edge(&w.root))
                 && shown < panel.app.size.h
                 && shelf == 0.
-                && input.drawer.position == 0.;
+                && layout.drawer_position == 0.;
             let handle = panel.handle;
             if adaptive {
                 frame.with_context(|gl| unsafe {
@@ -697,7 +670,7 @@ impl Scene {
                 ],
             )?;
         }
-        overlays(&mut frame, ui, input, panel, &self.damage)?;
+        overlays(&mut frame, ui, layout, &self.damage)?;
         let sync = frame.finish()?;
         Ok(sync)
     }
@@ -738,33 +711,19 @@ fn light_rail(
 fn overlays(
     frame: &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
     ui: &ShellUi,
-    input: &crate::ShellState,
-    panel: &Panel,
+    layout: &crate::layout::ShellFrame,
     damage: &[Rect],
 ) -> Result<()> {
     let a = ui.atlas;
     let px = |dp: f64| (dp * a.scale).round() as i32;
     let base = a.pw.max(px(240.));
     let rect = crate::panel::rect;
-    if input.banner != 0 && !input.covered {
-        let w = px(input.banner_width());
-        let src = rect(base + px(70.), px(298.), w, px(98.));
-        let dst = rect(
-            panel.app.loc.x + (panel.app.size.w - w) / 2,
-            panel.app.loc.y + px(8.),
-            w,
-            src.size.h,
-        );
+    if let Some((_, dst)) = layout.banner {
+        let src = rect(base + px(70.), px(298.), dst.size.w, dst.size.h);
         blit(frame, ui, src, dst, 1., damage, &[])?;
     }
-    if input.volume_until.is_some() {
-        let src = rect(base + px(2.), px(298.), px(58.), px(166.));
-        let dst = rect(
-            panel.app.loc.x + panel.app.size.w - px(70.),
-            panel.app.loc.y + px(input.volume_top()),
-            src.size.w,
-            src.size.h,
-        );
+    if let Some(dst) = layout.volume {
+        let src = rect(base + px(2.), px(298.), dst.size.w, dst.size.h);
         blit(frame, ui, src, dst, 1., damage, &[])?;
     }
     Ok(())

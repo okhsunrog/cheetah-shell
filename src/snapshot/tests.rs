@@ -36,6 +36,7 @@ fn window() -> Window<u32> {
 
 fn scene(interactive: Option<u32>) -> SceneSnapshot<u32> {
     SceneSnapshot {
+        shell: None,
         above: Vec::new(),
         below: Vec::new(),
         windows: vec![window()],
@@ -199,4 +200,33 @@ fn metadata_changes_can_reuse_a_frame_but_visible_damage_cannot() {
     let mut next = scene(None);
     next.windows[0].nodes.swap(0, 1);
     assert!(!shown.same_pixels(&next));
+}
+
+#[test]
+fn shell_only_motion_cannot_be_published_as_input_only_metadata() {
+    use crate::{layout::ShellFrame, panel::Rotation, shell_ui::Atlas};
+    let panel = Panel::new((1440, 3120).into(), Rotation::Upright, false);
+    let atlas = Atlas::new(&panel);
+    let mut shell = ShellState::new(false);
+    shell.configure_geometry(&panel, atlas);
+    let build = |s: &ShellState| {
+        let mut frame = scene(None);
+        frame.shell = Some(ShellFrame::new(s, panel, atlas, 3, 0, 0));
+        frame
+    };
+    let mut frames = Presentation::default();
+    let first = frames.begin(build(&shell));
+    assert!(frames.complete(first));
+    assert!(frames.shown().unwrap().same_pixels(&build(&shell)));
+    let original = frames.shown().unwrap().shell.as_ref().unwrap().drawer_top();
+    shell.drawer.position = 0.5;
+    let next = build(&shell);
+    assert!(!frames.shown().unwrap().same_pixels(&next));
+    let pending = frames.begin(next);
+    assert_eq!(
+        frames.shown().unwrap().shell.as_ref().unwrap().drawer_top(),
+        original
+    );
+    assert!(frames.complete(pending));
+    assert!(frames.shown().unwrap().shell.as_ref().unwrap().drawer_top() < original);
 }

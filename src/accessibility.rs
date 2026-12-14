@@ -62,21 +62,18 @@ struct View {
     locked: bool,
 }
 impl View {
-    fn from_scene(input: &ShellState, panel: Panel, atlas: Atlas, list_inset: i32) -> Self {
-        let workspace = input.wm.lift.workspace_opacity();
-        let shelf = f64::from(atlas.shelf()) * workspace;
+    fn from_scene(frame: &crate::layout::ShellFrame) -> Self {
         Self {
-            cards: input.cards,
-            panel,
-            atlas,
-            list_inset,
-            shelf: (shelf + (f64::from(atlas.ph) - shelf) * input.drawer.position).round() as i32
-                + atlas.raised(&input.wm.lift, input.drawer.position),
-            shade: (input.shade.position * f64::from(atlas.ph)).round() as i32,
-            home: input.wm.lift.home_visible(),
-            empty_overview: input.wm.lift.in_overview() && input.wm.lift.is_empty(),
-            settings: input.settings_active(),
-            locked: input.locked || input.covered,
+            cards: frame.cards,
+            panel: frame.panel,
+            atlas: frame.atlas,
+            list_inset: frame.list_inset,
+            shelf: frame.drawer.size.h + frame.raised,
+            shade: frame.shade.size.h,
+            home: frame.view == crate::wm::View::Home,
+            empty_overview: frame.view == crate::wm::View::Overview && frame.empty,
+            settings: frame.settings_active,
+            locked: frame.cover.is_some() || frame.immersive,
         }
     }
     // Slint draws into an atlas. Expose bounds in physical output coordinates.
@@ -220,11 +217,24 @@ impl Accessibility {
             _ => {}
         }
     }
-    pub fn update(&mut self, input: &ShellState, panel: Panel, atlas: Atlas, list_inset: i32) {
+    pub fn update(&mut self, shell: &ShellState) {
         if !self.live {
             return;
         }
-        let view = View::from_scene(input, panel, atlas, list_inset);
+        let shown = shell.shown();
+        let mut view = if let Some(frame) = shown.as_ref().and_then(|s| s.shell.as_ref()) {
+            View::from_scene(frame)
+        } else if let Some(old) = self.view {
+            View {
+                locked: true,
+                ..old
+            }
+        } else {
+            self.visible.clear();
+            return;
+        };
+        view.locked |= shell.locked || shell.dark || shell.covered;
+        let panel = view.panel;
         if !self.host.dirty.replace(false) && self.view == Some(view) {
             return;
         }

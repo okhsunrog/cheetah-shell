@@ -136,6 +136,7 @@ ctl="$(cargo metadata --no-deps --format-version 1 | jq -r .target_directory)/de
 "$ctl" advance 150ms
 "$ctl" touch up 0
 "$ctl" advance 250ms
+"$ctl" inspect scene
 "$ctl" screenshot overview.png
 "$ctl" scene settings
 "$ctl" advance 1000ms
@@ -162,6 +163,7 @@ playground, client rendering, system time and Slint timers remain live.
 Commands are serialized. A successful response follows a composed frame,
 including for `inspect`. A client can still have outstanding configure
 requests. Check the returned state when waiting for a client to map.
+Use `inspect scene` for the displayed [shell geometry](docs/0006-frame-snapshots.md) in physical pixels, including task IDs and Overview controls.
 The JSON includes the private display name in `wayland_display`.
 Screenshot paths stay in the CLI. The server sends PNG data over the socket.
 

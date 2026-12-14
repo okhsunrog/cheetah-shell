@@ -58,29 +58,16 @@ pub fn commit(output: &Output, surface: &WlSurface) {
     }
 }
 
-pub fn layout(output: &Output, panel: &mut crate::panel::Panel, regions: &mut Vec<[f64; 4]>) {
+pub fn layout(output: &Output, panel: &mut crate::panel::Panel) {
     let map = layer_map_for_output(output);
     let scale = panel.pixels_per_logical;
     let zone = map.non_exclusive_zone();
     let app = panel.app;
-    regions.clear();
-    for plane in [Layer::Top, Layer::Overlay] {
-        for layer in map.layers_on(plane) {
-            if let Some(geo) = map.layer_geometry(layer).filter(|r| !r.is_empty()) {
-                let x =
-                    |v: i32| (f64::from(v) * scale - f64::from(app.loc.x)) / f64::from(app.size.w);
-                let y =
-                    |v: i32| (f64::from(v) * scale - f64::from(app.loc.y)) / f64::from(app.size.h);
-                regions.push([
-                    x(geo.loc.x),
-                    y(geo.loc.y),
-                    x(geo.loc.x + geo.size.w),
-                    y(geo.loc.y + geo.size.h),
-                ]);
-            }
-        }
-    }
-    if !regions.is_empty() && zone.size.h > 0 {
+    let above = [Layer::Top, Layer::Overlay].into_iter().any(|plane| {
+        map.layers_on(plane)
+            .any(|l| map.layer_geometry(l).is_some_and(|r| !r.is_empty()))
+    });
+    if above && zone.size.h > 0 {
         panel.layer_inset = (app.loc.y + app.size.h
             - (f64::from(zone.loc.y + zone.size.h) * scale).round() as i32)
             .max(0);

@@ -1,6 +1,6 @@
-# Route client input against the displayed scene
+# Route input against the displayed scene
 
-This is the first step of the compositor rewrite. The [process boundary](0005-shell-boundaries.md) stays the same.
+The [process boundary](0005-shell-boundaries.md) stays the same.
 
 ## Frame ownership
 
@@ -9,6 +9,32 @@ The shell owns the desired state. While a frame is in flight, a redraw request k
 [Presentation](../src/presentation.rs) holds at most one submitted snapshot and one displayed snapshot. A matching completion publishes the submitted snapshot. Invalidating the output drops its routing metadata and preserves the increasing frame number. This lets a delayed completion carrying an old frame number be ignored.
 
 For example, the screen shows an app with a popup. The app dismisses it while the next frame is pending. A contact over the popup still hits its saved rectangle. If the popup resource has died, the target is rejected. The newly exposed button can receive a new contact once the replacement frame completes.
+
+## Shell geometry
+
+[ShellFrame](../src/layout.rs) is the shell portion of an ordinary snapshot.
+It freezes the output and work area, visible task rectangles, header and menu
+sprites, drawer and shade positions, Settings card, brightness, overlays and
+launch animation parameters. The renderer consumes this snapshot with the
+current UI textures. It never advances an animation or consults mutable
+navigation state while painting. A session lock snapshot has no shell frame.
+
+The input router consults the last published snapshot when a contact begins.
+The client and layer hit test uses the same surface trees and input regions
+as the seat. A drag can catch a sheet at the position in its displayed frame.
+Header taps keep the original atlas coordinate, task ID, slot and source
+rectangle. Reusing the slot for another task invalidates the tap. A banner
+that disappeared cannot transfer a tap to its replacement or the app behind it.
+Accessibility projects shell controls using the published frame.
+
+A change to the shell snapshot conservatively requests a new frame even if
+the Wayland content is identical. The metadata-only shortcut remains available
+for changes to Wayland input regions with unchanged shell geometry and pixels.
+
+In test mode, `cheetahctl inspect scene` reports physical rectangles as
+`[x, y, width, height]` in the oriented output. Use `pause` and `advance`
+before comparing a scene with a screenshot. Bounds describe placement and
+may extend outside the display during a transition.
 
 ## Seat and lock
 
@@ -20,7 +46,7 @@ The lock owner retains the pending protocol confirmation. Only completion of the
 
 * Nested mode publishes on successful host submission, which estimates display time. The phone associates the frame number with the accepted [output transaction](0008-output-transactions.md) for composition or direct scanout. DRM events identify a CRTC. Correct attribution still requires the backend to retire the right buffer. A driver that emits the ordinary event on a failed latch needs a separate way to establish success before lock confirmation can be guaranteed.
 * The snapshot describes placement. Rendering still imports the current buffers synchronously before dispatching further Wayland requests. Moving rendering to a different thread would also require immutable buffer versions and synchronization.
-* Shell gestures, Slint controls and keyboard focus policy still live in their existing modules. [Frame scheduling](0007-frame-scheduler.md) uses the selected nodes for frame callbacks. Full occlusion tracking and commit-specific presentation accounting remain separate work.
+* Slint retains its live widget tree, including scrolling and text editing inside Settings. Gesture arbitration and keyboard focus can revoke access before presentation. [Frame scheduling](0007-frame-scheduler.md) uses the selected nodes for frame callbacks. Full occlusion tracking and commit-specific presentation accounting remain separate work.
 
 ## Checks
 

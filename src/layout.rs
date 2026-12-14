@@ -1,0 +1,211 @@
+//! Geometry and paint parameters sampled once per submitted shell frame.
+//! Coordinates in rectangles are physical pixels in the oriented output.
+use crate::{
+    input::Light,
+    panel::{Panel, Rect, rect},
+    recents::Overlay,
+    shell_ui::Atlas,
+    state::ShellState,
+    wm::{TaskId, View},
+};
+use std::time::Instant;
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct CardPlacement {
+    pub task: TaskId,
+    pub bounds: Rect,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct Launch {
+    pub card: Rect,
+    pub alpha: f32,
+    pub corner: f32,
+    pub badge: f32,
+}
+
+#[derive(PartialEq)]
+pub struct ShellFrame {
+    pub panel: Panel,
+    pub work: Rect,
+    pub atlas: Atlas,
+    pub revision: u64,
+    pub list_offset: i32,
+    pub list_inset: i32,
+    pub view: View,
+    pub cards: Overlay,
+    pub placements: Vec<CardPlacement>,
+    pub settings: Option<Rect>,
+    pub settings_active: bool,
+    pub cover: Option<Rect>,
+    pub opening: Option<Launch>,
+    pub empty: bool,
+    pub progress: f64,
+    pub workspace: f64,
+    pub drawer: Rect,
+    pub raised: i32,
+    pub drawer_position: f64,
+    pub shade: Rect,
+    pub shade_position: f64,
+    pub preview: bool,
+    pub sliding: bool,
+    pub brightness: f64,
+    pub settings_light: Option<f64>,
+    pub shade_light: i32,
+    pub volume: Option<Rect>,
+    pub banner: Option<(i32, Rect)>,
+    pub immersive: bool,
+}
+
+impl ShellFrame {
+    pub fn new(
+        s: &ShellState,
+        panel: Panel,
+        a: Atlas,
+        revision: u64,
+        list_offset: i32,
+        list_inset: i32,
+    ) -> Self {
+        let work = panel.app;
+        let panel = if s.immersive {
+            panel.fullscreen()
+        } else {
+            panel
+        };
+        let app = panel.app;
+        let px = |dp: f64| (dp * a.scale).round() as i32;
+        let lift = &s.wm.lift;
+        let workspace = lift.workspace_opacity();
+        let shelf = f64::from(a.shelf()) * workspace;
+        let shown = (shelf + (f64::from(a.ph) - shelf) * s.drawer.position).round() as i32;
+        let raised = a.raised(lift, s.drawer.position);
+        let drawer = rect(app.loc.x, app.loc.y + a.ph - shown - raised, a.pw, shown);
+        let shade_position = if s.preview() { 0. } else { s.shade.position };
+        let shade = rect(
+            app.loc.x,
+            app.loc.y,
+            app.size.w,
+            (shade_position * f64::from(app.size.h)).round() as i32,
+        );
+        let cover = s.covered.then(|| {
+            let mut dst = app;
+            dst.loc.y -= px(s.pull * 0.52);
+            dst
+        });
+        let banner = (s.banner != 0 && !s.covered).then(|| {
+            let w = px(s.banner_width());
+            (
+                s.banner,
+                rect(
+                    app.loc.x + (app.size.w - w) / 2,
+                    app.loc.y + px(8.),
+                    w,
+                    px(98.),
+                ),
+            )
+        });
+        let volume = s.volume_until.map(|_| {
+            rect(
+                app.loc.x + app.size.w - px(70.),
+                app.loc.y + px(s.volume_top()),
+                px(58.),
+                px(166.),
+            )
+        });
+        let mut settings = None;
+        let mut placements = Vec::new();
+        if !s.covered && shade_position < 1. && s.drawer.position < 1. && lift.scale() >= 0.001 {
+            for (index, task) in s.wm.tasks().iter().enumerate() {
+                let center = lift.center_x(index);
+                if center + lift.scale() / 2. <= 0. || center - lift.scale() / 2. >= 1. {
+                    continue;
+                }
+                let bounds = crate::recents::bounds(lift, &panel, index, task.surface());
+                if task.surface().is_none() {
+                    settings = Some(bounds);
+                }
+                placements.push(CardPlacement {
+                    task: task.id,
+                    bounds,
+                });
+            }
+        }
+        let opening = s.opening.as_ref().map(|opening| {
+            let now = Instant::now();
+            let elapsed = now.saturating_duration_since(opening.start).as_secs_f64();
+            let remaining =
+                cheetah_look::sheet_remaining(elapsed / cheetah_look::LAUNCH_EXPAND.as_secs_f64());
+            let fade = opening.reveal.map_or(0., |t| {
+                (now.saturating_duration_since(t).as_secs_f64()
+                    / cheetah_look::LAUNCH_FADE.as_secs_f64())
+                .min(1.)
+            });
+            let side = opening.size_dp * a.scale;
+            let axis = |length: i32, origin: f64| {
+                let full = f64::from(length);
+                let size = (full + (side - full) * remaining).round() as i32;
+                let start = (full * origin - side / 2.).clamp(0., (full - side).max(0.));
+                ((start * remaining).round() as i32, size)
+            };
+            let (x, w) = axis(a.pw, opening.origin[0]);
+            let (y, h) = axis(a.ph, opening.origin[1]);
+            let pulse = 1.5 * (elapsed.min(cheetah_look::LAUNCH_EXPAND.as_secs_f64()) * 5.).sin();
+            Launch {
+                card: rect(app.loc.x + x, app.loc.y + y, w, h),
+                alpha: (1. - fade * fade * (3. - 2. * fade)) as f32,
+                corner: (a.scale * 24. * remaining.sqrt()) as f32,
+                badge: ((side * 0.5 * remaining + (38. + pulse) * a.scale * (1. - remaining))
+                    * (1. + 0.16 * fade)) as f32,
+            }
+        });
+        Self {
+            panel,
+            work,
+            atlas: a,
+            revision,
+            list_offset,
+            list_inset,
+            view: s.wm.view(),
+            cards: s.cards,
+            placements,
+            settings,
+            settings_active: s.settings_active(),
+            cover,
+            opening,
+            empty: lift.is_empty(),
+            progress: lift.progress,
+            workspace,
+            drawer,
+            raised,
+            drawer_position: s.drawer.position,
+            shade,
+            shade_position,
+            preview: s.preview(),
+            sliding: s.sliding(),
+            brightness: s.light.value,
+            settings_light: s.light.settings_y,
+            shade_light: px(Light::shade_y(s.height_dp)),
+            volume,
+            banner,
+            immersive: s.immersive,
+        }
+    }
+
+    pub fn pixel(&self, p: [f64; 2]) -> smithay::utils::Point<f64, smithay::utils::Physical> {
+        (
+            f64::from(self.work.loc.x) + p[0] * f64::from(self.work.size.w),
+            f64::from(self.work.loc.y) + p[1] * f64::from(self.work.size.h),
+        )
+            .into()
+    }
+    pub fn drawer_top(&self) -> f64 {
+        f64::from(self.drawer.loc.y - self.work.loc.y) / f64::from(self.work.size.h)
+    }
+    pub fn card_at(&self, p: [f64; 2]) -> Option<TaskId> {
+        let pixel = self.pixel(p);
+        self.placements
+            .iter()
+            .find(|c| c.bounds.to_f64().contains(pixel))
+            .map(|c| c.task)
+    }
+}
