@@ -51,6 +51,12 @@ struct Client {
     locked: bool,
     lock_configures: usize,
     output: Option<wayland_client::protocol::wl_output::WlOutput>,
+    // The current wl_output mode and scale, and the preferred surface scale
+    // in 120ths, as a client learns them.
+    mode: Option<(i32, i32)>,
+    output_scale: i32,
+    preferred: u32,
+    scales: Option<resolution::Manager>,
     contexts: Option<access::Manager>,
     compositor: Option<wl_compositor::WlCompositor>,
     layers: Option<layer_shell::ZwlrLayerShellV1>,
@@ -98,6 +104,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Client {
                 "xdg_activation_v1" => s.activation = Some(r.bind(name, 1, q, ())),
                 "ext_session_lock_manager_v1" => s.lock_manager = Some(r.bind(name, 1, q, ())),
                 "wl_output" => s.output = Some(r.bind(name, 2, q, ())),
+                "wp_fractional_scale_manager_v1" => s.scales = Some(r.bind(name, 1, q, ())),
                 "wp_security_context_manager_v1" => s.contexts = Some(r.bind(name, 1, q, ())),
                 "wl_compositor" => {
                     let compositor = r.bind::<wl_compositor::WlCompositor, _, _>(name, 1, q, ());
@@ -717,3 +724,5 @@ mod layers;
 mod popups;
 
 mod frames;
+
+mod resolution;
