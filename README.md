@@ -78,7 +78,7 @@ The [Settings design](docs/0004-system-settings.md) covers task lifetime, servic
 
 ## Gesture navigation area
 
-Desktop apps get a 24 logical-pixel bottom inset by default. To let a window extend behind the gesture handle, put its exact Wayland app ID on a separate line in `$XDG_CONFIG_HOME/cheetah-shell/edge-to-edge` (default `~/.config/cheetah-shell/edge-to-edge`). For example, a file containing `firefox` enables edge-to-edge for Firefox. Blank lines and lines starting with `#` are ignored. Changes apply to open windows within five seconds. The compositor chooses the handle colour from the background beneath it. The status bar and camera keep their own safe area.
+Desktop apps get a 24 logical-pixel bottom inset by default. To let a window extend behind the gesture handle, put its exact Wayland app ID on a separate line in `$XDG_CONFIG_HOME/cheetah-shell/edge-to-edge` (default `~/.config/cheetah-shell/edge-to-edge`). For example, a file containing `firefox` enables edge-to-edge for Firefox. Blank lines and lines starting with `#` are ignored. The shell watches the directory with inotify and applies changes to open windows, including after an atomic file replacement. The compositor chooses the handle colour from the background beneath it. The status bar and camera keep their own safe area.
 
 ## Pixel renderer benchmarks
 

@@ -5,7 +5,6 @@ use crate::{
     display,
     panel::{Panel, Rotation},
     scheduler::{Reason, Requests},
-    settings,
     shell_ui::{self, ScreenPrefs},
 };
 use anyhow::Result;
@@ -25,7 +24,7 @@ pub(super) struct OutputState {
     pub hour: u32,
     size: Size<i32, Physical>,
     pub screen: ScreenPrefs,
-    saved: ScreenPrefs,
+    queued: ScreenPrefs,
 }
 fn orientation(size: Size<i32, Physical>) -> Rotation {
     if size.w > size.h {
@@ -55,7 +54,7 @@ impl OutputState {
             rotation: forced_rotation.unwrap_or_else(|| orientation(size)),
             forced_rotation,
             hour: display::current_hour(),
-            saved: screen.clone(),
+            queued: screen.clone(),
             screen,
         }
     }
@@ -105,12 +104,9 @@ impl Compositor {
             self.shell.light.value = (next.brightness as f64 - 1.) / 99.;
         }
         let rescaled = self.output.screen.density != next.density;
-        if self.shell.playground.is_none() && self.output.saved != next && !self.shell.sliding() {
-            if let Err(e) = settings::save_option("display", &display::encode(&next)) {
-                tracing::warn!(%e,"save display preferences");
-            } else {
-                self.output.saved = next.clone();
-            }
+        if self.shell.playground.is_none() && self.output.queued != next && !self.shell.sliding() {
+            self.services.save_display(display::encode(&next));
+            self.output.queued = next.clone();
         }
         if self.output.screen != next {
             if rescaled

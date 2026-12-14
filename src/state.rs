@@ -10,11 +10,12 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use std::time::Instant;
 
 pub struct ShellState {
+    pub updates: crate::monitor::Updates,
     pub frames: Option<crate::presentation::DisplayedScene>,
     pub router: InputRouter,
     pub playground: Option<Playground>,
     pub cards: crate::recents::Overlay,
-    pub reload_edges: bool,
+    pub inset_edits: Vec<String>,
     pub light: Light,
     pub opening: Option<crate::launcher::Opening>,
     pub wm: WindowManager<WlSurface>,
@@ -50,9 +51,10 @@ impl ShellState {
         Self {
             frames: None,
             router: Default::default(),
+            updates: Default::default(),
             playground: None,
             cards: Default::default(),
-            reload_edges: false,
+            inset_edits: Vec::new(),
             light: Light::default(),
             opening: None,
             wm: Default::default(),

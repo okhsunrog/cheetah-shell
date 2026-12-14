@@ -16,7 +16,7 @@ Requests return owned values to the UI thread via a per-request channel.
 The service posts a calloop ping after sending the result or dropping the
 sender on failure. The UI can check a pending receiver during normal event
 dispatch. There is no 16, 32 or 80 ms timer to check for replies. Periodic
-refreshes of visible data, the shell status timer, backlight control and
+refreshes of visible data, the minute clock, backlight control and
 temporary charging policies still have their own deadlines.
 
 The orientation task retains its owner-change subscription. The ambient
@@ -26,6 +26,26 @@ the claim. Notifications own a session bus name. PulseAudio calls use
 operations may create auxiliary threads. AccessKit also runs its own
 accessibility context. The separate power daemon uses its own Tokio
 current-thread runtime with serialized board access.
+
+## System events and preferences
+
+The [monitor](../src/monitor.rs) listens for power_supply events through
+udev and link changes through RTMGRP_LINK. It batches notifications for
+80 ms before reading sysfs on a blocking worker. The clock aligns to wall
+minutes and refreshes the same values in case notifications were lost.
+The sampler pauses with the display off and refreshes on wake. RAM and
+swap are sampled on entering Overview and every five seconds while visible.
+The open shade and Settings retain their own refresh deadlines.
+
+An inotify watch follows the edge-to-edge file across atomic replacements.
+If a directory is missing, the watch starts at the nearest existing parent.
+The worker installs the watch before reading the file and retries failed
+subscriptions after five seconds. It serializes inset toggles with reloads.
+
+Display preference writes run serially off the compositor thread. While
+one write is pending, only the newest queued value is kept. Normal shutdown
+waits for the final write. A failed save is logged and a subsequent change
+queues another write.
 
 ## Feature graph
 

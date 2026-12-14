@@ -384,7 +384,6 @@ pub fn render_bar(
                 .unwrap_or_default(),
             recent: Vec::new(),
         };
-        ui.refresh_memory();
         ui.sort_apps();
         ui.configure();
         Ok(ui)
@@ -510,8 +509,7 @@ impl ShellUi {
     pub fn access_event(&mut self, e: crate::accessibility::Event, locked: bool) {
         self.access.event(e, &self.adapter.window, locked);
     }
-    fn refresh_memory(&mut self) -> bool {
-        let memory = crate::status::read_memory();
+    pub fn refresh_memory(&mut self, memory: (crate::status::Gauge, crate::status::Gauge)) -> bool {
         if self.memory == memory {
             return false;
         }
@@ -523,12 +521,8 @@ impl ShellUi {
         self.memory = (ram, swap);
         true
     }
-    pub fn refresh(&mut self, overview: bool) -> bool {
-        let memory = overview && self.refresh_memory();
-        if memory {
-            self.invalidate_sprites();
-        }
-        (!self.status_frozen && self.update_status(crate::status::Status::read())) || memory
+    pub fn refresh_status(&mut self, status: crate::status::Status) -> bool {
+        !self.status_frozen && self.update_status(status)
     }
     /// Only the standalone test socket can supply a simulated reading.
     pub fn test_status(&mut self, value: Option<(String, i32)>) {

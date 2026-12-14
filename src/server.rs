@@ -607,24 +607,7 @@ impl Server {
         }
         true
     }
-    pub fn reload_edge_apps(&mut self) -> bool {
-        let Some(path) = crate::shell_ui::config_file("edge-to-edge") else {
-            return false;
-        };
-        let contents = match std::fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(e) => {
-                tracing::warn!(%e, path=%path.display(), "read edge-to-edge rules");
-                return false;
-            }
-        };
-        let rules = contents
-            .lines()
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && !s.starts_with('#'))
-            .map(str::to_owned)
-            .collect();
+    pub fn set_edge_apps(&mut self, rules: std::collections::HashSet<String>) -> bool {
         if self.edge_apps == rules {
             return false;
         }

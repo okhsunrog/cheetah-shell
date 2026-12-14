@@ -1,7 +1,7 @@
 use chrono::Local;
 use std::{fs, path::Path};
 
-#[derive(PartialEq)]
+#[derive(PartialEq, Clone)]
 pub struct Status {
     pub clock: String,
     pub battery: i32,

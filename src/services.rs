@@ -13,7 +13,7 @@ use std::{
 };
 use tokio::{
     runtime::{Builder, Handle},
-    sync::{Mutex, oneshot},
+    sync::{Mutex, watch},
 };
 use zbus::Connection;
 
@@ -39,7 +39,7 @@ pub struct Services {
     runtime: Handle,
     bus: SystemBus,
     wake: Ping,
-    stop: Option<oneshot::Sender<()>>,
+    display: Option<watch::Sender<String>>,
     worker: Option<thread::JoinHandle<()>>,
 }
 
@@ -55,20 +55,43 @@ impl Services {
             .thread_name("cheetah-io")
             .build()?;
         let runtime = rt.handle().clone();
-        let (stop, rx) = oneshot::channel();
+        let (display, mut changes) = watch::channel(String::new());
         let worker = thread::Builder::new()
             .name("cheetah-bus".into())
             .spawn(move || {
-                let _ = rt.block_on(rx);
+                // Closing the only sender drains the final change before shutdown.
+                // Writes are serialized. While storage is busy, keep only the latest value.
+                rt.block_on(async move {
+                    while changes.changed().await.is_ok() {
+                        let value = changes.borrow_and_update().clone();
+                        match tokio::task::spawn_blocking(move || {
+                            crate::settings::save_option("display", &value)
+                        })
+                        .await
+                        {
+                            Ok(Ok(())) => {}
+                            Ok(Err(e)) => tracing::warn!(%e, "save display preferences"),
+                            Err(e) => tracing::warn!(%e, "display writer stopped"),
+                        }
+                    }
+                });
                 rt.shutdown_timeout(Duration::from_millis(500));
             })?;
         Ok(Self {
             runtime,
             bus: Default::default(),
             wake,
-            stop: Some(stop),
+            display: Some(display),
             worker: Some(worker),
         })
+    }
+
+    pub fn save_display(&self, value: String) {
+        if let Some(tx) = &self.display
+            && tx.send(value).is_err()
+        {
+            tracing::warn!("display writer unavailable");
+        }
     }
 
     pub fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
@@ -87,7 +110,7 @@ impl Services {
                 Ok(reply) => {
                     let _ = tx.send(reply);
                 }
-                Err(e) => tracing::warn!(%e,"service task stopped"),
+                Err(e) => tracing::warn!(%e, "service task stopped"),
             }
             drop(tx);
             wake.ping();
@@ -97,9 +120,7 @@ impl Services {
 }
 impl Drop for Services {
     fn drop(&mut self) {
-        if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
-        }
+        drop(self.display.take());
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }

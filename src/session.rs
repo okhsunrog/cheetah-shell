@@ -51,8 +51,15 @@ impl Session {
     }
     pub fn timeout(&self, now: Instant) -> Option<Duration> {
         let timeout = self.message_until.map(|t| t.saturating_duration_since(now));
+        let refresh = if self.shade_visible && self.settings.is_none() {
+            self.last_read
+                .map(|t| (t + Duration::from_secs(5)).saturating_duration_since(now))
+        } else {
+            None
+        };
         timeout
             .into_iter()
+            .chain(refresh)
             .chain(self.wifi.timeout(now))
             .chain(self.power.timeout(now))
             .min()
@@ -234,11 +241,8 @@ impl Session {
                                 }
                             }
                             CardAction::Inset => {
-                                if let Some(id) = card.id.as_deref() {
-                                    match crate::recents::toggle_inset(id) {
-                                        Ok(()) => input.reload_edges = true,
-                                        Err(e) => tracing::warn!(%e, "save navigation inset"),
-                                    }
+                                if let Some(id) = &card.id {
+                                    input.inset_edits.push(id.clone());
                                 }
                             }
                             CardAction::Close => input.wm.request_close(task),
@@ -401,7 +405,8 @@ impl Session {
             }
             return dirty || settings_only || pan;
         }
-        let shown = input.shade.position > 0. || input.settings_active();
+        let shown =
+            !input.dark && !input.covered && (input.shade.position > 0. || input.settings_active());
         if let Some(result) = self.settings.as_ref().map(Receiver::try_recv) {
             match result {
                 Ok(state) => {
@@ -466,7 +471,7 @@ impl Session {
             && (!self.shade_visible
                 || self
                     .last_read
-                    .is_none_or(|t| now.duration_since(t) > Duration::from_secs(5)));
+                    .is_none_or(|t| now.duration_since(t) >= Duration::from_secs(5)));
         if self.settings.is_none() && (!self.pending.is_empty() || refresh_due) {
             self.settings = Some(settings::request(services, self.pending.pop_front()));
             self.last_read = Some(now);
@@ -480,7 +485,9 @@ impl Session {
         if battery_dirty {
             ui.invalidate_settings();
         }
-        dirty |= self.wifi.update(services, ui, input.settings_active());
+        dirty |= self
+            .wifi
+            .update(services, ui, shown && input.settings_active());
         if dirty {
             ui.invalidate_chrome();
             ui.invalidate_settings();

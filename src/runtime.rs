@@ -58,7 +58,7 @@ pub struct Compositor {
     feedback: Option<haptics::Haptics>,
     covered: bool,
     start: Instant,
-    next_status: Instant,
+    monitor: crate::monitor::Monitor,
     scheduler: FrameScheduler,
     frames: presentation::DisplayedScene,
     output: OutputState,
@@ -100,6 +100,7 @@ impl Compositor {
         let events = EventLoop::try_new()?;
         let handle = events.handle();
         let services = crate::services::Services::new(&handle)?;
+        let monitor = crate::monitor::Monitor::start(&handle, &services)?;
         let frames = presentation::DisplayedScene::default();
         let mut backend = if test_mode {
             backend::Backend::headless(matches!(
@@ -154,7 +155,11 @@ impl Compositor {
             scanout,
             frames.clone(),
         )?;
-        server.reload_edge_apps();
+        if let Some(path) = shell_ui::config_file("edge-to-edge")
+            && let Ok(rules) = crate::monitor::read_rules(&path)
+        {
+            server.set_edge_apps(rules);
+        }
         #[cfg(feature = "phone")]
         if native {
             bar.editor()
@@ -261,7 +266,7 @@ impl Compositor {
             feedback,
             covered: false,
             start,
-            next_status: start + Duration::from_secs(5),
+            monitor,
             scheduler,
             frames,
             output,

@@ -20,13 +20,13 @@ impl Compositor {
         }
         let now = Instant::now();
         self.collect_requests();
+        self.monitor.update(&mut self.shell);
         let timeout = self.next_timeout(now);
-        self.events.dispatch(Some(timeout), &mut self.shell)?;
+        self.events.dispatch(timeout, &mut self.shell)?;
         self.after_dispatch()
     }
-    fn next_timeout(&self, now: Instant) -> Duration {
-        let timeout = [
-            Some(self.next_status.saturating_duration_since(now)),
+    fn next_timeout(&self, now: Instant) -> Option<Duration> {
+        [
             self.sleep.timeout(now, self.session.sleep_requested),
             #[cfg(feature = "phone")]
             match &self.backend {
@@ -69,8 +69,7 @@ impl Compositor {
         ]
         .into_iter()
         .flatten()
-        .min();
-        timeout.expect("periodic status deadline")
+        .min()
     }
     fn after_dispatch(&mut self) -> Result<()> {
         #[cfg(feature = "phone")]
@@ -177,18 +176,27 @@ impl Compositor {
         Ok(())
     }
     pub(super) fn update_shell(&mut self) {
-        if Instant::now() >= self.next_status {
+        let updates = std::mem::take(&mut self.shell.updates);
+        if let Some(status) = updates.status {
             self.output.hour = display::current_hour();
             self.server
                 .activation
                 .retain_tokens(|_, t| t.timestamp.elapsed().as_secs() < 10);
-            if self.server.reload_edge_apps() {
+            if self.bar.refresh_status(status) {
                 self.scheduler.request(Reason::Layout);
             }
-            if self.bar.refresh(self.shell.wm.lift.in_overview()) {
-                self.scheduler.request(Reason::Layout);
-            }
-            self.next_status = Instant::now() + Duration::from_secs(5);
+        }
+        if let Some(memory) = updates.memory
+            && self.shell.wm.lift.in_overview()
+            && self.bar.refresh_memory(memory)
+        {
+            self.bar.invalidate_sprites();
+            self.scheduler.request(Reason::Layout);
+        }
+        if let Some(rules) = updates.rules
+            && self.server.set_edge_apps(rules)
+        {
+            self.scheduler.request(Reason::Layout);
         }
         let now = Instant::now();
         let animate = self.shell.take_step()
@@ -234,9 +242,6 @@ impl Compositor {
             h.update(&self.shell);
         }
 
-        if std::mem::take(&mut self.shell.reload_edges) && self.server.reload_edge_apps() {
-            self.scheduler.request(Reason::Layout);
-        }
         match self.shell.wm.take_close() {
             Some(wm::Content::Settings) => {
                 self.shell

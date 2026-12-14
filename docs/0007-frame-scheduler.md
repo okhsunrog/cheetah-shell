@@ -1,6 +1,6 @@
 # Schedule output work from damage and presentation
 
-[FrameScheduler](../src/scheduler.rs) owns the deadlines for one output. Input and Wayland handlers accumulate reasons independently during dispatch. The main loop merges them before sleeping and before deciding what to do. While the output is unavailable or a frame is in flight, it retains the requests and sets no display timer. Service timers such as the status check still run.
+[FrameScheduler](../src/scheduler.rs) owns the deadlines for one output. Input and Wayland handlers accumulate reasons independently during dispatch. The main loop merges them before sleeping and before deciding what to do. While the output is unavailable or a frame is in flight, it retains the requests and sets no display timer. Service deadlines are independent of frame scheduling. With no pending deadline the event loop waits indefinitely for input or a service event.
 
 ## When to submit
 
