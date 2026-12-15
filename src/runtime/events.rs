@@ -291,6 +291,19 @@ impl Compositor {
     pub(super) fn dispatch_clients(&mut self) -> Result<()> {
         self.server.accept(&self.listener)?;
         self.display.dispatch_clients(&mut self.server)?;
+        // Revoke stale modal grants even during an output or layout wait.
+        if !self.server.lock.held() {
+            let expanding = self
+                .shell
+                .opening
+                .as_ref()
+                .is_some_and(crate::launcher::Opening::expanding);
+            if self.server.sync_tasks(&mut self.shell.wm, expanding) {
+                self.shell
+                    .tasks_changed(self.shell.motion_time(Instant::now()));
+                self.scheduler.request(Reason::Layout);
+            }
+        }
         if std::mem::take(&mut self.server.touch_revoked) {
             self.shell.router.forget_client_touch();
         }

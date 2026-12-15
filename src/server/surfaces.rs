@@ -100,6 +100,9 @@ impl CompositorHandler for Server {
             }
             if attached && !self.windows.contains(surface) {
                 self.windows.map(surface);
+                if let Some(output) = &self.output {
+                    output.enter(surface);
+                }
             }
         } else if let Some(popup) = self
             .xdg

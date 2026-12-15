@@ -19,7 +19,7 @@ easy to experiment with instead of freezing a complete reference UX.
 - [x] **Session lock.** Confirm a protected frame only on completion.
   After locker loss stay protected, revoke input and allow a fresh trusted
   instance to recover. Keep the optional swipe cover independent.
-- [ ] **Protocol and seat.** Separate protocol adapters from topology,
+- [x] **Protocol and seat.** Separate protocol adapters from topology,
   geometry and input delivery. Exercise mapping, transient dialogs, popup
   grabs, focus loss and one-shot activation with real clients. Honor
   exclusive zones on each edge and layer keyboard interactivity.

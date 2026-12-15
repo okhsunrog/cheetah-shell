@@ -30,15 +30,6 @@ impl Compositor {
         if self.server.lock.held() {
             self.server.layout.cancel_wait();
         } else {
-            let expanding = self
-                .shell
-                .opening
-                .as_ref()
-                .is_some_and(launcher::Opening::expanding);
-            if self.server.sync_tasks(&mut self.shell.wm, expanding) {
-                self.shell
-                    .tasks_changed(self.shell.motion_time(Instant::now()));
-            }
             if !self
                 .server
                 .layout_ready(&self.shell, &mut requests, Instant::now())

@@ -104,3 +104,13 @@ it can receive keys. Removal or withdrawal of keyboard interactivity
 revokes focus immediately. A press on a stale panel is consumed. The
 session lock, cover and shade take precedence. Layer focus can change
 without replacing the active task or cancelling the initiating touch.
+
+## Transient windows
+
+The compositor groups XDG transients into their root task. It uses
+`xdg-dialog-v1` modal hints to order the modal subtree above non-modal
+siblings. Root and sibling pixels remain visible outside that dialog
+but cannot receive the press. Changing modal ownership revokes the old
+route before another layout or presentation can finish. New hits need
+the same modal owner in the displayed frame. A change to the input map
+alone can be published without submitting pixels.

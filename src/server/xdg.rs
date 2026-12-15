@@ -315,3 +315,11 @@ impl XdgShellHandler for Server {
     }
 }
 smithay::delegate_xdg_shell!(Server);
+
+impl smithay::wayland::shell::xdg::dialog::XdgDialogHandler for Server {
+    fn modal_changed(&mut self, _: ToplevelSurface, _: bool) {
+        self.windows.dirty = true;
+        self.requests.request(crate::scheduler::Reason::Layout);
+    }
+}
+smithay::delegate_xdg_dialog!(Server);

@@ -13,6 +13,7 @@ fn window() -> Window<u32> {
         Rectangle::new((10, 10).into(), (10, 10).into()),
     ));
     Window {
+        modal: None,
         root: 1,
         card,
         placement: Placement::fit(card, 1., card.size, (100, 200).into()),

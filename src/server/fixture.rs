@@ -38,6 +38,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 #[derive(Default)]
 struct Client {
     globals: Vec<String>,
+    dialogs: Option<dialogs::Manager>,
     activation: Option<activation::Manager>,
     token: Option<String>,
     seat: Option<wl_seat::WlSeat>,
@@ -87,6 +88,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Client {
         {
             s.globals.push(interface.clone());
             match interface.as_str() {
+                "xdg_wm_dialog_v1" => s.dialogs = Some(r.bind(name, 1, q, ())),
                 "xdg_activation_v1" => s.activation = Some(r.bind(name, 1, q, ())),
                 "ext_session_lock_manager_v1" => s.lock_manager = Some(r.bind(name, 1, q, ())),
                 "wl_output" => s.output = Some(r.bind(name, 2, q, ())),
@@ -700,5 +702,6 @@ mod locking;
 
 mod lifecycle;
 
+mod dialogs;
 mod layers;
 mod popups;

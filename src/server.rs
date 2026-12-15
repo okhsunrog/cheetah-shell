@@ -93,6 +93,7 @@ impl Server {
         seat_handle.add_keyboard(Default::default(), 400, 25)?;
         FractionalScaleManagerState::new::<Self>(dh);
         XdgDecorationState::new::<Self>(dh);
+        smithay::wayland::shell::xdg::dialog::XdgDialogState::new::<Self>(dh);
         ViewporterState::new::<Self>(dh);
         Ok(Self {
             protocol_loop: timers.clone(),

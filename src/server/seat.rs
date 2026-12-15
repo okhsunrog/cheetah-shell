@@ -106,6 +106,13 @@ impl Server {
         } else {
             self.active.as_ref()
         };
+        if !self.lock.held()
+            && !shown.upper_layer_hit(pixel)
+            && let Some(root) = root
+            && shown.modal(root) != self.dialogs().modal(root)
+        {
+            return None;
+        }
         let (coords, hit) = shown.input_at(root, self.lock.held(), pixel)?;
         let hit = hit.filter(|(target, _)| {
             shown

@@ -68,7 +68,37 @@ pub fn window_geometry(surface: &WlSurface) -> Rectangle<i32, Logical> {
 
 /// Transient toplevels share their parent's card. Origins are relative to the
 /// root window geometry, so the same positions drive composition and input.
-pub type Dialogs = std::collections::HashMap<WlSurface, Vec<WlSurface>>;
+#[derive(Default)]
+pub struct Dialogs {
+    groups: HashMap<WlSurface, Vec<WlSurface>>,
+    modal: HashMap<WlSurface, WlSurface>,
+}
+impl Dialogs {
+    pub fn get(&self, root: &WlSurface) -> Option<&[WlSurface]> {
+        self.groups.get(root).map(Vec::as_slice)
+    }
+    pub fn modal(&self, root: &WlSurface) -> Option<&WlSurface> {
+        self.modal.get(root)
+    }
+}
+
+fn is_modal(surface: &WlSurface) -> bool {
+    with_states(surface, |data| {
+        data.data_map
+            .get::<XdgToplevelSurfaceData>()
+            .is_some_and(|state| state.lock().is_ok_and(|s| s.modal))
+    })
+}
+
+// The parent graph is normally acyclic (enforced by XDG). Keep traversal
+// bounded even across foreign-parent imports and simultaneous unmaps.
+fn ancestors<'a>(
+    surface: &'a WlSurface,
+    parents: &'a HashMap<WlSurface, WlSurface>,
+) -> impl Iterator<Item = &'a WlSurface> {
+    std::iter::successors(Some(surface), |p| parents.get(*p)).take(parents.len() + 1)
+}
+
 pub fn window_stack(
     root: &WlSurface,
     dialogs: &Dialogs,
@@ -106,6 +136,9 @@ impl Server {
     pub(super) fn unmap(&mut self, surface: &WlSurface) {
         self.surface_gone(surface);
         if self.windows.ids.remove(surface).is_some() {
+            if let Some(output) = &self.output {
+                output.leave(surface);
+            }
             self.layout.remove(surface);
             self.windows.dirty = true;
         }
@@ -123,41 +156,55 @@ impl Server {
             .iter()
             .filter(|t| self.windows.ids.contains_key(t.wl_surface()))
             .collect();
-        let mut roots = vec![];
-        self.windows.dialogs.clear();
-        for top in &mapped {
-            let mut parent = *top;
-            for _ in 0..mapped.len() {
-                let Some(next) = parent
-                    .parent()
-                    .and_then(|p| mapped.iter().find(|t| t.wl_surface() == &p))
-                else {
-                    break;
-                };
-                parent = *next;
-            }
-            if parent == *top {
-                roots.push((self.windows.ids[top.wl_surface()], top.wl_surface().clone()));
-            } else {
+        let parents = mapped
+            .iter()
+            .filter_map(|top| {
+                let parent = top.parent()?;
                 self.windows
-                    .dialogs
-                    .entry(parent.wl_surface().clone())
+                    .ids
+                    .contains_key(&parent)
+                    .then(|| (top.wl_surface().clone(), parent))
+            })
+            .collect::<HashMap<_, _>>();
+        let mut roots = Vec::new();
+        let mut dialogs = Dialogs::default();
+        for top in mapped {
+            let surface = top.wl_surface();
+            let root = ancestors(surface, &parents).last().unwrap();
+            if root == surface {
+                roots.push((self.windows.ids[surface], surface.clone()));
+            } else {
+                dialogs
+                    .groups
+                    .entry(root.clone())
                     .or_default()
-                    .push(top.wl_surface().clone());
-            }
-        }
-        if let Some(output) = &self.output {
-            for old in wm.tasks().iter().filter_map(|t| t.surface()) {
-                if !roots.iter().any(|(_, s)| s == old) {
-                    output.leave(old);
-                }
-            }
-            for (_, new) in &roots {
-                if wm.find_window(|s| s == new).is_none() {
-                    output.enter(new);
+                    .push(surface.clone());
+                if is_modal(surface) {
+                    dialogs.modal.insert(root.clone(), surface.clone());
                 }
             }
         }
+        // A modal and its descendants form the front group even when a
+        // non-modal sibling was created later. Descendants stay above parents.
+        for (root, children) in &mut dialogs.groups {
+            let modal = dialogs.modal.get(root);
+            children.sort_by_cached_key(|surface| {
+                let mut front = false;
+                let mut depth = 0;
+                for ancestor in ancestors(surface, &parents) {
+                    front |= Some(ancestor) == modal;
+                    depth += 1;
+                }
+                (front, depth)
+            });
+        }
+        if let Some(active) = &self.active
+            && dialogs.modal(active) != self.windows.dialogs.modal(active)
+        {
+            self.touch_revoked = true;
+            self.clear_focus();
+        }
+        self.windows.dialogs = dialogs;
         wm.sync(roots)
     }
 }

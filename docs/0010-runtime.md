@@ -10,7 +10,7 @@ Wayland listener, display and protocol event loop file descriptors.
 1. [Events](../src/runtime/events.rs) collects redraw reasons, calculates
    the next deadline and dispatches calloop. Apply completed flips before
    routing input. Power and session lock changes can revoke input before
-   the next frame. Process shell actions and Wayland commits, including
+   the next frame. Process shell actions, Wayland commits and transient topology, including
    pending buffer imports.
 2. [Output policy](../src/runtime/output.rs) updates display preferences
    and the native mode target. Refresh-only announcements use the current

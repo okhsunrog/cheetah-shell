@@ -174,6 +174,8 @@ impl Placement {
 pub struct Window<S = WlSurface> {
     pub root: S,
     pub card: Rect,
+    // Front-to-back node prefix belonging to the active modal subtree.
+    modal: Option<(S, usize)>,
     pub placement: Placement,
     pub nodes: Vec<Node<S>>,
     // Roots for Smithay's tree-based callback and presentation APIs.
@@ -183,10 +185,14 @@ pub struct Window<S = WlSurface> {
 impl<S> Window<S> {
     fn route(&self, point: PixelPoint) -> (LogicalPoint, Option<&Node<S>>) {
         let local = self.placement.coords.local(point);
+        let eligible = self
+            .modal
+            .as_ref()
+            .map_or(self.nodes.as_slice(), |(_, n)| &self.nodes[..*n]);
         let hit = Rectangle::from_size(self.placement.clip)
             .to_f64()
             .contains(local)
-            .then(|| self.nodes.iter().find(|node| node.accepts(local)))
+            .then(|| eligible.iter().find(|node| node.accepts(local)))
             .flatten();
         (local, hit)
     }
@@ -346,6 +352,13 @@ impl<S: PartialEq> SceneSnapshot<S> {
             .then_some(active)
     }
 
+    pub fn modal(&self, active: &S) -> Option<&S> {
+        self.active_window(active)?
+            .modal
+            .as_ref()
+            .map(|(surface, _)| surface)
+    }
+
     fn active_window(&self, active: &S) -> Option<&Window<S>> {
         match &self.access {
             Access::Desktop(Some(id)) | Access::Lock(id) if active == id => {}
@@ -375,6 +388,7 @@ impl SceneSnapshot {
             above: Vec::new(),
             below: Vec::new(),
             windows: vec![Window {
+                modal: None,
                 root: root.clone(),
                 card: Rectangle::from_size(panel.output_size),
                 placement,
@@ -512,6 +526,7 @@ impl SceneSnapshot {
             let placement = Placement::fit(card, input.wm.lift.scale(), available, bounds.size);
             let mut trees = Vec::new();
             let mut nodes = Vec::new();
+            let mut modal = None;
             for (window, origin) in window_stack(root, dialogs) {
                 for (popup, pos) in PopupManager::popups_for_surface(&window) {
                     let offset = origin + window_geometry(&window).loc + pos - popup.geometry().loc;
@@ -519,6 +534,9 @@ impl SceneSnapshot {
                     trees.push(popup.wl_surface().clone());
                 }
                 append_tree(&mut nodes, &window, origin);
+                if dialogs.modal(root) == Some(&window) {
+                    modal = Some((window.clone(), nodes.len()));
+                }
                 trees.push(window);
             }
             if layout.view == crate::wm::View::Application(task.id)
@@ -528,6 +546,7 @@ impl SceneSnapshot {
                 scene.access = Access::Desktop(Some(root.clone()));
             }
             scene.windows.push(Window {
+                modal,
                 root: root.clone(),
                 card,
                 placement,
