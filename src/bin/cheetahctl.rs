@@ -29,15 +29,24 @@ const HELP: &str = "cheetahctl (live commands require cheetah-shell --test-mode)
   screenshot FILE.png | quit
 Coordinates are physical pixels in the current orientation.";
 
+fn write_output(mut output: impl Write, bytes: &[u8]) -> Result<()> {
+    match output.write_all(bytes).and_then(|_| output.flush()) {
+        Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        result => Ok(result?),
+    }
+}
+
+fn line(args: std::fmt::Arguments<'_>) -> Result<()> {
+    write_output(std::io::stdout().lock(), format!("{args}\n").as_bytes())
+}
+
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     let Some(command) = args.next() else {
-        println!("{HELP}");
-        return Ok(());
+        return line(format_args!("{HELP}"));
     };
     if command == "-h" || command == "--help" {
-        println!("{HELP}");
-        return Ok(());
+        return line(format_args!("{HELP}"));
     }
     if command == "timeline" {
         return timeline::export(args);
@@ -46,8 +55,7 @@ fn main() -> Result<()> {
         let path = args.next().context("missing recording path")?;
         ensure!(args.next().is_none(), "expected a single recording");
         let state = replay::play(std::path::Path::new(&path))?;
-        println!("{state}");
-        return Ok(());
+        return line(format_args!("{state}"));
     }
     let mut request = command
         .into_string()
@@ -85,7 +93,7 @@ fn main() -> Result<()> {
         std::fs::write(path, response)?;
     } else {
         ensure!(response.ends_with(b"\n"), "incomplete reply");
-        std::io::stdout().write_all(&response)?;
+        write_output(std::io::stdout().lock(), &response)?;
     }
     Ok(())
 }
@@ -110,4 +118,21 @@ fn send(request: &str) -> Result<Vec<u8>> {
         bail!("{}", String::from_utf8_lossy(error))
     }
     Ok(response)
+}
+
+#[cfg(test)]
+#[test]
+fn an_early_reader_exit_is_not_a_command_failure() {
+    use std::io::{Error, ErrorKind};
+    struct Sink(ErrorKind);
+    impl Write for Sink {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(Error::from(self.0))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    write_output(Sink(ErrorKind::BrokenPipe), b"test").unwrap();
+    assert!(write_output(Sink(ErrorKind::PermissionDenied), b"test").is_err());
 }

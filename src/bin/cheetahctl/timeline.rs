@@ -70,12 +70,11 @@ pub fn export(mut args: impl Iterator<Item = OsString>) -> Result<()> {
         serde_json::from_slice(&super::send("inspect timeline")?)?
     };
     std::fs::write(&output, document(&report)?)?;
-    println!(
+    super::line(format_args!(
         "Wrote {} frames to {}",
         report.frames.len(),
         Path::new(&output).display()
-    );
-    Ok(())
+    ))
 }
 
 #[cfg(test)]
