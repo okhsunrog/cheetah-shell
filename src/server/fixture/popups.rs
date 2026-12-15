@@ -151,20 +151,11 @@ fn popup_repositions_once_and_touch_tracks_the_presented_frame() {
 #[test]
 fn outside_press_dismisses_grab_without_clicking_the_parent() {
     let mut f = Fixture::new();
-    f.map_fullscreen();
-    let frame = f.submit();
-    assert!(f.server.frames.borrow_mut().complete(frame));
     let slot = Some(0).into();
-    f.send(1, Touch::Down(slot, [0.5, 0.5]));
-    let wl_touch::Event::Down { serial, .. } = f.client.touch[0] else {
-        panic!("no press serial")
-    };
-    f.send(2, Touch::Up(slot));
-    f.client.touch.clear();
-    let popup = f.popup(Some(serial));
-    assert!(f.client.keys.iter().any(
-        |e| matches!(e, wl_keyboard::Event::Enter { surface, .. } if surface == &popup.surface)
-    ));
+    let _popup = f.grab_menu();
+    let hit = crate::input::control::hit_test(&f.input, &f.server, "1152", "2496").unwrap();
+    assert_eq!(hit["target"], "popup-dismiss");
+    assert_eq!(hit["candidate"], serde_json::Value::Null);
     f.send(3, Touch::Down(slot, [0.8, 0.8]));
     f.send(4, Touch::Up(slot));
     assert!(
@@ -197,4 +188,106 @@ fn destroying_only_the_popup_role_does_not_redirect_a_stale_hit() {
     assert!(
         matches!(f.client.touch.first(),Some(wl_touch::Event::Down{surface,..}) if Some(surface)==f.client.surface.as_ref())
     );
+}
+
+impl Fixture {
+    fn grab_menu(&mut self) -> Popup {
+        self.map_fullscreen();
+        let frame = self.submit();
+        assert!(self.server.frames.borrow_mut().complete(frame));
+        let slot = Some(0).into();
+        self.send(1, Touch::Down(slot, [0.5, 0.5]));
+        let wl_touch::Event::Down { serial, .. } = self.client.touch[0] else {
+            panic!("no press serial")
+        };
+        self.send(2, Touch::Up(slot));
+        self.client.touch.clear();
+        let popup = self.popup(Some(serial));
+        assert!(self.client.keys.iter().any(
+            |e| matches!(e, wl_keyboard::Event::Enter { surface, .. } if surface == &popup.surface)
+        ));
+
+        popup
+    }
+}
+
+#[test]
+fn second_finger_cannot_redirect_a_sequence_consumed_by_a_menu() {
+    let mut f = Fixture::new();
+    let _popup = f.grab_menu();
+    let a = Some(0).into();
+    let b = Some(1).into();
+    f.send(3, Touch::Down(a, [0.8, 0.8]));
+    f.send(4, Touch::Down(b, [0.7, 0.5]));
+    f.send(5, Touch::Up(a));
+    f.send(6, Touch::Up(b));
+    assert!(f.client.touch.is_empty(), "{:?}", f.client.touch);
+    f.send(7, Touch::Down(a, [0.7, 0.5]));
+    assert!(
+        matches!(f.client.touch.first(),Some(wl_touch::Event::Down{surface,..}) if Some(surface)==f.client.surface.as_ref())
+    );
+}
+
+#[test]
+fn a_grab_dismissal_cannot_also_send_back_to_the_app() {
+    let mut f = Fixture::new();
+    let _popup = f.grab_menu();
+    let a = Some(0).into();
+    f.send(3, Touch::Down(a, [0.01, 0.5]));
+    f.client.keys.clear();
+    f.send(4, Touch::Motion(a, [0.3, 0.5]));
+    f.send(5, Touch::Up(a));
+    assert!(
+        !f.client
+            .keys
+            .iter()
+            .any(|e| matches!(e, wl_keyboard::Event::Key { .. })),
+        "{:?}",
+        f.client.keys
+    );
+}
+
+#[test]
+fn an_accepted_edge_drag_delivers_one_cancel_and_one_key_pair() {
+    let mut f = Fixture::new();
+    f.map_fullscreen();
+    let frame = f.submit();
+    assert!(f.server.frames.borrow_mut().complete(frame));
+    let a = Some(0).into();
+    f.send(1, Touch::Down(a, [0.01, 0.5]));
+    f.client.keys.clear();
+    f.send(2, Touch::Motion(a, [0.3, 0.5]));
+    f.send(3, Touch::Motion(a, [0.7, 0.5]));
+    f.send(4, Touch::Up(a));
+    assert_eq!(
+        f.client
+            .touch
+            .iter()
+            .filter(|e| matches!(e, wl_touch::Event::Cancel))
+            .count(),
+        1
+    );
+    let events = f
+        .client
+        .keys
+        .iter()
+        .filter_map(|e| match e {
+            wl_keyboard::Event::Key { key, state, .. } => Some((*key, *state)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let alt = std::env::var("CHEETAH_BACK_KEY").as_deref() == Ok("Alt+Left");
+    let key = if alt { 105 } else { 1 };
+    let states: Vec<_> = events
+        .into_iter()
+        .filter_map(|(k, s)| (k == key).then_some(s))
+        .collect();
+    assert_eq!(
+        states,
+        [
+            wayland_client::WEnum::Value(wl_keyboard::KeyState::Pressed),
+            wayland_client::WEnum::Value(wl_keyboard::KeyState::Released)
+        ]
+    );
+    assert_eq!(f.server.client_contacts(), 0);
 }

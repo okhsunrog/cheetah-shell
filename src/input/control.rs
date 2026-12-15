@@ -612,7 +612,12 @@ fn frame_id(input: &ShellState) -> Option<u64> {
     Some(input.frames.as_ref()?.borrow().shown_id()?.raw())
 }
 
-fn hit_test(input: &ShellState, server: &Server, x: &str, y: &str) -> Result<serde_json::Value> {
+pub(crate) fn hit_test(
+    input: &ShellState,
+    server: &Server,
+    x: &str,
+    y: &str,
+) -> Result<serde_json::Value> {
     use super::target::Target;
     let (x, y) = (x.parse::<u32>()?, y.parse::<u32>()?);
     let shown = input.shown().context("output not ready")?;
@@ -625,11 +630,16 @@ fn hit_test(input: &ShellState, server: &Server, x: &str, y: &str) -> Result<ser
         f64::from(y) / f64::from(size.h),
     );
     let target = input.press_target(p);
+    let mut name = target.name();
     let candidate = if matches!(
         target,
         Target::Client | Target::Layer | Target::Navigation { tap: true, .. }
     ) {
         server.input_at(pixel).and_then(|(coords,hit)| {
+            if server.dismisses_popup(hit.as_ref().map(|(surface,_)|surface)) {
+                name="popup-dismiss";
+                return None;
+            }
             let (surface,offset)=hit?;
             let local=coords.local(pixel)-offset;
             Some(serde_json::json!({"id":crate::snapshot::inspect::id(&surface),"local":[local.x,local.y]}))
@@ -638,7 +648,7 @@ fn hit_test(input: &ShellState, server: &Server, x: &str, y: &str) -> Result<ser
         None
     };
     Ok(serde_json::json!({
-        "frame":frame_id(input),"pixel":[x,y],"target":target.name(),"candidate":candidate,
+        "frame":frame_id(input),"pixel":[x,y],"target":name,"candidate":candidate,
         "card":frame.card_at(p).map(|id|id.0)
     }))
 }

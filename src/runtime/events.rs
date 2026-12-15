@@ -85,7 +85,7 @@ impl Compositor {
             && phone.recover_stall(Instant::now())
         {
             self.shell.cancel(Instant::now());
-            self.shell.router.reset_client();
+            self.shell.router.discard_pointer_targets();
             self.server.cancel_touch();
             self.server.layout.cancel_wait();
             self.composition.invalidate();

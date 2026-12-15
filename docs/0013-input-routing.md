@@ -31,8 +31,12 @@ revokes that pending tap.
 decisive launcher axis. Moving back to the starting point does not restore
 a rejected tap. The recognizer for Back observes a single client touch
 from either edge. A vertical scroll or a second finger disarms Back for
-the rest of that sequence. If Back wins, the router queues touch cancel
-before the Back key and drops later motion and release from that slot.
+the rest of that sequence. The first down selects the seat target.
+Additional fingers may only join that route. A press that dismisses a
+popup never creates a route to its parent, even for later touches. If Back
+wins, the router requests a single handoff. The seat cancels the accepted
+touch before sending the Back key. It sends neither action when the initial
+press was consumed. The router ignores the rest of the sequence.
 
 ## Release and execution
 

@@ -64,6 +64,20 @@ impl InputRouter {
         self.forwarded.clear();
         self.touch_time_us = None;
     }
+    /// Output recovery invalidates only contact targets. Keep key presses
+    /// and releases paired while the same keyboard focus is still active.
+    #[cfg(any(feature = "phone", test))]
+    pub fn discard_pointer_targets(&mut self) {
+        self.client_events.retain(|e| {
+            matches!(
+                e,
+                ClientEvent::Key(..)
+                    | ClientEvent::Leave
+                    | ClientEvent::Button(super::ButtonState::Released)
+            )
+        });
+        self.touch_time_us = None;
+    }
     pub fn shell_gesture(&self) -> bool {
         matches!(self.sequence, Sequence::Shell { .. })
             || self
@@ -131,6 +145,9 @@ impl InputRouter {
                     Sequence::Client { slots, .. } if !slots.contains(&slot) => {
                         self.arena.claim(Kind::Client);
                         slots.push(slot);
+                        self.client_events
+                            .push(ClientEvent::TouchJoin(slot, p, time));
+                        return Dispatch::Consumed;
                     }
                     _ => return Dispatch::Consumed,
                 }
@@ -144,8 +161,7 @@ impl InputRouter {
                         self.sequence = Sequence::Intercepted {
                             slots: std::mem::take(slots),
                         };
-                        self.client_events.push(ClientEvent::TouchCancel);
-                        self.client_events.push(ClientEvent::Back(time));
+                        self.client_events.push(ClientEvent::TouchBack(time));
                         return Dispatch::Consumed;
                     }
                     self.client_events
@@ -189,7 +205,30 @@ impl InputRouter {
 mod tests {
     use super::*;
     #[test]
-    fn back_cancels_the_client_once_before_sending_the_key() {
+    fn lost_output_keeps_keyboard_ownership_but_drops_unpublished_pointer_targets() {
+        use super::super::{ButtonState, KeyState};
+        let mut router = InputRouter::default();
+        router.forward_key(40u32.into(), KeyState::Pressed, 1);
+        router.client_events.extend([
+            ClientEvent::Button(ButtonState::Pressed),
+            ClientEvent::Leave,
+            ClientEvent::Button(ButtonState::Released),
+        ]);
+        router.discard_pointer_targets();
+        router.forward_key(40u32.into(), KeyState::Released, 2);
+        assert!(matches!(
+            router.client_events.as_slice(),
+            [
+                ClientEvent::Key(_, KeyState::Pressed, 1),
+                ClientEvent::Leave,
+                ClientEvent::Button(ButtonState::Released),
+                ClientEvent::Key(_, KeyState::Released, 2)
+            ]
+        ));
+    }
+
+    #[test]
+    fn back_requests_one_guarded_cancel_and_key_pair() {
         for x in [0.01, 0.99] {
             let mut router = InputRouter::default();
             let a = Some(0).into();
@@ -199,11 +238,7 @@ mod tests {
             router.route(Touch::Up(a), false, false, 4);
             assert!(matches!(
                 router.client_events.as_slice(),
-                [
-                    ClientEvent::TouchDown(_, _, 1),
-                    ClientEvent::TouchCancel,
-                    ClientEvent::Back(2)
-                ]
+                [ClientEvent::TouchDown(_, _, 1), ClientEvent::TouchBack(2)]
             ));
         }
     }

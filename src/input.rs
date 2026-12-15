@@ -50,6 +50,10 @@ pub enum ShellEvent {
 pub enum ClientEvent {
     Scroll(i16),
     TouchDown(TouchSlot, [f64; 2], u32),
+    // A joining contact may only reuse a target chosen by the first down.
+    TouchJoin(TouchSlot, [f64; 2], u32),
+    // Cancel and send Back only if the seat accepted the initial contact.
+    TouchBack(u32),
     TouchMotion(TouchSlot, [f64; 2], u32),
     TouchUp(TouchSlot, u32),
     TouchFrame,

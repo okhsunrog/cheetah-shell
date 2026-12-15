@@ -219,7 +219,7 @@ mod sequences {
         }
         assert!(matches!(
             s.router.client_events.as_slice(),
-            [TouchDown(..), TouchCancel, Back(_)]
+            [TouchDown(..), TouchBack(_)]
         ));
         assert!(!s.router.touching());
         assert_eq!(s.gesture().winner(), Some(Kind::Back));

@@ -123,6 +123,18 @@ impl Server {
         Some((coords, hit))
     }
 
+    pub(crate) fn dismisses_popup(&self, focus: Option<&WlSurface>) -> bool {
+        let Some(grab) = self.popup_grab.as_ref().filter(|g| !g.has_ended()) else {
+            return false;
+        };
+        let top = grab.current_grab();
+        let mut hit = focus.cloned();
+        while hit.is_some() && hit != top {
+            hit = hit.and_then(|s| smithay::wayland::compositor::get_parent(&s));
+        }
+        hit.is_none()
+    }
+
     fn key(
         &mut self,
         code: smithay::input::keyboard::Keycode,
@@ -142,31 +154,26 @@ impl Server {
         let pointer = self.pointer.clone();
         let serial = SERIAL_COUNTER.next_serial();
         match event {
-            ClientEvent::TouchDown(slot, p, time) | ClientEvent::TouchMotion(slot, p, time) => {
+            ClientEvent::TouchDown(slot, p, time)
+            | ClientEvent::TouchJoin(slot, p, time)
+            | ClientEvent::TouchMotion(slot, p, time) => {
                 let Some(pixel) = self.pixel(p) else { return };
                 let touch = self.seat_handle.get_touch().unwrap();
-                if matches!(event, ClientEvent::TouchDown(..)) {
-                    let Some((coords, focus)) = self
-                        .touch_route
-                        .as_ref()
-                        .map(|r| (r.coords, Some(r.focus.clone())))
-                        .or_else(|| self.input_at(pixel))
-                    else {
+                if !matches!(event, ClientEvent::TouchMotion(..)) {
+                    let route = if matches!(event, ClientEvent::TouchJoin(..)) {
+                        self.touch_route
+                            .as_ref()
+                            .map(|r| (r.coords, Some(r.focus.clone())))
+                    } else {
+                        self.input_at(pixel)
+                    };
+                    let Some((coords, focus)) = route else {
                         return;
                     };
-                    if let Some(grab) = &self.popup_grab
-                        && !grab.has_ended()
-                    {
-                        let top = grab.current_grab();
-                        let mut hit = focus.as_ref().map(|(surface, _)| surface.clone());
-                        while hit.is_some() && hit != top {
-                            hit = hit.and_then(|s| smithay::wayland::compositor::get_parent(&s));
-                        }
-                        if hit.is_none() {
-                            self.dismiss_popups();
-                            self.requests.request(crate::scheduler::Reason::Layout);
-                            return;
-                        }
+                    if self.dismisses_popup(focus.as_ref().map(|(s, _)| s)) {
+                        self.dismiss_popups();
+                        self.requests.request(crate::scheduler::Reason::Layout);
+                        return;
                     }
                     let Some(focus) = focus else { return };
                     if self.touch_route.is_none() {
@@ -236,7 +243,13 @@ impl Server {
                 self.key(code, state, time);
                 return;
             }
-            ClientEvent::Back(time) => {
+            ClientEvent::TouchBack(time) | ClientEvent::Back(time) => {
+                if matches!(event, ClientEvent::TouchBack(_)) {
+                    if self.touch_route.is_none() {
+                        return;
+                    }
+                    self.cancel_touch();
+                }
                 use smithay::backend::input::KeyState::{Pressed, Released};
                 let alt_left = std::env::var("CHEETAH_BACK_KEY").as_deref() == Ok("Alt+Left");
                 let key: u32 = if alt_left { 113 } else { 9 };
