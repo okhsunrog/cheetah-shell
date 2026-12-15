@@ -91,23 +91,28 @@ impl Server {
     }
 
     pub fn spawn_keyboard(&mut self, program: &OsStr, display: &OsStr) -> io::Result<Child> {
-        self.spawn_helper(Role::Keyboard, program, display)
+        self.helper(Role::Keyboard, program, display)?.spawn()
     }
 
     pub fn spawn_layer(&mut self, program: &OsStr, display: &OsStr) -> io::Result<Child> {
-        self.spawn_helper(Role::Layer, program, display)
+        self.helper(Role::Layer, program, display)?.spawn()
     }
 
-    fn spawn_helper(&mut self, role: Role, program: &OsStr, display: &OsStr) -> io::Result<Child> {
+    pub fn locker_command(&mut self, program: &OsStr, display: &OsStr) -> io::Result<Command> {
+        self.helper(Role::Locker, program, display)
+    }
+
+    fn helper(&mut self, role: Role, program: &OsStr, display: &OsStr) -> io::Result<Command> {
         let socket = role.socket(&mut self.dh)?;
         // Squeekboard uses the GDK connection for all three globals. Pass
         // the socket as stdin in this child only. A second connection via
         // WAYLAND_DISPLAY always has the ordinary desktop role.
-        Command::new(program)
+        let mut command = Command::new(program);
+        command
             .stdin(Stdio::from(OwnedFd::from(socket)))
             .env("WAYLAND_SOCKET", "0")
-            .env("WAYLAND_DISPLAY", display)
-            .spawn()
+            .env("WAYLAND_DISPLAY", display);
+        Ok(command)
     }
 
     pub fn enable_session_lock(&mut self) {

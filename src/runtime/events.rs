@@ -28,6 +28,9 @@ impl Compositor {
     fn next_timeout(&self, now: Instant) -> Option<Duration> {
         [
             self.sleep.timeout(now, self.session.sleep_requested),
+            self.locker
+                .as_ref()
+                .and_then(|l| l.timeout(now, &self.server)),
             #[cfg(feature = "phone")]
             match &self.backend {
                 Backend::Phone(phone) => phone.timeout(now),
@@ -46,7 +49,9 @@ impl Compositor {
             ),
             self.shell.hold_wait(now),
             self.probes.capture.as_ref().map(|_| Duration::from_secs(1)),
-            slint::platform::duration_until_next_timer_update(),
+            (!self.shell.locked)
+                .then(slint::platform::duration_until_next_timer_update)
+                .flatten(),
             self.notices.timeout(),
             self.shell
                 .router
@@ -90,6 +95,13 @@ impl Compositor {
                 &mut self.output.forced_rotation,
                 &mut self.bar,
             );
+        }
+        if std::mem::take(&mut self.shell.lock_requested)
+            && self.locker.is_some()
+            && !self.server.lock.held()
+        {
+            self.server.seal();
+            self.sync_lock(false);
         }
         self.update_power();
         self.route_events()
@@ -253,20 +265,32 @@ impl Compositor {
             None => {}
         }
     }
-    pub(super) fn dispatch_clients(&mut self) -> Result<()> {
-        self.server.accept(&self.listener)?;
-        self.display.dispatch_clients(&mut self.server)?;
-        if self.shell.locked != self.server.lock.held() {
+    fn sync_lock(&mut self, lost: bool) {
+        if lost || self.shell.locked != self.server.lock.held() {
             self.bar.reset_settings();
             self.bar.invalidate_settings();
             self.shell.opening = None;
             self.scene.invalidate();
             self.shell.cancel(Instant::now());
             self.shell.router.events.clear();
+            self.shell.router.access.clear();
+            self.shell.router.volume_key = None;
+            self.shell.volume_until = None;
+            self.bar.actions.borrow_mut().clear();
+            self.shell.notice_actions.clear();
             self.shell.router.reset_client();
             self.shell.locked = self.server.lock.held();
             self.bar.access.update(&self.shell);
             self.scheduler.request(Reason::Output);
+        }
+    }
+    pub(super) fn dispatch_clients(&mut self) -> Result<()> {
+        self.server.accept(&self.listener)?;
+        self.display.dispatch_clients(&mut self.server)?;
+        let lost = self.server.reap_locker();
+        self.sync_lock(lost);
+        if let Some(locker) = &mut self.locker {
+            locker.update(&mut self.server, lost, &self.socket, &self.services);
         }
         self.server.import_buffers(self.backend.renderer());
         self.display.flush_clients()?;

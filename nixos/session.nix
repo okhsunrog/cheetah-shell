@@ -11,6 +11,11 @@ in {
     enable = lib.mkEnableOption "the Cheetah Wayland session on tty1";
     user = lib.mkOption { type = lib.types.str; description = "Local user that owns the session."; };
     package = lib.mkOption { type = lib.types.package; description = "Cheetah shell package."; };
+    locker = lib.mkOption {
+      type = lib.types.nullOr lib.types.path;
+      default = null;
+      description = "Trusted ext-session-lock executable for explicit logind Lock requests. Must run in the foreground and handle authentication.";
+    };
     layerClients = lib.mkOption {
       type = lib.types.listOf lib.types.path;
       default = [];
@@ -43,6 +48,7 @@ in {
       conflicts = [ "getty@tty1.service" "phosh.service" ];
       environment = {
         LIBSEAT_BACKEND = "logind";
+        CHEETAH_LOCKER = lib.mkIf (cfg.locker != null) (toString cfg.locker);
         CHEETAH_LAYER_CLIENTS = lib.mkIf (cfg.layerClients != []) (lib.concatMapStringsSep ":" toString cfg.layerClients);
         XDG_SESSION_TYPE = "wayland";
         XDG_CURRENT_DESKTOP = "Cheetah";

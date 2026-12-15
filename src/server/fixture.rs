@@ -38,6 +38,10 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 #[derive(Default)]
 struct Client {
     globals: Vec<String>,
+    lock_manager: Option<locking::Manager>,
+    locked: bool,
+    lock_configures: usize,
+    output: Option<wayland_client::protocol::wl_output::WlOutput>,
     contexts: Option<access::Manager>,
     compositor: Option<wl_compositor::WlCompositor>,
     layers: Option<layer_shell::ZwlrLayerShellV1>,
@@ -78,6 +82,8 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Client {
         {
             s.globals.push(interface.clone());
             match interface.as_str() {
+                "ext_session_lock_manager_v1" => s.lock_manager = Some(r.bind(name, 1, q, ())),
+                "wl_output" => s.output = Some(r.bind(name, 2, q, ())),
                 "wp_security_context_manager_v1" => s.contexts = Some(r.bind(name, 1, q, ())),
                 "wl_compositor" => {
                     let compositor = r.bind::<wl_compositor::WlCompositor, _, _>(name, 1, q, ());
@@ -674,3 +680,4 @@ fn rotation_waits_for_keyboard_and_application_commits() {
 }
 
 mod access;
+mod locking;

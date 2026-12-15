@@ -1,6 +1,7 @@
 //! Lifetime and ordering of the single-output compositor.
 mod events;
 mod frame;
+mod locker;
 mod output;
 mod probes;
 mod submit;
@@ -55,6 +56,7 @@ pub struct Compositor {
     session: session::Session,
     notices: notifications::Hub,
     sleep: sleep::ManualSleep,
+    locker: Option<locker::Locker>,
     #[cfg(feature = "phone")]
     feedback: Option<haptics::Haptics>,
     covered: bool,
@@ -101,6 +103,7 @@ impl Compositor {
         let events = EventLoop::try_new()?;
         let handle = events.handle();
         let services = crate::services::Services::new(&handle)?;
+        let locker = locker::Locker::new(native, &handle, &services)?;
         let monitor = crate::monitor::Monitor::start(&handle, &services)?;
         let frames = presentation::DisplayedScene::default();
         let mut backend = if test_mode {
@@ -269,6 +272,7 @@ impl Compositor {
             covered: false,
             start,
             monitor,
+            locker,
             scheduler,
             frames,
             output,

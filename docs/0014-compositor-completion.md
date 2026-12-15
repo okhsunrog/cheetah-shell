@@ -16,7 +16,7 @@ easy to experiment with instead of freezing a complete reference UX.
   private clients can create layers, lock the session or inject keyboard
   input. Support security-context-v1 with no nesting. Test real registries
   and listener lifetime.
-- [ ] **Session lock.** Confirm a protected frame only on completion.
+- [x] **Session lock.** Confirm a protected frame only on completion.
   After locker loss stay protected, revoke input and allow a fresh trusted
   instance to recover. Keep the optional swipe cover independent.
 - [ ] **Protocol and seat.** Separate protocol adapters from topology,

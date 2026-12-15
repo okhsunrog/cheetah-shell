@@ -1,4 +1,5 @@
-use crate::server::Server;
+use crate::{scheduler::Reason, server::Server};
+use smithay::reexports::wayland_protocols::ext::session_lock::v1::server::ext_session_lock_v1::ExtSessionLockV1;
 use smithay::{
     backend::renderer::{
         Color32F, Frame, Renderer,
@@ -17,15 +18,33 @@ use smithay::{
     },
 };
 #[derive(Default)]
+enum Phase {
+    #[default]
+    Open,
+    // Render black while waiting for the first locker or its replacement.
+    Sealed,
+    Owned(ExtSessionLockV1),
+}
+
+#[derive(Default)]
 pub struct Lock {
-    owner: Option<ClientId>,
+    phase: Phase,
     confirmation: Option<SessionLocker>,
     submitted: Option<crate::presentation::FrameId>,
     surface: Option<LockSurface>,
 }
 impl Lock {
     pub fn held(&self) -> bool {
-        self.owner.is_some()
+        !matches!(self.phase, Phase::Open)
+    }
+    pub fn needs_locker(&self) -> bool {
+        matches!(self.phase, Phase::Sealed)
+    }
+    fn owner(&self) -> Option<ClientId> {
+        match &self.phase {
+            Phase::Owned(lock) => lock.client().map(|client| client.id()),
+            _ => None,
+        }
     }
     pub fn surface(&self) -> Option<&WlSurface> {
         self.surface
@@ -47,6 +66,7 @@ impl Lock {
     pub fn confirm_shown(&mut self, shown: Option<crate::presentation::FrameId>) {
         if self.submitted.is_some()
             && self.submitted == shown
+            && matches!(&self.phase, Phase::Owned(owner) if owner.is_alive())
             && let Some(lock) = self.confirmation.take()
         {
             lock.lock();
@@ -77,43 +97,76 @@ impl Lock {
         Ok(frame.finish()?)
     }
 }
+impl Server {
+    pub fn seal(&mut self) {
+        self.lock = Lock {
+            phase: Phase::Sealed,
+            ..Lock::default()
+        };
+        self.activation_target = None;
+        self.activation.retain_tokens(|_, _| false);
+        self.clear_focus();
+        self.requests.request(Reason::Output);
+    }
+
+    /// A locker can disappear before or after confirmation. Neither case
+    /// allows a desktop frame or delivery of the previous owner's input.
+    pub fn reap_locker(&mut self) -> bool {
+        if matches!(&self.lock.phase, Phase::Owned(owner) if !owner.is_alive()) {
+            self.seal();
+            return true;
+        }
+        false
+    }
+}
 impl SessionLockHandler for Server {
     fn lock_state(&mut self) -> &mut SessionLockManagerState {
         self.lock_manager.as_mut().expect("lock global enabled")
     }
     fn lock(&mut self, confirmation: SessionLocker) {
-        if self.lock.held() {
+        if matches!(self.lock.phase, Phase::Owned(_)) {
             return;
         }
-        let Some(owner) = confirmation.ext_session_lock().client() else {
+        let owner = confirmation.ext_session_lock().clone();
+        if !owner.is_alive() {
             return;
-        };
-        self.lock.owner = Some(owner.id());
+        }
+        self.seal();
+        self.lock.phase = Phase::Owned(owner);
         self.lock.confirmation = Some(confirmation);
-        self.activation_target = None;
-        self.clear_focus();
-        self.requests.request(crate::scheduler::Reason::Output);
     }
     fn new_surface(&mut self, surface: LockSurface, _: WlOutput) {
-        if surface.wl_surface().client().map(|c| c.id()) != self.lock.owner || !self.lock.held() {
+        let Some(owner) = self.lock.owner() else {
+            return;
+        };
+        if surface
+            .wl_surface()
+            .client()
+            .is_none_or(|c| c.id() != owner)
+        {
             return;
         }
         self.lock.surface = Some(surface.clone());
         if let Some(panel) = self.panel {
-            self.lock
-                .configure(panel.output_size, panel.pixels_per_logical);
+            // Smithay sends the initial configure after this handler returns.
+            let size = panel
+                .output_size
+                .to_f64()
+                .to_logical(panel.pixels_per_logical)
+                .to_i32_round::<u32>();
+            surface.with_pending_state(|s| s.size = Some(size));
         }
         self.seat_handle.get_keyboard().unwrap().set_focus(
             self,
             Some(surface.wl_surface().clone()),
             SERIAL_COUNTER.next_serial(),
         );
-        self.requests.request(crate::scheduler::Reason::Output);
+        self.requests.request(Reason::Output);
     }
     fn unlock(&mut self) {
         self.lock = Default::default();
         self.clear_focus();
-        self.requests.request(crate::scheduler::Reason::Output);
+        self.requests.request(Reason::Output);
     }
 }
 smithay::delegate_session_lock!(Server);

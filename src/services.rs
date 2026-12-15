@@ -86,6 +86,10 @@ impl Services {
         })
     }
 
+    pub fn system_bus(&self) -> SystemBus {
+        self.bus.clone()
+    }
+
     pub fn save_display(&self, value: String) {
         if let Some(tx) = &self.display
             && tx.send(value).is_err()
@@ -125,6 +129,20 @@ impl Drop for Services {
             let _ = worker.join();
         }
     }
+}
+
+// Even launching an executable can block on filesystem access. Register
+// its child with Tokio so exit notification never depends on a frame tick.
+pub async fn spawn_process(
+    command: std::process::Command,
+    managed: bool,
+) -> Result<tokio::process::Child> {
+    Ok(tokio::task::spawn_blocking(move || {
+        tokio::process::Command::from(command)
+            .kill_on_drop(managed)
+            .spawn()
+    })
+    .await??)
 }
 
 #[cfg(test)]

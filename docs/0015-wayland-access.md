@@ -44,3 +44,31 @@ directly must be configured here.
 the actual registry for each role and the lifetime of a restricted
 listener. The optional Squeekboard test requires a private session bus.
 It uses a socket pair and a deliberately nonexistent display name.
+
+## Optional session lock
+
+Set `services.cheetah-shell.locker` to an absolute, trusted foreground
+locker executable with authentication configured for the session user.
+For arguments use a wrapper that ends in `exec`. The service sets
+`CHEETAH_LOCKER`. The default is unset and provides no authentication.
+The built-in swipe cover is independent. Power and manual sleep behavior
+are unchanged.
+
+The native [supervisor](../src/runtime/locker.rs) subscribes to
+[logind](https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.login1.html)
+for the session containing the compositor PID. An explicit Lock request
+switches to protected output and clears desktop focus before starting
+the helper. An Unlock signal cannot release the Wayland lock.
+
+The [protocol owner](../src/lock.rs) receives the
+[locked event](https://wayland.app/protocols/ext-session-lock-v1) after
+the matching protected frame completes. If the owner disappears before
+or after confirmation, the next scene is black and input is revoked.
+A replacement gets a fresh connection and must wait for its own protected
+frame. Only the current confirmed locker can unlock the session.
+
+The helper has ten seconds to bind and request the lock. Retry delay
+starts at 250 ms and doubles up to fifteen seconds. A broken or missing
+locker can therefore leave the session black indefinitely. Verify the
+helper and authentication on a development session before enabling this
+option. The supervisor cannot recover a live but unresponsive owner.
