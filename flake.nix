@@ -64,6 +64,11 @@
           buildFeatures = [ "phone" ];
           buildInputs = graphics;
           nativeBuildInputs = [ toolchain.pkg-config toolchain.makeWrapper ];
+          # The in-process fixtures use wayland-client's dlopen backend.
+          # The program wrapper is installed only after the check phase.
+          preCheck = ''
+            export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath [ pkgs.wayland ]}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          '';
           postFixup = ''
             wrapProgram "$out/bin/cheetah-shell" --prefix LD_LIBRARY_PATH : "${pkgs.lib.makeLibraryPath graphics}"
           '';
