@@ -89,3 +89,18 @@ normal focus change. Clearing the seat at display blank or lock entry
 also invalidates those tokens. Tests in
 [the Wayland fixture](../src/server/fixture/activation.rs) issue and
 redeem tokens over the actual protocol.
+
+## Keyboard interactivity
+
+Only the top and overlay planes can take keyboard focus. The frontmost
+displayed exclusive layer wins. An on-demand layer takes focus after
+a pointer press or first touch on that layer. Pressing the application
+returns keyboard focus. A passive keyboard receives its native touch
+sequence above the drawer without stealing the editor's keys. Edge
+gestures inside a panel cannot send Back to an application underneath.
+
+A new layer must be in the displayed snapshot and still be mapped before
+it can receive keys. Removal or withdrawal of keyboard interactivity
+revokes focus immediately. A press on a stale panel is consumed. The
+session lock, cover and shade take precedence. Layer focus can change
+without replacing the active task or cancelling the initiating touch.

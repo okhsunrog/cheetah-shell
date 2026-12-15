@@ -18,7 +18,7 @@ use smithay::{
         RegionAttributes, SurfaceAttributes, SurfaceData, TraversalAction,
         with_surface_tree_downward,
     },
-    wayland::shell::wlr_layer::Layer,
+    wayland::shell::wlr_layer::{KeyboardInteractivity, Layer},
 };
 
 type LogicalPoint = Point<f64, Logical>;
@@ -193,6 +193,7 @@ impl<S> Window<S> {
 }
 
 pub struct LayerTree<S> {
+    keyboard: KeyboardInteractivity,
     coords: Coordinates,
     nodes: Vec<Node<S>>,
     trees: Vec<S>,
@@ -251,6 +252,49 @@ impl<S: PartialEq> SceneSnapshot<S> {
                     && a.placement == b.placement
                     && nodes(&a.nodes, &b.nodes)
             })
+    }
+
+    pub fn upper_layer_for(&self, surface: &S) -> Option<(&S, KeyboardInteractivity)> {
+        if !matches!(self.access, Access::Desktop(_)) {
+            return None;
+        }
+        let layer = self
+            .above
+            .iter()
+            .find(|l| l.nodes.iter().any(|n| &n.surface == surface))?;
+        Some((layer.trees.last()?, layer.keyboard))
+    }
+
+    pub fn layer_keyboard(
+        &self,
+        selected: Option<&S>,
+        allowed: impl Fn(&S, KeyboardInteractivity) -> bool,
+    ) -> Option<&S> {
+        if !matches!(self.access, Access::Desktop(_)) {
+            return None;
+        }
+        let mut requested = None;
+        for layer in &self.above {
+            let Some(root) = layer.trees.last() else {
+                continue;
+            };
+            match layer.keyboard {
+                KeyboardInteractivity::Exclusive if allowed(root, layer.keyboard) => {
+                    return Some(root);
+                }
+                KeyboardInteractivity::OnDemand
+                    if Some(root) == selected && allowed(root, layer.keyboard) =>
+                {
+                    requested = Some(root)
+                }
+                _ => {}
+            }
+        }
+        requested
+    }
+
+    pub fn upper_layer_hit(&self, point: PixelPoint) -> bool {
+        matches!(self.access, Access::Desktop(_)) && self.layer_at(point).is_some()
     }
 
     fn layer_at(&self, point: PixelPoint) -> Option<(Coordinates, &Node<S>)> {
@@ -445,6 +489,7 @@ impl SceneSnapshot {
                     _ => &mut scene.below,
                 };
                 stack.push(LayerTree {
+                    keyboard: layer.keyboard,
                     coords,
                     nodes,
                     trees,

@@ -33,6 +33,7 @@ pub struct ShellState {
     pub requests: Requests,
     #[cfg(feature = "phone")]
     pub presented: Option<(Instant, Option<Instant>)>,
+    pub layer_focus: Option<WlSurface>,
     pub editing: bool,
     pub locked: bool,
     pub lock_requested: bool,
@@ -73,6 +74,7 @@ impl ShellState {
             requests: Requests::default(),
             #[cfg(feature = "phone")]
             presented: None,
+            layer_focus: None,
             editing: false,
             locked: false,
             lock_requested: false,

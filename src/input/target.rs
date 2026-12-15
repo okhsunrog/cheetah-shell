@@ -35,6 +35,7 @@ pub(super) enum Target {
     SettingsEdge,
     Settings,
     Client,
+    Layer,
     Navigation {
         tap: bool,
         binding: CardBinding,
@@ -104,6 +105,17 @@ impl ShellState {
         let bottom = p[1] >= self.handle_top;
         if side_bar && !(0. ..=1.).contains(&p[0]) {
             return Target::SideBar;
+        }
+        // Upper layers are painted above the drawer and card controls.
+        // Status, the shade and the navigation handle remain on top.
+        if shade_pos == 0.
+            && !self.shade.engaged()
+            && !self.on_handle(p)
+            && !self.top_shade_edge(p)
+            && let (Some(shown), Some(frame)) = (&shown, frame)
+            && shown.upper_layer_hit(frame.pixel(p))
+        {
+            return Target::Layer;
         }
         if bottom && (drawer_pos > 0. || shade_pos > 0.) {
             let shade = shade_pos > 0.;

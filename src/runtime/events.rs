@@ -104,6 +104,7 @@ impl Compositor {
             self.sync_lock(false);
         }
         self.update_power();
+        self.sync_layer_focus();
         self.route_events()
     }
     fn update_power(&mut self) {
@@ -263,6 +264,11 @@ impl Compositor {
             None => {}
         }
     }
+    pub(super) fn sync_layer_focus(&mut self) {
+        self.server
+            .sync_layer_focus(&mut self.shell, self.start.elapsed().as_millis() as u32);
+    }
+
     fn sync_lock(&mut self, lost: bool) {
         if lost || self.shell.locked != self.server.lock.held() {
             self.bar.reset_settings();
@@ -290,6 +296,7 @@ impl Compositor {
         }
         let lost = self.server.reap_locker();
         self.sync_lock(lost);
+        self.sync_layer_focus();
         if let Some(locker) = &mut self.locker {
             locker.update(&mut self.server, lost, &self.socket, &self.services);
         }

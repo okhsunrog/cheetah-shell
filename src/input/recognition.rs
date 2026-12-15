@@ -9,8 +9,8 @@ pub(super) fn inward(start: [f64; 2], p: [f64; 2]) -> bool {
 
 pub(super) struct Back([f64; 2]);
 impl Back {
-    pub fn begin(p: [f64; 2], locked: bool) -> Option<Self> {
-        (!locked && at_edge(p)).then_some(Self(p))
+    pub fn begin(p: [f64; 2], suppress_back: bool) -> Option<Self> {
+        (!suppress_back && at_edge(p)).then_some(Self(p))
     }
 
     /// A vertical scroll permanently gives the sequence to the client.

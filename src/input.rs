@@ -381,7 +381,7 @@ impl ShellState {
                     .push(ShellEvent::SettingsTouch(p, TouchPhase::Started, now));
                 Contact::Settings
             }
-            Target::Client => {
+            Target::Client | Target::Layer => {
                 self.router.client_events.extend([
                     ClientEvent::Motion(p),
                     ClientEvent::Button(ButtonState::Pressed),
@@ -605,10 +605,11 @@ impl ShellState {
             Touch::Down(_, p) if !self.router.touching() && !self.locked => self.press_target(p),
             _ => Target::Blocked,
         };
-        let client = self.locked || matches!(target, Target::Client);
+        let protected = self.locked || matches!(target, Target::Layer);
+        let client = protected || matches!(target, Target::Client);
         match self
             .router
-            .route(sample, client, self.locked, (us / 1000) as u32)
+            .route(sample, client, protected, (us / 1000) as u32)
         {
             Dispatch::Down(p) => {
                 self.router.pointer = p;
@@ -667,7 +668,10 @@ impl ShellState {
         let target = self.keyboard_target();
         if matches!(
             target,
-            KeyboardTarget::Application | KeyboardTarget::Editor | KeyboardTarget::Lock
+            KeyboardTarget::Application
+                | KeyboardTarget::Editor
+                | KeyboardTarget::Layer
+                | KeyboardTarget::Lock
         ) || state == KeyState::Released
         {
             self.router.forward_key(code, state, time);

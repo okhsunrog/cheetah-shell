@@ -100,7 +100,7 @@ impl InputRouter {
         &mut self,
         sample: Touch,
         client: bool,
-        locked: bool,
+        suppress_back: bool,
         time: u32,
     ) -> Dispatch {
         match sample {
@@ -114,7 +114,7 @@ impl InputRouter {
                     Sequence::Idle => {
                         self.sequence = Sequence::Client {
                             slots: vec![slot],
-                            back: super::recognition::Back::begin(p, locked),
+                            back: super::recognition::Back::begin(p, suppress_back),
                         };
                     }
                     Sequence::Client { slots, back } if !slots.contains(&slot) => {

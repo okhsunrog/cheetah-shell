@@ -106,7 +106,13 @@ impl Server {
         } else {
             self.active.as_ref()
         };
-        shown.input_at(root, self.lock.held(), pixel)
+        let (coords, hit) = shown.input_at(root, self.lock.held(), pixel)?;
+        let hit = hit.filter(|(target, _)| {
+            shown
+                .upper_layer_for(target)
+                .is_none_or(|(root, _)| self.live_layer(root))
+        });
+        Some((coords, hit))
     }
 
     fn key(
@@ -155,6 +161,9 @@ impl Server {
                         }
                     }
                     let Some(focus) = focus else { return };
+                    if self.touch_route.is_none() {
+                        self.select_layer(Some(&focus.0));
+                    }
                     self.note_press(serial, Some(&focus.0));
                     let route = self.touch_route.get_or_insert_with(|| TouchRoute {
                         coords,
@@ -276,7 +285,9 @@ impl Server {
             }
             ClientEvent::Button(state) => {
                 if state == smithay::backend::input::ButtonState::Pressed {
-                    self.note_press(serial, pointer.current_focus().as_ref());
+                    let focus = pointer.current_focus();
+                    self.select_layer(focus.as_ref());
+                    self.note_press(serial, focus.as_ref());
                 }
                 pointer.button(
                     self,
@@ -292,6 +303,16 @@ impl Server {
         pointer.frame(self);
     }
     pub fn apply_focus(&mut self, plan: &crate::focus::FocusPlan, time: u32) -> bool {
+        self.set_focus(plan, time, false)
+    }
+    // A keyboard-only transition triggered by a layer press preserves the
+    // initiating pointer/touch route. Task and shell transitions revoke it.
+    pub(super) fn set_focus(
+        &mut self,
+        plan: &crate::focus::FocusPlan,
+        time: u32,
+        keyboard_only: bool,
+    ) -> bool {
         let active = plan.active.as_ref();
         let focus = plan.keyboard.clone();
         if self.lock.held() || (self.active.as_ref() == active && self.focus == focus) {
@@ -299,8 +320,11 @@ impl Server {
         }
         self.revoke_activation(false);
         self.dismiss_popups();
-        self.client_event(ClientEvent::Leave, time);
-        self.cancel_touch();
+        let revoke = !keyboard_only || self.active.as_ref() != active;
+        if revoke {
+            self.client_event(ClientEvent::Leave, time);
+            self.cancel_touch();
+        }
         self.active = active.cloned();
         self.focus = focus.clone();
         self.seat_handle.get_keyboard().unwrap().set_focus(
@@ -330,7 +354,7 @@ impl Server {
                 top.send_pending_configure();
             }
         }
-        true
+        revoke
     }
 }
 impl SelectionHandler for Server {

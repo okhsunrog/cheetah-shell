@@ -129,6 +129,7 @@ fn layer_capture_cannot_redirect_a_contact_or_leak_through_lock() {
     let mut scene = scene(Some(1));
     let (grab, _) = scene.target(Some(&1), false, point).unwrap();
     scene.above.push(LayerTree {
+        keyboard: Default::default(),
         coords: Coordinates {
             origin: (50, 100).into(),
             scale: 2.5,
@@ -164,6 +165,7 @@ fn direct_requires_a_single_interactive_root_without_overlay() {
     assert_eq!(scene.scanout_candidate(), None); // popup
     scene.windows[0].trees.pop();
     scene.above.push(LayerTree {
+        keyboard: Default::default(),
         coords: Coordinates::unscaled(),
         nodes: window().nodes,
         trees: vec![3],

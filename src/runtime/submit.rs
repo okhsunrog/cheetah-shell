@@ -38,6 +38,7 @@ impl Compositor {
             locked,
             self.backend.refresh(),
         ) else {
+            self.sync_layer_focus();
             if self.scheduler.take_callbacks(Instant::now()) {
                 snapshot.send_callbacks(self.start.elapsed());
             }
@@ -60,6 +61,7 @@ impl Compositor {
             .submitted(frame.started, Instant::now(), path);
         if !self.output.native {
             assert!(self.frames.borrow_mut().complete(id));
+            self.sync_layer_focus();
             self.bar.access.update(&self.shell);
             self.server.update_inhibitors();
         }

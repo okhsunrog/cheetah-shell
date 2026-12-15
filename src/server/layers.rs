@@ -11,7 +11,7 @@ use smithay::{
         compositor::with_states,
         input_method::{InputMethodHandler, PopupSurface},
         shell::wlr_layer::{
-            Anchor, ExclusiveZone, Layer, LayerSurface as ProtocolLayer,
+            Anchor, ExclusiveZone, KeyboardInteractivity, Layer, LayerSurface as ProtocolLayer,
             LayerSurfaceCachedState as Spec, WlrLayerShellHandler, WlrLayerShellState,
         },
     },
@@ -36,6 +36,7 @@ struct Entry {
 pub(crate) struct Placement {
     pub root: WlSurface,
     pub plane: Layer,
+    pub keyboard: KeyboardInteractivity,
     pub origin: Point<i32, Logical>,
 }
 
@@ -45,6 +46,7 @@ pub(super) struct Stack {
     placements: Vec<Placement>,
     output: Option<Area>,
     usable: Area,
+    selected: Option<WlSurface>,
 }
 
 // Exactly one edge, optionally with both perpendicular edges. Corners,
@@ -158,6 +160,74 @@ impl WlrLayerShellHandler for Server {
 }
 
 impl Server {
+    pub(super) fn live_layer(&self, root: &WlSurface) -> bool {
+        self.stack.entries.iter().any(|e| {
+            e.mapped.is_some()
+                && e.surface.alive()
+                && matches!(e.spec.layer, Layer::Top | Layer::Overlay)
+                && e.surface.wl_surface() == root
+        })
+    }
+
+    pub(super) fn select_layer(&mut self, hit: Option<&WlSurface>) {
+        let frames = self.frames.borrow();
+        let layer = hit.and_then(|s| frames.shown()?.upper_layer_for(s));
+        match layer {
+            Some((root, KeyboardInteractivity::OnDemand)) => {
+                self.stack.selected = Some(root.clone())
+            }
+            // A passive OSK must not take keyboard focus from its editor.
+            Some(_) => (),
+            None => self.stack.selected = None,
+        }
+    }
+
+    /// The current protocol state can revoke access immediately. New access
+    /// requires the matching layer to have reached a displayed frame.
+    pub fn sync_layer_focus(&mut self, shell: &mut crate::state::ShellState, time: u32) {
+        let blocked = self.lock.held()
+            || shell.dark
+            || shell.covered
+            || shell.shade.engaged()
+            || shell.cards.selected.is_some()
+            || shell.opening.is_some();
+        let visible = |surface: &WlSurface, mode| {
+            self.stack.entries.iter().any(|entry| {
+                entry.mapped.is_some()
+                    && entry.surface.alive()
+                    && entry.surface.wl_surface() == surface
+                    && matches!(entry.spec.layer, Layer::Top | Layer::Overlay)
+                    && entry.spec.keyboard_interactivity == mode
+            })
+        };
+        if blocked
+            || self
+                .stack
+                .selected
+                .as_ref()
+                .is_some_and(|s| !visible(s, KeyboardInteractivity::OnDemand))
+        {
+            self.stack.selected = None;
+        }
+        let next = if blocked {
+            None
+        } else {
+            self.frames
+                .borrow()
+                .shown()
+                .and_then(|s| s.layer_keyboard(self.stack.selected.as_ref(), visible))
+                .cloned()
+        };
+        if next == shell.layer_focus {
+            return;
+        }
+        shell.layer_focus = next;
+        let plan = shell.focus_plan(self.dialogs(), self.editor_surface.as_ref());
+        if self.set_focus(&plan, time, !blocked) {
+            shell.router.forget_client_touch();
+        }
+    }
+
     pub fn placed_layers(&self) -> &[Placement] {
         &self.stack.placements
     }
@@ -271,6 +341,7 @@ impl Server {
                         self.stack.placements.push(Placement {
                             root: root.clone(),
                             plane,
+                            keyboard: spec.keyboard_interactivity,
                             origin,
                         });
                         if let Some((edge, amount)) = edge {

@@ -9,6 +9,7 @@ pub enum KeyboardTarget {
     Lock,
     Shell,
     Editor,
+    Layer,
     Application,
 }
 
@@ -34,6 +35,9 @@ impl ShellState {
         if self.shade.engaged() || self.cards.selected.is_some() {
             return Shell;
         }
+        if self.layer_focus.is_some() {
+            return Layer;
+        }
         if self.drawer.engaged() || self.settings_active() {
             if self.editing && (self.drawer.position >= 0.99 || self.settings_active()) {
                 return Editor;
@@ -58,6 +62,7 @@ impl ShellState {
                 active.map(|root| dialogs.get(root).and_then(|d| d.last()).unwrap_or(root))
             }
             KeyboardTarget::Editor => editor,
+            KeyboardTarget::Layer => self.layer_focus.as_ref(),
             _ => None,
         };
         FocusPlan {
