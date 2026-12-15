@@ -155,11 +155,23 @@ impl Control {
             return;
         };
         let args: Vec<_> = req.command.split_ascii_whitespace().collect();
+        if args == ["quit"] {
+            // The listener closes the channel only after sending this
+            // reply. Do not create a final, spurious output transaction.
+            let _ = req.reply.send(Reply::Text("{}".into()));
+            return;
+        }
         if matches!(args.as_slice(), ["inspect", "timeline" | "stats"]) {
-            let reply=timings.map_or_else(||"ERR frame recording not enabled".to_string(),|report|{
-                if args[1]=="stats" {serde_json::json!({"frame":frame_id(input),"totals":report.totals,"gpu_timer":report.gpu_timer}).to_string()}
-                else {serde_json::to_string(report).unwrap()}
-            });
+            let reply = match timings {
+                None => "ERR frame recording not enabled".to_owned(),
+                Some(report) if args[1] == "stats" => serde_json::json!({
+                    "frame":frame_id(input),
+                    "totals":report.totals,
+                    "gpu_timer":report.gpu_timer,
+                })
+                .to_string(),
+                Some(report) => serde_json::to_string(report).unwrap(),
+            };
             let _ = req.reply.send(Reply::Text(reply));
             return;
         }
@@ -244,8 +256,7 @@ impl Control {
             | [
                 "inspect",
                 "focus" | "tasks" | "scene" | "textures" | "gesture" | "surfaces",
-            ]
-            | ["quit"] => {}
+            ] => {}
             ["overlay", mode] => {
                 input.playground.as_mut().unwrap().overlay = super::diagnostics::Mode::parse(mode)?
             }

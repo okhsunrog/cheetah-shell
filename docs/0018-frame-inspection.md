@@ -105,3 +105,30 @@ the test output, `CHEETAH_TRACE_FRAMES=1` enables numeric `cheetah-timing`
 records on the nested or native backend. No test socket is required for
 tracing. The scheduler continues to use the native fence and presentation
 timestamps independently of the optional GL queries.
+
+## Self-contained browser report
+
+```sh
+# While a test session is running
+"$ctl" timeline frames.html
+"$ctl" inspect timeline >frames.json
+# After the session, with just the saved JSON or one trace log
+"$ctl" timeline from-json.html --json frames.json
+"$ctl" timeline from-log.html --log session.log
+```
+
+Open the file locally. Choose a frame or use the arrow keys to see its
+phases, reasons, timestamps and area. In each row the upper bar stacks
+wall time on the compositor thread. The lower bar measures only GPU duration
+and starts at zero for comparison. Where present, a dot marks fence readiness
+and a diamond marks DRM completion relative to the start of preparation.
+The dashed line is that row's nominal period. The default scale spans two
+median periods. Fit all expands the scale to include outliers. The filter
+selects submissions exceeding a period on either lane and rejected requests.
+
+The report has no runtime dependencies. The parser accepts ordered events
+from a single session. It embeds only the known numeric and enum fields.
+It excludes unrelated log lines and unknown JSON fields. Totals cover the
+entire recording. Percentiles use the retained successful rows and include
+startup and any diagnostic overlays. The language switch selects Russian
+or English and the colour scheme follows the browser.

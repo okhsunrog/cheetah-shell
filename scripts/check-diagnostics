@@ -89,7 +89,12 @@ jq -e --slurpfile stats "$artifacts/stats.json" '
     (.frames | any(.repair_px == 1440*144)) and
     (if .gpu_timer then (.frames|any(.gpu_ns!=null)) else (.frames|all(.gpu_ns==null)) end)
 ' "$artifacts/timeline.json"
+ctl timeline "$artifacts/frames.html"
+ctl timeline "$artifacts/from-json.html" --json "$artifacts/timeline.json"
+cmp "$artifacts/frames.html" "$artifacts/from-json.html"
 ctl quit >/dev/null
 wait "$pid"
+ctl timeline "$artifacts/from-log.html" --log "$artifacts/session.log"
+cmp "$artifacts/frames.html" "$artifacts/from-log.html"
 pid=
 echo 'Surface identity, hit tests, overlays, partial repair and observational screenshots verified.'

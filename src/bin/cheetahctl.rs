@@ -2,6 +2,8 @@
 use cheetah_shell::control_path;
 #[path = "cheetahctl/replay.rs"]
 mod replay;
+#[path = "cheetahctl/timeline.rs"]
+mod timeline;
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     io::{Read, Write},
@@ -9,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-const HELP: &str = "cheetahctl (requires cheetah-shell --test-mode)
+const HELP: &str = "cheetahctl (live commands require cheetah-shell --test-mode)
   inspect [focus|tasks|scene|surfaces|textures|gesture|damage|stats|timeline]      JSON state
   inspect hit X Y                   first contact and local coordinates
   overlay off|hit|surfaces|damage
@@ -23,6 +25,7 @@ const HELP: &str = "cheetahctl (requires cheetah-shell --test-mode)
   pointer move X Y | pointer down|up | pointer scroll DY
   key EVDEV_CODE                  press and release
   record start | record stop FILE.json | replay FILE.json
+  timeline FILE.html [--log SESSION.log | --json TIMELINE.json]
   screenshot FILE.png | quit
 Coordinates are physical pixels in the current orientation.";
 
@@ -35,6 +38,9 @@ fn main() -> Result<()> {
     if command == "-h" || command == "--help" {
         println!("{HELP}");
         return Ok(());
+    }
+    if command == "timeline" {
+        return timeline::export(args);
     }
     if command == "replay" {
         let path = args.next().context("missing recording path")?;

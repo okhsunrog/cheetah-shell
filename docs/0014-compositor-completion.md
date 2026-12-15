@@ -35,7 +35,7 @@ easy to experiment with instead of freezing a complete reference UX.
   which committed surfaces a frame uses. Check callbacks, presentation,
   input-only changes, lock frames and delayed or rejected output. Exercise
   hidden commits, viewport and subsurface changes and layout deadlines.
-- [ ] **Reproduction and inspection.** Expose surface trees, hit regions,
+- [x] **Reproduction and inspection.** Expose surface trees, hit regions,
   damage and timing evidence. Record and replay timed input in test mode,
   excluding text, keys and buffers. Support tuning gesture physics in a
   running test session. Keep test control out of the native session.

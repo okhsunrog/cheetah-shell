@@ -1,0 +1,337 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>Cheetah · Frame timeline</title>
+<style>
+:root {
+    color-scheme: light;
+    --paper:#f6fafb; --panel:#e4eff0; --ink:#13313b; --secondary:#4d666e;
+    --rule:#c5d6d9; --active:#cceae5; --focus:#046559;
+    --prepare:#108273; --render:#2976bb; --submit:#8554b2; --gpu:#bd7010; --alert:#a53621;
+    --digits:"Iosevka", "JetBrains Mono", ui-monospace, monospace;
+    font: 15px/1.45 "Noto Sans", Cantarell, system-ui, sans-serif;
+    background:var(--paper); color:var(--ink);
+}
+@media (prefers-color-scheme:dark) {
+    :root {
+        color-scheme:dark;
+        --paper:#15252c; --panel:#20363c; --ink:#e7f2ef; --secondary:#a5bdc0;
+        --rule:#385259; --active:#214a4b; --focus:#a7e6db;
+        --prepare:#57cfb7; --render:#70b9ef; --submit:#c2a2eb; --gpu:#edab56; --alert:#ffac98;
+    }
+}
+* {box-sizing:border-box}
+body {max-width:1512px; margin:auto; padding:24px clamp(16px,3vw,48px)}
+button,select{font:inherit;color:inherit;cursor:pointer;background:var(--paper)}
+:focus-visible {outline:3px solid var(--focus);outline-offset:2px}
+header,.toolbar,.title,nav,.legend,.measure,.counts {display:flex;align-items:center;gap:12px}
+header,.toolbar,.measure {justify-content:space-between}
+header {padding-bottom:18px;border-bottom:1px solid var(--rule)}
+h1,h2,p {margin:0}
+h1 {font-size:clamp(20px,2.4vw,32px);line-height:1.2;letter-spacing:-.03em}
+h2 {font-size:23px;line-height:1.3}
+small,.secondary {font-size:13px;color:var(--secondary)}
+.title svg {width:39px;height:39px;flex-shrink:0}
+nav {gap:6px}
+nav button, select {border:1px solid var(--rule); border-radius:7px; padding:5px 10px; min-height:36px;font-size:14px}
+nav button:hover,select:hover {background:var(--active)}
+button:disabled {opacity:.45;cursor:default}
+.counts {flex-wrap:wrap;gap:4px 20px;font-size:14px;margin:15px 0;color:var(--secondary)}
+.counts b {color:var(--ink);font-weight:600;white-space:nowrap;font-variant-numeric:tabular-nums}
+main {display:grid;grid-template-columns: minmax(0,1fr) clamp(292px,27%,360px);gap:clamp(16px,2.1vw,36px);align-items:start}
+section {min-width:0}
+.toolbar {flex-wrap:wrap;gap:8px;margin-bottom:12px}
+.legend {flex-wrap:wrap;gap:4px 13px;font-size:13px}
+.key {display:inline-flex;gap:5px;align-items:center}
+.key::before {content:"";width:12px;height:7px;border-radius:1px;background:var(--code)}
+.prep {--code:var(--prepare)} .draw {--code:var(--render)} .send {--code:var(--submit)} .gpu {--code:var(--gpu)}
+.reference::before {width:1px;height:13px;border-left:1px dashed var(--secondary)}
+.control {display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:13px}
+.control label {display:flex;align-items:center;gap:4px;cursor:pointer}
+input {accent-color:var(--prepare);width:16px;height:16px}
+#scroll {border-block:1px solid var(--rule);overflow:auto;max-height:max(42vh,calc(100dvh - 228px));scrollbar-gutter:stable;scroll-padding-top:42px}
+.grid {display:grid;grid-template-columns:64px minmax(0,1fr) 92px 92px;align-items:center;gap:9px;padding:0 10px}
+.axis {position:sticky;top:0;z-index:2;height:37px;background:var(--paper);font-size:12px;color:var(--secondary);border-bottom:1px solid var(--rule)}
+.axis>span:nth-last-child(-n+2),.number {text-align:right}
+#ticks {position:relative;height:1.5em}
+#ticks span {position:absolute;top:0;transform:translateX(-50%)}
+#ticks span:first-child {transform:none}
+#ticks span:last-child {transform:translateX(-100%)}
+.row {width:100%;height:43px;border:none;border-bottom:1px solid var(--rule);background:transparent;text-align:left;font:13px var(--digits);position:relative}
+.row[aria-selected="true"] {box-shadow:inset 4px 0 var(--focus);background:var(--active)}
+.row:hover {background:var(--panel)}
+.row:focus-visible {outline-offset:-3px}
+.row .id {font-weight:600;color:var(--secondary);overflow:hidden;text-overflow:ellipsis}
+.row[aria-selected="true"] .id {color:var(--ink)}
+.tracks {position:relative;display:grid;gap:4px;padding-block:11px;background:linear-gradient(to right,var(--rule) 1px, transparent 1px) left/25% 100%}
+.track {display:flex;height:10px;position:relative;overflow:hidden}
+.track.lower {height:5px}
+.track i {background:var(--code);flex:none}
+.tracks .period {position:absolute;top:0;bottom:0;border-left:1px dashed var(--secondary);pointer-events:none}
+.track.cut::after {content:"";position:absolute;inset:0 0 0 auto;width:14px;background:repeating-linear-gradient(-55deg,var(--paper) 0 2px,transparent 2px 5px)}
+.flash {color:var(--alert)}
+.flip {position:absolute;top:4px;width:7px;height:7px;background:var(--ink);transform:translateX(-50%) rotate(45deg)}
+.ready {position:absolute;bottom:4px;width:7px;height:7px;border-radius:50%;background:var(--gpu);transform:translateX(-50%)}
+#empty {padding:2em 0;text-align:center;color:var(--secondary)}
+aside {padding:19px;border-radius:12px;background:var(--panel);font-size:14px}
+.detail {display:flex;justify-content:space-between;align-items:center;gap:10px}
+#path {margin:4px 0 8px;overflow-wrap:anywhere}
+.measure {gap:6px;padding:4px 0;font-variant-numeric:tabular-nums}
+.measure>span:last-child {font:13px var(--digits);white-space:nowrap}
+.measure.strong {font-weight:650}
+hr {height:0;border:0;border-top:1px solid var(--rule);margin:10px 0}
+#note {margin-top:12px}
+#summary {padding:10px 0;display:block}
+@media (max-width:980px) {
+    main {grid-template-columns:minmax(0,1fr)}
+    #scroll {max-height:51vh}
+    aside {max-width:620px;width:100%;justify-self:center}
+}
+@media (max-width:590px) {
+    body {padding:13px}
+    .grid {grid-template-columns:36px minmax(0,1fr) 60px 60px;padding:0 5px;gap:3px}
+    .row {height:41px;font-size:11px}
+    .grid.axis {font-size:11px}
+    .title {gap:6px}
+    .title svg {width:28px}
+    .counts {gap:4px 12px;font-size:12px;margin:10px 0}
+    .legend {gap:4px 9px;font-size:12px}
+    .control {font-size:12px}
+    #ticks span:nth-child(even) {display:none}
+}
+</style>
+<header>
+    <div class="title">
+        <svg viewBox="0 0 40 40" aria-hidden="true">
+            <path fill="var(--prepare)" d="M3 4H34V12H3Z"/>
+            <path fill="var(--render)" d="M3 16H23V24H3Z"/>
+            <path fill="var(--gpu)" d="M3 28H28V35H3Z"/>
+            <path stroke="var(--ink)" stroke-width="2" d="M31 1V39"/>
+        </svg>
+        <h1 id="title"></h1>
+    </div>
+    <nav><button id="lang" type="button"></button></nav>
+</header>
+<div id="counts" class="counts"></div>
+<main>
+<section>
+    <div class="toolbar">
+        <div class="legend" id="legend"></div>
+        <div class="control"><select id="scale"></select><label><input id="slow" type="checkbox"><span id="slowLabel"></span></label></div>
+    </div>
+    <div id="scroll">
+        <div class="grid axis"><span id="idLabel"></span><div id="ticks"></div><span id="cpu"></span><span id="gpu"></span></div>
+        <div id="rows" role="listbox"></div>
+        <div id="empty" hidden></div>
+    </div>
+    <small id="summary"></small>
+</section>
+<aside aria-live="polite">
+    <div class="detail">
+        <h2 id="selected"></h2>
+        <nav><button id="prev" type="button">↑</button><button id="next" type="button">↓</button></nav>
+    </div>
+    <p id="path" class="secondary"></p>
+    <div id="details"></div>
+    <p id="note" class="secondary"></p>
+</aside>
+</main>
+<script type="application/json" id="report">__REPORT__</script>
+<script>
+"use strict";
+const report=JSON.parse(document.getElementById("report").textContent);
+const {frames,totals}=report;
+const byId=id=>document.getElementById(id);
+const make=(tag,cls="",text="")=>{
+    const el=document.createElement(tag);
+    el.className=cls;
+    el.textContent=text;
+    return el;
+};
+let ru=navigator.language.startsWith("ru");
+const t=(en,rus)=>ru?rus:en;
+const ms=n=>n==null?"—":(n/1000).toFixed(2).replace(".",t(".",","));
+const unit=()=>t("ms","мс");
+const duration=n=>n==null?"—":ms(n)+" "+unit();
+const wall=f=>f.prepare_us+f.render_us+f.submit_us;
+const gpu=f=>f.gpu_ns==null?null:f.gpu_ns/1000;
+const period=f=>f.refresh_millihz>0?1e9/f.refresh_millihz:null;
+const long=f=>f.path==="rejected" || (period(f)!=null && Math.max(wall(f),gpu(f)??0)>period(f));
+const pct=(items,p)=>{
+    const a=items.filter(v=>v!=null).sort((a,b)=>a-b);
+    return a.length?a[Math.ceil(a.length*p)-1]:null;
+};
+const labels={
+    headless:["Virtual output","Виртуальный экран"],nested:["Nested window","Вложенное окно"],
+    composed:["KMS composition","Композиция KMS"],direct:["Direct scanout","Прямой вывод"],
+    protected:["Protected frame","Защищённый кадр"],rejected:["Rejected","Отказ"],
+    client:["client","клиент"],shell:["shell","оболочка"],layout:["layout","геометрия"],
+    output:["output","вывод"],animation:["animation","анимация"]
+};
+const label=k=>t(...labels[k]);
+const stages=()=>[["prep",t("Prepare","Подготовка")],["draw",t("Draw","Отрисовка")],
+    ["send",t("Submit","Отправка")],["gpu","GPU"],["reference",t("Period","Период")]];
+let selected=frames.length-1, active=[], limit=16000;
+function describe(){
+    const f=frames[selected], i=active.indexOf(selected);
+    byId("prev").disabled=i<=0;
+    byId("next").disabled=i<0||i+1>=active.length;
+    byId("selected").textContent=t("Frame ","Кадр ")+f.id;
+    byId("path").textContent=label(f.path)+(f.reasons.length?" · "+f.reasons.map(label).join(", "):"");
+    const detail=byId("details");
+    detail.replaceChildren();
+    function line(name,value,cls="",strong=false){
+        const row=make("div",strong?"measure strong":"measure");
+        row.append(make("span",cls?"key "+cls:"",name),make("span","",value));
+        detail.append(row);
+    }
+    const rule=()=>detail.append(make("hr"));
+    line(t("Start","Начало"),duration(f.start_us));
+    if(selected>0) line(t("Since previous start","С прошлого старта"),duration(f.start_us-frames[selected-1].start_us));
+    line(t("Refresh period","Период обновления"),duration(period(f)));
+    rule();
+    line(t("CPU wall time","Время на CPU"),duration(wall(f)),"",true);
+    [f.prepare_us,f.render_us,f.submit_us].forEach((v,j)=>line(stages()[j][1],duration(v),stages()[j][0]));
+    line(t("GPU main pass","Проход GPU"),duration(gpu(f)),"gpu");
+    if(f.path!=="rejected") line(t("Repainted","Перерисовано"),f.output_px?(100*f.repair_px/f.output_px).toFixed(1).replace(".",t(".",","))+"%":"—");
+    if(f.completion){
+        const c=f.completion;
+        rule();
+        line("DRM",String(c.sequence));
+        line(t("● Fence ready","● Сигнал fence"),duration(c.ready_us>=f.start_us && c.ready_us!=null?c.ready_us-f.start_us:null));
+        line(c.hw_clock?t("◆ Flip","◆ Смена кадра"):t("◆ Event received","◆ Обработка события"),duration(c.present_us-f.start_us));
+        line(t("Touch to flip","От касания до показа"),duration(c.touch_to_present_us));
+    }
+    rule();
+    line(t("Callback batches","Ответы без кадра"),String(totals.callback_only));
+    line(t("Metadata updates","Изменения метаданных"),String(totals.metadata_only));
+    line(t("Layout waits","Ожидания разметки"),String(totals.layout_waits));
+    line(t("Rejected","Отклонено"),String(totals.rejected));
+    line(t("Lost GPU samples","Потеряно замеров GPU"),String(totals.missing_queries));
+    byId("note").textContent=t(
+        "CPU time includes waits. The lower bar shows GPU duration only. Work may overlap. Stripes indicate a clipped bar.",
+        "Время на CPU включает ожидание. Нижняя полоса показывает длительность работы GPU. Эти интервалы могут пересекаться. Штриховка отмечает выход за шкалу."
+    )+" "+(f.path==="headless"||f.path==="nested"?t("No hardware presentation timestamp.","Время показа на панели неизвестно."):"");
+}
+function choose(index,focus=false){
+    if(!active.includes(index))return;
+    const prev=byId("r"+selected);
+    if(prev){prev.setAttribute("aria-selected","false");prev.tabIndex=-1}
+    selected=index;
+    const row=byId("r"+selected);
+    row.tabIndex=0;
+    row.setAttribute("aria-selected","true");
+    if(focus)row.focus({preventScroll:true});
+    row.scrollIntoView({block:"nearest",inline:"nearest"});
+    describe();
+}
+function rowFor(index){
+    const f=frames[index], row=make("button","row grid");
+    row.setAttribute("role","option");
+    row.id="r"+index;
+    row.tabIndex=-1;
+    row.setAttribute("aria-selected","false");
+    row.onclick=()=>choose(index);
+    const tracks=make("div","tracks");
+    const width=n=>(100*n/limit)+"%";
+    function bar(entries,cls=""){
+        const track=make("div","track "+cls);
+        let length=0;
+        for(const [name,value] of entries){
+            if(!value)continue;
+            const seg=make("i",name);
+            seg.style.width=width(value);
+            track.append(seg);
+            length+=value;
+        }
+        if(length>limit)track.classList.add("cut");
+        tracks.append(track);
+    }
+    function marker(cls,us){
+        if(us==null || us<0 || us>limit)return;
+        const el=make("i",cls);
+        el.style.left=width(us);
+        tracks.append(el);
+    }
+    bar([["prep",f.prepare_us],["draw",f.render_us],["send",f.submit_us]]);
+    bar([["gpu",gpu(f)]],"lower");
+    marker("period",period(f));
+    if(f.completion){
+        marker("flip",f.completion.present_us-f.start_us);
+        if(f.completion.ready_us!=null)marker("ready",f.completion.ready_us-f.start_us);
+    }
+    row.append(make("span","id","#"+f.id),tracks,
+        make("span",long(f)?"number flash":"number",f.path==="rejected"?"× "+ms(wall(f)):ms(wall(f))),
+        make("span","number",ms(gpu(f))));
+    row.setAttribute("aria-label",t("Frame ","Кадр ")+f.id+", CPU "+duration(wall(f))+", GPU "+duration(gpu(f)));
+    return row;
+}
+function render(){
+    const filter=byId("slow").checked;
+    active=frames.map((_,i)=>i).filter(i=>!filter||long(frames[i]));
+    const all=byId("scale").value==="all";
+    const max=Math.max(1000,...frames.map(f=>Math.max(wall(f),gpu(f)??0,(f.completion?.present_us??0)-f.start_us)));
+    limit=all?Math.ceil(max/4000)*4000:2*(pct(frames.map(period),.5)??8333);
+    byId("ticks").replaceChildren(...Array.from({length:5},(_,i)=>{
+        const tick=make("span","",i?ms(i*limit/4):"0");
+        tick.style.left=(i*25)+"%";
+        return tick;
+    }));
+    byId("rows").replaceChildren(...active.map(rowFor));
+    byId("empty").hidden=active.length>0;
+    document.querySelector("aside").hidden=!active.length;
+    if(active.length)choose(active.includes(selected)?selected:active[0]);
+    byId("summary").textContent=active.length+" / "+frames.length+" "+t("frames shown. Compare durations with the period. A longer bar does not prove a missed refresh.",
+        "кадров в таблице. Выход за период сам по себе не доказывает пропуск обновления экрана.");
+}
+function language(){
+    document.documentElement.lang=t("en","ru");
+    byId("title").textContent=document.title=t("Cheetah frame timeline","Кадры Cheetah");
+    byId("lang").textContent=t("Русский","English");
+    byId("prev").setAttribute("aria-label",t("Previous frame","Предыдущий кадр"));
+    byId("next").setAttribute("aria-label",t("Next frame","Следующий кадр"));
+    byId("legend").replaceChildren(...stages().map(([cls,text])=>make("span","key "+cls,text)));
+    byId("idLabel").textContent=t("Frame","Кадр");
+    byId("cpu").textContent="CPU, "+unit();
+    byId("gpu").textContent="GPU, "+unit();
+    byId("slowLabel").textContent=t("Over period or rejected","Дольше периода или отказ");
+    byId("empty").textContent=t("No frames match the filter.","Нет кадров, подходящих под фильтр.");
+    byId("rows").setAttribute("aria-label",byId("title").textContent);
+    const scale=byId("scale"),current=scale.value;
+    scale.setAttribute("aria-label",t("Time scale","Шкала времени"));
+    scale.replaceChildren(new Option(t("Two periods","Два периода"),"period"),new Option(t("Fit all","Вся шкала"),"all"));
+    scale.value=current||"period";
+    const values=frames.filter(f=>f.path!=="rejected");
+    const counts=byId("counts");
+    counts.replaceChildren();
+    function metric(label,value){
+        const el=make("span","",label+" ");
+        el.append(make("b","",value));
+        counts.append(el);
+    }
+    metric(t("Submitted","Отправлено"),totals.submitted);
+    metric(t("CPU median","Медиана CPU"),duration(pct(values.map(wall),.5)));
+    metric("CPU p95",duration(pct(values.map(wall),.95)));
+    metric("GPU p95",duration(pct(values.map(gpu),.95)));
+    metric(t("GPU samples","Замеры GPU"),values.filter(f=>gpu(f)!=null).length+" / "+values.length);
+    render();
+}
+function move(delta,focus){
+    choose(active[active.indexOf(selected)+delta],focus);
+}
+byId("prev").onclick=()=>move(-1,false);
+byId("next").onclick=()=>move(1,false);
+byId("lang").onclick=()=>{ru=!ru;language()};
+byId("scale").onchange=render;
+byId("slow").onchange=render;
+byId("rows").onkeydown=e=>{
+    if(!["ArrowUp","ArrowDown","Home","End"].includes(e.key))return;
+    e.preventDefault();
+    if(e.key==="Home" || e.key==="End")choose(active.at(e.key==="Home"?0:-1),true);
+    else move(e.key==="ArrowUp"?-1:1,true);
+};
+language();
+</script>
+</html>
