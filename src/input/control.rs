@@ -52,7 +52,13 @@ fn serve(stream: &mut UnixStream, tx: &channel::Sender<Request>) -> Result<bool>
         command.ends_with('\n') && command.len() <= 256,
         "bad command"
     );
-    let quit = command.trim_ascii() == "quit";
+    if command.trim_ascii() == "quit" {
+        // Commands are serialized here. Once accepted, shutdown must not
+        // depend on the caller reading every byte of the reply. Dropping
+        // the last sender wakes calloop with Event::Closed.
+        let _ = stream.write_all(b"{}\n");
+        return Ok(true);
+    }
     let (reply, rx) = mpsc::channel();
     tx.send(Request { command, reply })
         .map_err(|_| anyhow::anyhow!("session ended"))?;
@@ -71,7 +77,7 @@ fn serve(stream: &mut UnixStream, tx: &channel::Sender<Request>) -> Result<bool>
             writer.finish()?;
         }
     }
-    Ok(quit)
+    Ok(false)
 }
 
 impl Drop for Control {
@@ -155,12 +161,6 @@ impl Control {
             return;
         };
         let args: Vec<_> = req.command.split_ascii_whitespace().collect();
-        if args == ["quit"] {
-            // The listener closes the channel only after sending this
-            // reply. Do not create a final, spurious output transaction.
-            let _ = req.reply.send(Reply::Text("{}".into()));
-            return;
-        }
         if matches!(args.as_slice(), ["inspect", "timeline" | "stats"]) {
             let reply = match timings {
                 None => "ERR frame recording not enabled".to_owned(),
@@ -651,4 +651,25 @@ pub(crate) fn hit_test(
         "frame":frame_id(input),"pixel":[x,y],"target":name,"candidate":candidate,
         "card":frame.card_at(p).map(|id|id.0)
     }))
+}
+
+#[cfg(test)]
+#[test]
+fn closing_the_control_socket_does_not_cancel_an_accepted_quit() {
+    let (sender, receiver) = channel::channel();
+    drop(receiver);
+    for early_close in [true, false] {
+        let (mut client, mut server) = UnixStream::pair().unwrap();
+        client.write_all(b"quit\n").unwrap();
+        if early_close {
+            client.shutdown(std::net::Shutdown::Both).unwrap();
+        }
+        // The socket thread can finish even without another main-loop iteration.
+        assert!(serve(&mut server, &sender).unwrap());
+        if !early_close {
+            let mut ack = [0; 3];
+            client.read_exact(&mut ack).unwrap();
+            assert_eq!(&ack, b"{}\n");
+        }
+    }
 }
