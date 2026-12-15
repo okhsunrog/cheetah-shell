@@ -73,7 +73,7 @@ enum Scanout {
         _client: smithay::backend::renderer::utils::Buffer,
     },
 }
-type Display = Output<DrmMode, Scanout, Feedback>;
+type Display = Output<DrmMode, Scanout, Feedback, Option<OwnedFd>>;
 
 pub struct Phone {
     pub renderer: GlesRenderer,
@@ -361,6 +361,32 @@ impl Phone {
         self.output.borrow().timeout(now)
     }
 
+    /// Never rescue a transaction on time alone. The fence and page flip
+    /// are part of the same kernel event. Between dispatches this thread
+    /// is the only reader of the single-CRTC DRM event stream.
+    pub fn recover_stall(&mut self, now: Instant) -> bool {
+        if !self.session.is_active() {
+            return false;
+        }
+        if !self.output.borrow_mut().recover(now, |proof| {
+            let Some(fd) = proof else {
+                return Ok(false);
+            };
+            if fence::completion_us(fd.as_fd()).is_none() {
+                return Ok(false);
+            }
+            fence::drain_events(self.kms.fd.as_fd())?;
+            Ok(true)
+        }) {
+            return false;
+        }
+        self.presentation.borrow_mut().invalidate();
+        self.buffers.reset();
+        self.light_key = None;
+        self.kms.profiles = Default::default();
+        true
+    }
+
     pub fn scanout_formats(&self) -> Result<(u64, smithay::backend::allocator::format::FormatSet)> {
         Ok((self.kms.fd.dev_id()?, self.kms.formats.clone()))
     }
@@ -384,13 +410,17 @@ impl Phone {
             output.disabled();
             return Ok(());
         }
-        if let Some(changes) = output.attempt(now, changes, false, |delta, previous| {
+        if let Some((changes, proof)) = output.attempt(now, changes, false, |delta, previous| {
             self.kms.commit(delta, previous, None, false)
         })? {
-            output.accepted(OutputTransaction {
-                changes,
-                frame: None,
-            });
+            output.accepted(
+                Instant::now(),
+                proof,
+                OutputTransaction {
+                    changes,
+                    frame: None,
+                },
+            );
         }
         Ok(())
     }
@@ -468,28 +498,31 @@ impl Phone {
             .kms
             .commit(changes, state.color, Some(&plane), true)
             .is_err()
-            || self
-                .kms
-                .commit(changes, state.color, Some(&plane), false)
-                .is_err()
         {
             return false;
         }
-        state.accepted(OutputTransaction {
-            changes,
-            frame: Some((
-                Scanout::Direct {
-                    _fb: fb,
-                    _client: buffer,
-                },
-                Feedback {
-                    id,
-                    feedback: feedback(),
-                    touch_us,
-                    fence: None,
-                },
-            )),
-        });
+        let Ok(proof) = self.kms.commit(changes, state.color, Some(&plane), false) else {
+            return false;
+        };
+        state.accepted(
+            Instant::now(),
+            proof,
+            OutputTransaction {
+                changes,
+                frame: Some((
+                    Scanout::Direct {
+                        _fb: fb,
+                        _client: buffer,
+                    },
+                    Feedback {
+                        id,
+                        feedback: feedback(),
+                        touch_us,
+                        fence: None,
+                    },
+                )),
+            },
+        );
         self.buffers.reset();
         true
     }
@@ -513,27 +546,32 @@ impl Phone {
         let changes = state
             .plan(Instant::now(), true)
             .context("output unavailable during draw")?;
-        let Some(changes) = state.attempt(Instant::now(), changes, true, |delta, previous| {
-            self.kms.commit(delta, previous, Some(&plane), false)
-        })?
+        let Some((changes, proof)) =
+            state.attempt(Instant::now(), changes, true, |delta, previous| {
+                self.kms.commit(delta, previous, Some(&plane), false)
+            })?
         else {
             self.buffers.reset();
             self.presentation.borrow_mut().reject(id);
             return Ok(false);
         };
         self.buffers.submitted(&slot);
-        state.accepted(OutputTransaction {
-            changes,
-            frame: Some((
-                Scanout::Composed { _slot: slot },
-                Feedback {
-                    id,
-                    feedback: feedback(),
-                    touch_us,
-                    fence: plane.fence,
-                },
-            )),
-        });
+        state.accepted(
+            Instant::now(),
+            proof,
+            OutputTransaction {
+                changes,
+                frame: Some((
+                    Scanout::Composed { _slot: slot },
+                    Feedback {
+                        id,
+                        feedback: feedback(),
+                        touch_us,
+                        fence: plane.fence,
+                    },
+                )),
+            },
+        );
         Ok(true)
     }
 }

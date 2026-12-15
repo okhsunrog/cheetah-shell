@@ -35,6 +35,9 @@ easy to experiment with instead of freezing a complete reference UX.
   which committed surfaces a frame uses. Check callbacks, presentation,
   input-only changes, lock frames and delayed or rejected output. Exercise
   hidden commits, viewport and subsurface changes and layout deadlines.
+- [x] **Lost output events.** Keep both buffers if the driver retires a
+  transaction without a usable event. Only restart after a successful CRTC
+  fence and an empty event queue. Test late events and failed recovery.
 - [x] **Reproduction and inspection.** Expose surface trees, hit regions,
   damage and timing evidence. Record and replay timed input in test mode,
   excluding text, keys and buffers. Support tuning gesture physics in a

@@ -22,7 +22,43 @@ The transaction owns the replacement slot or imported framebuffer and client buf
 
 An ioctl rejection creates no pending event. An optional color change can be removed from a rejected request, then an optional refresh switch. This lets a protected frame proceed. Retries wait 50, 250 and 1000 ms, then stop until the target changes or state resets. Rejection of the primary request rolls back the unaccepted snapshot and resets buffer ages. Persistent failure of a required frame or power request returns a backend error.
 
-The DRM notifier identifies the CRTC only. On seat loss the backend invalidates routing and retains any outstanding transaction until its old event arrives. That event cannot publish a scene. A missing event can stall the output. The driver can also deliver the ordinary event on a flip timeout. The compositor cannot distinguish that event from a successful latch or verify physical refresh by reading its requested mode. These constraints remain important for hardware lock confirmation and recovery.
+## Missing event recovery
+
+The DRM notifier identifies a CRTC, with no unique submission number.
+Seat loss invalidates routing immediately. The outstanding slot remains
+occupied until the old event arrives or the following recovery succeeds.
+
+1. For each normal atomic commit, ask for a
+   [CRTC output fence](https://docs.kernel.org/gpu/drm-kms.html#explicit-fencing-properties)
+   when available. This is separate from the renderer's input fence.
+   TEST_ONLY does not request one. An ioctl rejected with this optional
+   property can retry without it. A successful retry disables that optional
+   path for the rest of the session.
+2. Ordinary events close the fence with no extra read. A pending transaction
+   arms one watchdog deadline one second after acceptance. This is ten times
+   the 100 ms timeout in the current gs-decon source. Probe again after two
+   and then five more seconds on failure. Inactive seats do no probing.
+3. Only a successful CRTC fence signal followed by a nonblocking read through
+   EAGAIN on the same DRM event stream permits recovery. The compositor
+   is the only reader, uses one CRTC and drains between calloop dispatches.
+   Linux `drivers/gpu/drm/drm_file.c` holds `event_lock` while
+   `drm_send_event_helper` signals the fence and enqueues the event.
+   `drm_read` takes the same lock before deciding the queue is empty.
+   Checking readiness with poll alone would leave a race.
+4. Discard feedback, invalidate the snapshots, cancel input and request
+   full output state. Keep the previous framebuffer and the unconfirmed
+   candidate pinned until replacement or confirmed power-off. A second
+   missing event during that recovery leaves the slot occupied. Missing
+   fence support, an unsignalled fence or an unreadable queue can still
+   stall the output. A later real event can complete the transaction.
+
+Recovery never reports a presentation or confirms a lock. A separate
+driver limitation remains. On the local 7.3.8 source,
+`drivers/gpu/drm/google/gs-decon-main.c` sends the ordinary event on both
+frame start and flip timeout. Neither that event nor its output fence
+distinguishes a timeout from a physical latch. A stronger physical guarantee
+requires a driver indication. Reading the requested mode cannot establish
+the actual refresh rate.
 
 ## Color
 
@@ -35,3 +71,13 @@ For adjustments on encoded SDR input the shell assumes sRGB. Native pairs a 65-p
 Run the binary tests with and without `--features phone`. The output tests inject rejected commits, delayed events, in-flight reversals, seat loss and DPMS. The desktop checks exercise [scheduling](0007-frame-scheduler.md) and composition.
 
 For device acceptance set `CHEETAH_TRACE_FRAMES=1`. Compare `KMS atomic` records with driver statistics and all DRM ioctls. Check idle including TEST_ONLY, a color-only change on a static direct client, a combined frame and mode change, direct fallback, DPMS and seat recovery. Verify calibration readback after wake and compare grey ramps on the panel. An ordinary framebuffer capture precedes DQE.
+
+
+Also check the added cost of one optional sync_file per accepted request.
+Instrument the missing-event path on a controlled device by dropping one
+notification after its CRTC fence has signalled. Verify no synthetic
+presentation, a new full frame and bounded buffer ownership. Repeat with
+no out-fence support and a lost seat. Host tests use a state machine and a
+local socket pair for the drain logic. The separate render-node test
+exercises the sync_file ioctl. None of these checks submits an atomic
+request to the phone.

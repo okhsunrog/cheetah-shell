@@ -81,6 +81,17 @@ impl Compositor {
     }
     fn after_dispatch(&mut self) -> Result<()> {
         #[cfg(feature = "phone")]
+        if let Backend::Phone(phone) = &mut self.backend
+            && phone.recover_stall(Instant::now())
+        {
+            self.shell.cancel(Instant::now());
+            self.shell.router.reset_client();
+            self.server.cancel_touch();
+            self.server.layout.cancel_wait();
+            self.composition.invalidate();
+            self.scheduler.invalidate();
+        }
+        #[cfg(feature = "phone")]
         if let Some(flip) = self.shell.presented.take() {
             self.scheduler.presented(flip.presented, flip.ready);
             if let Some(timeline) = &mut self.probes.timeline {

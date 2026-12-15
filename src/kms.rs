@@ -27,7 +27,7 @@ use smithay::{
 };
 use std::{
     collections::HashMap,
-    os::fd::{AsRawFd, OwnedFd},
+    os::fd::{AsRawFd, FromRawFd, OwnedFd},
 };
 
 struct Props<H> {
@@ -72,6 +72,7 @@ pub struct Kms {
     plane: Props<plane::Handle>,
     size: (u16, u16),
     trace: bool,
+    out_fence: std::cell::Cell<bool>,
 }
 
 fn flags<M>(change: &ModeChange<M>, test: bool) -> Flags {
@@ -100,6 +101,7 @@ impl Kms {
             plane: Props::new(&fd, plane.handle)?,
             formats: plane.formats,
             size: mode.size(),
+            out_fence: std::cell::Cell::new(true),
             trace: std::env::var_os("CHEETAH_TRACE_FRAMES").is_some(),
             fd,
             profiles: Profiles::default(),
@@ -167,7 +169,30 @@ impl Kms {
         previous: Option<Color>,
         plane: Option<&Plane>,
         test: bool,
-    ) -> Result<()> {
+    ) -> Result<Option<OwnedFd>> {
+        let request_fence =
+            !test && self.out_fence.get() && self.crtc.ids.contains_key("OUT_FENCE_PTR");
+        let result = self.atomic(changes, previous, plane, test, request_fence);
+        if request_fence && let Err(error) = &result {
+            // A rejected ioctl has no event. If dropping only this optional
+            // property works, retain the original presentation-only path.
+            if let Ok(fence) = self.atomic(changes, previous, plane, false, false) {
+                tracing::warn!(%error,"CRTC out-fence rejected, disabling missing-event recovery");
+                self.out_fence.set(false);
+                return Ok(fence);
+            }
+        }
+        result
+    }
+
+    fn atomic(
+        &self,
+        changes: Changes<Mode>,
+        previous: Option<Color>,
+        plane: Option<&Plane>,
+        test: bool,
+        request_fence: bool,
+    ) -> Result<Option<OwnedFd>> {
         use ModeChange::*;
         ensure!(
             plane.is_some() || !changes.empty(),
@@ -209,6 +234,15 @@ impl Kms {
                     self.crtc.set(&mut req, name, value)
                 })?;
         }
+        let mut completion = -1_i32;
+        if request_fence {
+            // The kernel writes the fd synchronously, including for NONBLOCK.
+            self.crtc.set(
+                &mut req,
+                "OUT_FENCE_PTR",
+                std::ptr::from_mut(&mut completion) as u64,
+            )?;
+        }
         let flags = flags(&changes.mode, test);
         let result = self.fd.atomic_commit(flags, req);
         if self.trace {
@@ -219,7 +253,9 @@ impl Kms {
             );
         }
         result?;
-        Ok(())
+        // SAFETY: a successful atomic ioctl installs a fresh owned sync_file
+        // for this property. Failed and TEST_ONLY requests transfer no fd.
+        Ok((completion >= 0).then(|| unsafe { OwnedFd::from_raw_fd(completion) }))
     }
 }
 
@@ -283,7 +319,7 @@ impl Buffers {
                 )
             });
             match result {
-                Ok(()) => return Ok(buffers),
+                Ok(_) => return Ok(buffers),
                 Err(e) => tracing::warn!(%e, ?code, "reject primary buffer format"),
             }
         }

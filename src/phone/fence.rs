@@ -49,9 +49,50 @@ pub(super) fn completion_us(fd: BorrowedFd<'_>) -> Option<u64> {
     Some(latest(&info, &fences)? / 1000)
 }
 
+/// After an output fence has signalled, force a DRM read under the
+/// kernel event_lock. poll alone could observe the tiny interval between
+/// dma_fence_signal and list_add_tail in drm_send_event_helper. No pending
+/// notification may be left to stand in for the replacement transaction.
+pub(super) fn drain_events(fd: BorrowedFd<'_>) -> anyhow::Result<()> {
+    use smithay::reexports::rustix::{
+        fs::{OFlags, fcntl_getfl, fcntl_setfl},
+        io::{Errno, read},
+    };
+    // libseat can ignore the requested open flags. Never block the event loop.
+    let flags = fcntl_getfl(fd)?;
+    if !flags.contains(OFlags::NONBLOCK) {
+        fcntl_setfl(fd, flags | OFlags::NONBLOCK)?;
+    }
+    let mut buffer = [0u8; 4096];
+    for _ in 0..4 {
+        match read(fd, &mut buffer[..]) {
+            Err(Errno::AGAIN) => return Ok(()),
+            Ok(0) => anyhow::bail!("DRM event stream closed or unreadable"),
+            Ok(_) | Err(Errno::INTR) => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    anyhow::bail!("DRM queue did not become empty")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stale_queue_requires_a_nonblocking_empty_read() {
+        use std::{
+            io::Write,
+            os::{fd::AsFd, unix::net::UnixStream},
+        };
+        let (reader, mut writer) = UnixStream::pair().unwrap();
+        // The socket stands in for a device opened without O_NONBLOCK.
+        writer.write_all(&[1; 8192]).unwrap();
+        drain_events(reader.as_fd()).unwrap();
+        drain_events(reader.as_fd()).unwrap();
+        drop(writer);
+        assert!(drain_events(reader.as_fd()).is_err());
+    }
+
     #[test]
     fn merged_fences_require_every_signal() {
         let mut info = FileInfo {
