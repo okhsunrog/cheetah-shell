@@ -5,13 +5,29 @@ use std::{
     ffi::OsStr,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    process::{Child, Command},
+    process::Command,
+    sync::mpsc::{Receiver, TryRecvError},
     time::Instant,
 };
 
+pub struct Start {
+    result: Receiver<Result<u32>>,
+}
+
+impl Start {
+    fn poll(&self) -> Result<Option<u32>> {
+        match self.result.try_recv() {
+            Ok(pid) => pid.map(Some),
+            Err(TryRecvError::Empty) => Ok(None),
+            Err(TryRecvError::Disconnected) => anyhow::bail!("launcher worker stopped"),
+        }
+    }
+}
+
 pub struct Opening {
     pub index: usize,
-    pub pid: u32,
+    pub pid: Option<u32>,
+    start_request: Option<Start>,
     pub start: Instant,
     pub expanded: bool,
     pub origin: [f64; 2],
@@ -23,7 +39,7 @@ impl Opening {
     pub fn new(
         tile: [f32; 3],
         index: usize,
-        pid: u32,
+        request: Start,
         ui: &crate::shell_ui::ShellUi,
         drawer: f64,
         raised: i32,
@@ -40,11 +56,25 @@ impl Opening {
             start: Instant::now(),
             expanded: false,
             index,
-            pid,
+            pid: None,
+            start_request: Some(request),
             size_dp,
             origin: [x * a.scale / f64::from(a.pw), screen_y / f64::from(a.ph)],
             reveal: None,
         }
+    }
+
+    /// A late reply belongs only to this launch. Dismissing its tile drops
+    /// the receiver without closing the application.
+    pub fn update_start(&mut self) -> Result<bool> {
+        if let Some(request) = &self.start_request
+            && let Some(pid) = request.poll()?
+        {
+            self.pid = Some(pid);
+            self.start_request = None;
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     pub fn deadline(&self) -> Instant {
@@ -59,6 +89,7 @@ impl Opening {
 }
 
 pub const SETTINGS_ID: &str = "org.cheetah.Settings";
+#[derive(Clone)]
 pub struct App {
     pub name: String,
     russian_name: Option<String>,
@@ -144,7 +175,32 @@ impl App {
         }
         apps
     }
-    pub fn launch(&self, socket: &OsStr, token: &str) -> Result<Child> {
+    pub fn launch(
+        &self,
+        services: &crate::services::Services,
+        socket: &OsStr,
+        token: &str,
+    ) -> Start {
+        let app = self.clone();
+        let socket = socket.to_owned();
+        let token = token.to_owned();
+        let result = services.request(|_| async move {
+            let cmd = app.command(&socket, &token).await?;
+            let mut child = crate::services::spawn_process(cmd, false)
+                .await
+                .with_context(|| format!("launch {}", app.name))?;
+            let id = child.id().context("missing application PID")?;
+            tokio::spawn(async move {
+                if let Err(e) = child.wait().await {
+                    tracing::warn!(%e, id, "reap application");
+                }
+            });
+            Ok(id)
+        });
+        Start { result }
+    }
+
+    async fn command(&self, socket: &OsStr, token: &str) -> Result<Command> {
         let mut cmd = Command::new(self.argv.first().context("missing application command")?);
         // A running desktop instance accepts launches over its profile socket,
         // even when WAYLAND_DISPLAY points to our nested compositor.
@@ -168,7 +224,9 @@ impl App {
                 .join("cheetah-shell/profiles")
                 .join(socket)
                 .join(&self.id);
-            std::fs::create_dir_all(&profile).context("create nested application profile")?;
+            tokio::fs::create_dir_all(&profile)
+                .await
+                .context("create nested application profile")?;
             let mut profile_arg = std::ffi::OsString::from("--user-data-dir=");
             profile_arg.push(profile);
             cmd.arg("--ozone-platform=wayland").arg(profile_arg);
@@ -184,6 +242,36 @@ impl App {
         if let Some(dir) = &self.directory {
             cmd.current_dir(dir);
         }
-        cmd.spawn().with_context(|| format!("launch {}", self.name))
+        Ok(cmd)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{services::Services, state::ShellState};
+    use smithay::reexports::calloop::EventLoop;
+    use std::time::Duration;
+
+    #[test]
+    fn process_launch_and_errors_arrive_as_service_events() {
+        let mut events = EventLoop::try_new().unwrap();
+        let services = Services::new(&events.handle()).unwrap();
+        let mut shell = ShellState::new(false);
+        for (program, success) in [("true", true), ("/no/such/cheetah-command", false)] {
+            let app = App {
+                name: "test".into(),
+                id: "org.test.Launch".into(),
+                argv: vec![program.into()],
+                directory: None,
+                icon: None,
+                russian_name: None,
+            };
+            let start = app.launch(&services, "private-test".as_ref(), "test-token");
+            events.dispatch(Duration::from_secs(5), &mut shell).unwrap();
+            let result = start.poll();
+            assert_eq!(matches!(result, Ok(Some(_))), success, "{result:?}");
+            assert!(success || result.is_err());
+        }
     }
 }

@@ -12,7 +12,6 @@ use smithay::reexports::wayland_server::{DisplayHandle, Resource};
 use std::{
     collections::VecDeque,
     ffi::OsStr,
-    process::Child,
     sync::mpsc::{Receiver, TryRecvError},
     time::{Duration, Instant},
 };
@@ -24,7 +23,7 @@ pub struct Session {
     wake: preferences::Toggle,
     placement: preferences::Toggle,
     installed: Option<std::sync::Arc<std::collections::HashSet<String>>>,
-    children: Vec<Child>,
+    launch_token: Option<smithay::wayland::xdg_activation::XdgActivationToken>,
     settings: Option<Receiver<Settings>>,
     wifi: crate::wifi::Controller,
     power: crate::battery::Controller,
@@ -65,7 +64,7 @@ impl Session {
         let Some(opening) = input
             .opening
             .as_mut()
-            .filter(|o| o.waiting() && !o.expanding())
+            .filter(|o| o.pid.is_some() && o.waiting() && !o.expanding())
         else {
             return false;
         };
@@ -74,7 +73,7 @@ impl Session {
             app_id(s).as_ref() == Some(id)
                 || s.client()
                     .and_then(|c| c.get_credentials(dh).ok())
-                    .is_some_and(|c| c.pid as u32 == opening.pid)
+                    .is_some_and(|c| Some(c.pid as u32) == opening.pid)
         });
         if let Some(index) = task.and_then(|id| input.wm.index(id)) {
             tracing::info!(desktop_id = %id, ?task, "launcher window mapped");
@@ -189,6 +188,11 @@ impl Session {
             dirty = false;
         }
         dirty |= self.apply_preferences(services, ui, input);
+        if input.opening.is_none()
+            && let Some(token) = self.launch_token.take()
+        {
+            activation.remove_token(&token);
+        }
         let actions = std::mem::take(&mut *ui.actions.borrow_mut());
         for action in actions {
             dirty = true;
@@ -289,27 +293,19 @@ impl Session {
                         input.wm.activate(task, motion_now);
                         ui.bar.set_launch_notice(LaunchNotice::None);
                     } else if input.playground.is_none() && input.opening.is_none() {
-                        let token = activation.create_external_token(None).0;
-                        match app.launch(socket, token.as_str()) {
-                            Ok(child) => {
-                                input.opening = Some(crate::launcher::Opening::new(
-                                    origin,
-                                    i,
-                                    child.id(),
-                                    ui,
-                                    input.drawer.position,
-                                    ui.atlas.raised(&input.wm.lift, input.drawer.position),
-                                ));
-                                ui.bar.set_launch_tile(tile);
-                                ui.bar.set_launch_notice(LaunchNotice::None);
-                                self.children.push(child);
-                            }
-                            Err(e) => {
-                                tracing::warn!("{e:#}");
-                                ui.bar.set_failed_app(tile.title);
-                                ui.bar.set_launch_notice(LaunchNotice::LaunchError);
-                            }
-                        }
+                        let token = activation.create_external_token(None).0.clone();
+                        let start = app.launch(services, socket, token.as_str());
+                        self.launch_token = Some(token);
+                        input.opening = Some(crate::launcher::Opening::new(
+                            origin,
+                            i,
+                            start,
+                            ui,
+                            input.drawer.position,
+                            ui.atlas.raised(&input.wm.lift, input.drawer.position),
+                        ));
+                        ui.bar.set_launch_tile(tile);
+                        ui.bar.set_launch_notice(LaunchNotice::None);
                     }
                 }
                 Action::ToggleWakeScreen => {
@@ -327,8 +323,20 @@ impl Session {
                 Action::Toggle(kind) => self.pending.push_back(kind),
             }
         }
-        self.children
-            .retain_mut(|c| !matches!(c.try_wait(), Ok(Some(_))));
+        if let Some(opening) = &mut input.opening {
+            match opening.update_start() {
+                Ok(true) => input.requests.request(crate::scheduler::Reason::Layout),
+                Ok(false) => {}
+                Err(e) => {
+                    tracing::warn!("{e:#}");
+                    ui.bar
+                        .set_failed_app(ui.apps[opening.index].title(ui.locale).into());
+                    ui.bar.set_launch_notice(LaunchNotice::LaunchError);
+                    input.opening = None;
+                    dirty = true;
+                }
+            }
+        }
         if let Some(opening) = &mut input.opening {
             if !opening.expanded && !opening.expanding() {
                 opening.expanded = true;
@@ -344,6 +352,11 @@ impl Session {
                 ui.bar.set_launch_notice(LaunchNotice::Timeout);
                 dirty = true;
             }
+        }
+        if input.opening.is_none()
+            && let Some(token) = self.launch_token.take()
+        {
+            activation.remove_token(&token);
         }
         if ui.bar.get_launch_notice() == LaunchNotice::None {
             self.message_until = None;

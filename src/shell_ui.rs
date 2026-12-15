@@ -15,14 +15,13 @@ use smithay::backend::{
 };
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
     ffi::{CStr, c_void},
     num::NonZeroU32,
-    path::Path,
     rc::{Rc, Weak},
 };
 
 use crate::{input::Layer, launcher::App, panel::Panel, settings::Toggle};
+mod icons;
 mod tiles;
 use tiles::{Tile, Tiles};
 /// Layout of the single logical Slint window. Each paint target uses a subrectangle.
@@ -371,7 +370,7 @@ pub fn render_bar(
             order: (0..apps.len()).collect(),
             locale,
             apps,
-            icons: HashMap::new(),
+            icons: Default::default(),
             pins: config_file("home-apps")
                 .and_then(|p| {
                     read_pins(&p)
@@ -442,7 +441,7 @@ pub struct ShellUi {
     pub apps: Vec<App>,
     order: Vec<usize>,
     pub(crate) locale: Language,
-    icons: HashMap<String, slint::Image>,
+    icons: icons::Icons,
     pub pins: Vec<String>,
     recent: Vec<usize>,
     adapter: Rc<Adapter>,
@@ -598,6 +597,17 @@ impl ShellUi {
         self.bar.set_pages(pages as i32);
         self.bar.set_columns(columns as i32);
     }
+    pub fn update_icons(&mut self, services: &crate::services::Services) -> bool {
+        if !self.icons.poll(services) {
+            return false;
+        }
+        self.headers.clear();
+        self.update_rows();
+        self.update_page(self.bar.get_page());
+        self.tiles.invalidate(&[Tile::Sprites, Tile::Drawer]);
+        true
+    }
+
     pub fn tile(&mut self, i: usize) -> AppTile {
         let app = &self.apps[i];
         let icon = if app.id == crate::launcher::SETTINGS_ID {
@@ -605,23 +615,7 @@ impl ShellUi {
         } else {
             app.icon
                 .as_ref()
-                .map(|name| {
-                    self.icons
-                        .entry(name.clone())
-                        .or_insert_with(|| {
-                            let path = if Path::new(name).is_absolute() {
-                                Some(name.into())
-                            } else {
-                                freedesktop_icons::lookup(name)
-                                    .with_size(64)
-                                    .with_cache()
-                                    .find()
-                            };
-                            path.and_then(|p| slint::Image::load_from_path(&p).ok())
-                                .unwrap_or_default()
-                        })
-                        .clone()
-                })
+                .map(|name| self.icons.image(name))
                 .unwrap_or_default()
         };
         AppTile {

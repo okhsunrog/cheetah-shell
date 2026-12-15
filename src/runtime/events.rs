@@ -19,6 +19,9 @@ impl Compositor {
             phone.flush_state()?;
         }
         let now = Instant::now();
+        if self.bar.update_icons(&self.services) {
+            self.scheduler.request(Reason::Layout);
+        }
         self.collect_requests();
         self.monitor.update(&mut self.shell);
         let timeout = self.next_timeout(now);

@@ -84,3 +84,19 @@ dbus-run-session -- bash -c 'CHEETAH_PRIVATE_TEST_BUS=1 cargo test --locked --bi
 The pointer checks exercise Wi-Fi and audio with private providers.
 The `system` variant exercises notifications. Neither test runs the real
 power daemon or requires physical sensors.
+
+## Application startup
+
+The launcher starts tile motion immediately. Profile directory creation,
+process startup and reaping run on the service runtime or a blocking
+worker. A result receiver belongs to one opening animation. Dismissing
+the tile drops that receiver and revokes its outstanding activation token
+without terminating the application. The eight-second mapping timeout
+includes startup. Startup errors return through the existing launch notice.
+
+The application catalog and initial preferences are read during startup.
+During interaction the [icon cache](../src/shell_ui/icons.rs) queues each
+missing name once and uses the app initial as a placeholder. One background
+batch at a time resolves theme paths and decodes icons. Only owned RGBA
+pixels cross threads. The compositor builds the Slint images and marks
+the affected tiles dirty. SVGs are rasterized with a 192-pixel long edge.
