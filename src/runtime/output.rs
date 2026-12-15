@@ -212,7 +212,6 @@ impl Compositor {
         {
             requests.request(Reason::Output);
             output.publish(refresh, panel.pixels_per_logical);
-            smithay::desktop::layer_map_for_output(&output.wayland).arrange();
         }
         Some(panel)
     }

@@ -34,6 +34,7 @@ use smithay::{
 pub use windows::{Dialogs, app_id, edge_to_edge, window_geometry, window_stack};
 pub struct Server {
     pub output: Option<smithay::output::Output>,
+    stack: layers::Stack,
     layers: smithay::wayland::shell::wlr_layer::WlrLayerShellState,
     popups: smithay::desktop::PopupManager,
     protocol_loop: smithay::reexports::calloop::LoopHandle<'static, Self>,
@@ -96,6 +97,7 @@ impl Server {
         Ok(Self {
             protocol_loop: timers.clone(),
             output: None,
+            stack: Default::default(),
             layers: smithay::wayland::shell::wlr_layer::WlrLayerShellState::new_with_filter::<
                 Self,
                 _,

@@ -8,14 +8,14 @@ continues to own scanout buffers and actual presentation.
 ## Protocol sequence
 
 1. Advertise the new output geometry and arrange layer surfaces. Compute
-   the work area including the bottom inset. Configure XDG windows for
+   the work area combining all four insets. Configure XDG windows for
    that area and their requested fullscreen state.
 2. Keep the latest layout configure serial for each affected window. An
    XDG acknowledgement alone leaves the window pending. On surface commit,
    check the serial applied by Smithay, including serial wraparound.
    A later configure such as activation may subsume an earlier resize.
-3. For mapped top and overlay layers, compare the size requested by
-   Smithay's layer map with the state applied on commit. This is a size
+3. For each mapped layer, compare the size requested by the
+   [layer layout](../src/server/layers.rs) with the state applied on commit. This is a size
    check, not an XDG serial comparison. Buffer scale and viewporter allow
    the buffer dimensions to differ from the logical size.
 4. Use the same card visibility rule as the [scene](0006-frame-snapshots.md).
@@ -57,3 +57,19 @@ client started with `--levels --stall-resize`. It checks that normal clients
 finish without a timeout and the silent one triggers exactly one fallback.
 The headless output verifies compositor behavior only. Physical rotation,
 the on-device keyboard and the Pixel scanout path need separate device tests.
+
+## Exclusive zones
+
+The layout places mapped exclusive layers before neutral layers. Single
+edges and edges with both perpendicular anchors reserve space, including
+the corresponding margin. Ambiguous corners reserve no space. Layers
+with zone -1 use the entire output. Unmapping removes a reservation
+immediately. A fresh initial commit triggers a new configure even when
+the size is unchanged.
+
+Convert logical insets from their respective physical edges to avoid
+rounding away a pixel at fractional scale. Intersect the remaining
+rectangle with the camera, status and navigation safe area. Edge-to-edge
+removes the navigation inset only. An immersive client still respects
+exclusive layers. The resulting client area drives XDG sizing, live card
+placement, clipping and input. Shell controls keep panel coordinates.

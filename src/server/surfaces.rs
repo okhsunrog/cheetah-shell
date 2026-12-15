@@ -1,7 +1,7 @@
 //! Apply committed state to renderer buffers before mapping a surface.
 #[cfg(any(feature = "phone", test))]
 use super::clients::Role;
-use super::{Server, clients::ClientState, layers};
+use super::{Server, clients::ClientState};
 use smithay::{
     backend::renderer::utils::on_commit_buffer_handler,
     reexports::{
@@ -49,6 +49,7 @@ impl CompositorHandler for Server {
         }
     }
     fn destroyed(&mut self, surface: &WlSurface) {
+        self.remove_layer(surface);
         self.unmap(surface);
         if self.editor_surface.as_ref() == Some(surface) {
             self.editor_surface = None;
@@ -60,9 +61,7 @@ impl CompositorHandler for Server {
         on_commit_buffer_handler::<Self>(surface);
         self.popups.commit(surface);
         self.popups.cleanup();
-        if let Some(output) = &self.output {
-            layers::commit(output, surface);
-        }
+        self.commit_layer(surface);
         if let Some(top) = self
             .xdg
             .toplevel_surfaces()

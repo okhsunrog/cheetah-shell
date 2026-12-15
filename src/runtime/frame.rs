@@ -5,7 +5,6 @@ use crate::{
     panel::Panel,
     recents,
     scheduler::{Reason, Requests},
-    server::layers,
     shell_ui,
     snapshot::SceneSnapshot,
 };
@@ -26,7 +25,7 @@ impl Compositor {
         let Some(mut panel) = self.configure_geometry(&mut requests) else {
             return Ok(None);
         };
-        layers::layout(&self.output.wayland, &mut panel, &mut self.server.layout);
+        self.server.layout_layers(&mut panel);
         self.server.configure_work_area(&panel);
         if self.server.lock.held() {
             self.server.layout.cancel_wait();
@@ -147,7 +146,7 @@ impl Compositor {
             &self.shell,
             layout,
             self.server.dialogs(),
-            &self.output.wayland,
+            self.server.placed_layers(),
         ))
     }
 }

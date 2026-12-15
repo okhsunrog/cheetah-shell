@@ -11,8 +11,7 @@ use smithay::{
         gles::GlesRenderer,
         utils::{CommitCounter, RendererSurfaceStateUserData},
     },
-    desktop::{PopupManager, layer_map_for_output},
-    output::Output,
+    desktop::PopupManager,
     reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
     utils::{Logical, Physical, Point, Rectangle, Size},
     wayland::compositor::{
@@ -413,7 +412,7 @@ impl SceneSnapshot {
         input: &ShellState,
         layout: crate::layout::ShellFrame,
         dialogs: &Dialogs,
-        output: &Output,
+        layers: &[crate::server::layers::Placement],
     ) -> Self {
         let panel = layout.panel;
         let mut scene = Self::blocked();
@@ -424,37 +423,32 @@ impl SceneSnapshot {
         if !input.shade.engaged() {
             scene.access = Access::Desktop(None);
         }
-        let map = layer_map_for_output(output);
         let scale = panel.pixels_per_logical;
-        for plane in [Layer::Overlay, Layer::Top, Layer::Bottom, Layer::Background] {
-            for layer in map.layers_on(plane).rev() {
-                let Some(geo) = map.layer_geometry(layer) else {
-                    continue;
+        for layer in layers {
+            let plane = layer.plane;
+            let coords = Coordinates {
+                origin: layer.origin.to_physical_precise_round(scale),
+                scale,
+            };
+            let mut nodes = Vec::new();
+            let mut trees = Vec::new();
+            let root = &layer.root;
+            for (popup, pos) in PopupManager::popups_for_surface(root) {
+                append_tree(&mut nodes, popup.wl_surface(), pos - popup.geometry().loc);
+                trees.push(popup.wl_surface().clone());
+            }
+            append_tree(&mut nodes, root, (0, 0).into());
+            trees.push(root.clone());
+            if !nodes.is_empty() {
+                let stack = match plane {
+                    Layer::Overlay | Layer::Top => &mut scene.above,
+                    _ => &mut scene.below,
                 };
-                let coords = Coordinates {
-                    origin: geo.loc.to_physical_precise_round(scale),
-                    scale,
-                };
-                let mut nodes = Vec::new();
-                let mut trees = Vec::new();
-                let root = layer.wl_surface();
-                for (popup, pos) in PopupManager::popups_for_surface(root) {
-                    append_tree(&mut nodes, popup.wl_surface(), pos - popup.geometry().loc);
-                    trees.push(popup.wl_surface().clone());
-                }
-                append_tree(&mut nodes, root, (0, 0).into());
-                trees.push(root.clone());
-                if !nodes.is_empty() {
-                    let stack = match plane {
-                        Layer::Overlay | Layer::Top => &mut scene.above,
-                        _ => &mut scene.below,
-                    };
-                    stack.push(LayerTree {
-                        coords,
-                        nodes,
-                        trees,
-                    });
-                }
+                stack.push(LayerTree {
+                    coords,
+                    nodes,
+                    trees,
+                });
             }
         }
         let layout = scene.shell.as_ref().unwrap();
@@ -469,7 +463,7 @@ impl SceneSnapshot {
                 continue;
             }
             let card = placement.bounds;
-            let available = (panel.app.size.w, panel.client_height(edge_to_edge(root))).into();
+            let available = panel.client_area(edge_to_edge(root)).size;
             let placement = Placement::fit(card, input.wm.lift.scale(), available, bounds.size);
             let mut trees = Vec::new();
             let mut nodes = Vec::new();

@@ -104,14 +104,22 @@ pub fn bounds(
     client: Option<&WlSurface>,
 ) -> Rect {
     let area = panel.app;
-    let height = client.map_or(area.size.h, |s| panel.client_height(edge_to_edge(s)));
+    let client = client.map_or(area, |s| panel.client_area(edge_to_edge(s)));
     let zoom = lift.scale();
-    let inset = f64::from(area.size.h - height) * zoom * lift.progress.min(1.) * 0.5;
+    // At rest use the client's exact work area. In Overview center the
+    // reduced card regardless of the edge carrying an exclusive layer.
+    let inset = |offset: i32, gap: i32| {
+        let from = f64::from(offset);
+        zoom * (from + (f64::from(gap) * 0.5 - from) * lift.progress.clamp(0., 1.))
+    };
+    let dx = inset(client.loc.x - area.loc.x, area.size.w - client.size.w);
+    let dy = inset(client.loc.y - area.loc.y, area.size.h - client.size.h);
     rect(
-        area.loc.x + ((lift.center_x(index) - zoom / 2.) * f64::from(area.size.w)).round() as i32,
-        area.loc.y + (lift.card_top(index) * f64::from(area.size.h) + inset).round() as i32,
-        (zoom * f64::from(area.size.w)).round() as i32,
-        (zoom * f64::from(height)).round() as i32,
+        area.loc.x
+            + ((lift.center_x(index) - zoom / 2.) * f64::from(area.size.w) + dx).round() as i32,
+        area.loc.y + (lift.card_top(index) * f64::from(area.size.h) + dy).round() as i32,
+        (zoom * f64::from(client.size.w)).round().max(1.) as i32,
+        (zoom * f64::from(client.size.h)).round().max(1.) as i32,
     )
 }
 

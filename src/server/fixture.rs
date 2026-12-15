@@ -96,7 +96,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Client {
                     s.surface = Some(compositor.create_surface(q, ()));
                     s.compositor = Some(compositor);
                 }
-                "zwlr_layer_shell_v1" => s.layers = Some(r.bind(name, 1, q, ())),
+                "zwlr_layer_shell_v1" => s.layers = Some(r.bind(name, 4, q, ())),
                 "wl_seat" => {
                     let seat = r.bind::<wl_seat::WlSeat, _, _>(name, 1, q, ());
                     seat.get_touch(q, ());
@@ -331,7 +331,7 @@ impl Fixture {
                 0,
             ),
             self.server.dialogs(),
-            self.server.output.as_ref().unwrap(),
+            self.server.placed_layers(),
         );
         self.server.frames.borrow_mut().begin(Rc::new(scene))
     }
@@ -665,8 +665,8 @@ fn rotation_waits_for_keyboard_and_application_commits() {
     f.sync();
     let output = f.server.output.clone().unwrap();
     let mut portrait = f.server.panel.unwrap();
-    crate::server::layers::layout(&output, &mut portrait, &mut f.server.layout);
-    assert!(portrait.layer_inset > 0);
+    f.server.layout_layers(&mut portrait);
+    assert!(portrait.layer_zone.size.h < portrait.output_size.h);
     f.server.configure_work_area(&portrait);
     f.sync();
     assert!(!f.layout_ready(0));
@@ -675,8 +675,7 @@ fn rotation_waits_for_keyboard_and_application_commits() {
 
     let mut landscape = Panel::new((3120, 1440).into(), Rotation::Right, true);
     output.change_current_state(None, Some(Rotation::Right.transform()), None, None);
-    smithay::desktop::layer_map_for_output(&output).arrange();
-    crate::server::layers::layout(&output, &mut landscape, &mut f.server.layout);
+    f.server.layout_layers(&mut landscape);
     f.server.configure_work_area(&landscape);
     f.sync();
     let (next, width, height) = *f.client.layer_configures.last().unwrap();
@@ -686,12 +685,12 @@ fn rotation_waits_for_keyboard_and_application_commits() {
     assert!(!f.layout_ready(20));
     keyboard.ack_configure(next);
     f.sync();
-    crate::server::layers::layout(&output, &mut landscape, &mut f.server.layout);
+    f.server.layout_layers(&mut landscape);
     assert!(!f.layout_ready(40));
     viewport.set_destination(width, height);
     surface.commit();
     f.sync();
-    crate::server::layers::layout(&output, &mut landscape, &mut f.server.layout);
+    f.server.layout_layers(&mut landscape);
     assert!(f.layout_ready(50));
 }
 
@@ -701,4 +700,5 @@ mod locking;
 
 mod lifecycle;
 
+mod layers;
 mod popups;

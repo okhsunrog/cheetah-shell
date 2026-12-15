@@ -129,7 +129,11 @@ impl Server {
         } else {
             panel
         };
-        let (width, height) = (panel.app.size.w, panel.client_height(edge));
+        let Size {
+            w: width,
+            h: height,
+            ..
+        } = panel.client_area(edge).size;
         let (min, max) = with_states(top.wl_surface(), |state| {
             let mut cached = state.cached_state.get::<SurfaceCachedState>();
             let hints = cached.current();

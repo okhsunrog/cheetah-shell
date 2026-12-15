@@ -1,16 +1,138 @@
-use crate::server::Server;
+//! Single-output layer policy. Place mapped exclusive surfaces first, then
+//! lay out the others against the remaining zone or the original output.
+use super::Server;
+use crate::{panel::Panel, scheduler::Reason};
 use smithay::{
-    desktop::{LayerSurface, PopupManager, WindowSurfaceType, layer_map_for_output},
-    output::Output,
+    backend::renderer::utils::with_renderer_surface_state,
+    desktop::PopupManager,
     reexports::wayland_server::protocol::{wl_output::WlOutput, wl_surface::WlSurface},
-    utils::{Logical, Point, Rectangle},
+    utils::{Logical, Point, Rectangle, Size},
     wayland::{
+        compositor::with_states,
         input_method::{InputMethodHandler, PopupSurface},
         shell::wlr_layer::{
-            Layer, LayerSurface as ProtocolLayer, WlrLayerShellHandler, WlrLayerShellState,
+            Anchor, ExclusiveZone, Layer, LayerSurface as ProtocolLayer,
+            LayerSurfaceCachedState as Spec, WlrLayerShellHandler, WlrLayerShellState,
         },
     },
 };
+
+type Area = Rectangle<i32, Logical>;
+
+#[derive(PartialEq)]
+enum Stage {
+    Unmapped,
+    InitialCommit,
+    Configured,
+}
+
+struct Entry {
+    surface: ProtocolLayer,
+    spec: Spec,
+    stage: Stage,
+    mapped: Option<Size<i32, Logical>>,
+}
+
+pub(crate) struct Placement {
+    pub root: WlSurface,
+    pub plane: Layer,
+    pub origin: Point<i32, Logical>,
+}
+
+#[derive(Default)]
+pub(super) struct Stack {
+    entries: Vec<Entry>,
+    placements: Vec<Placement>,
+    output: Option<Area>,
+    usable: Area,
+}
+
+// Exactly one edge, optionally with both perpendicular edges. Corners,
+// opposite pairs and all four anchors have no unambiguous reservation.
+fn reservation(spec: Spec) -> Option<(Anchor, i32)> {
+    let ExclusiveZone::Exclusive(amount) = spec.exclusive_zone else {
+        return None;
+    };
+    let anchor = spec.anchor;
+    let m = spec.margin;
+    let (edge, margin) = [
+        (Anchor::TOP, m.top),
+        (Anchor::BOTTOM, m.bottom),
+        (Anchor::LEFT, m.left),
+        (Anchor::RIGHT, m.right),
+    ]
+    .into_iter()
+    .find(|&(edge, _)| anchor == edge || anchor == (Anchor::all() ^ opposite(edge)))?;
+    Some((edge, (amount as i32).saturating_add(margin).max(0)))
+}
+
+fn opposite(edge: Anchor) -> Anchor {
+    match edge {
+        Anchor::LEFT => Anchor::RIGHT,
+        Anchor::RIGHT => Anchor::LEFT,
+        Anchor::TOP => Anchor::BOTTOM,
+        _ => Anchor::TOP,
+    }
+}
+
+fn reserve(area: &mut Area, edge: Anchor, amount: i32) {
+    let (start, remaining) = if edge.intersects(Anchor::LEFT | Anchor::RIGHT) {
+        (&mut area.loc.x, &mut area.size.w)
+    } else {
+        (&mut area.loc.y, &mut area.size.h)
+    };
+    let used = amount.min((*remaining - 1).max(0));
+    *remaining -= used;
+    if edge.intersects(Anchor::LEFT | Anchor::TOP) {
+        *start += used;
+    }
+}
+
+fn place(area: Area, spec: Spec, actual: Option<Size<i32, Logical>>) -> Area {
+    let axis = |start: i32,
+                extent: i32,
+                requested: i32,
+                size: Option<i32>,
+                margins: (i32, i32),
+                anchors: (Anchor, Anchor)| {
+        let near = spec.anchor.contains(anchors.0);
+        let far = spec.anchor.contains(anchors.1);
+        let a = if near { margins.0 } else { 0 };
+        let b = if far { margins.1 } else { 0 };
+        let room = extent.saturating_sub(a).saturating_sub(b).max(1);
+        let len = size
+            .unwrap_or(if requested > 0 {
+                requested.min(room)
+            } else {
+                room
+            })
+            .max(1);
+        let offset = match (near, far) {
+            (true, false) => 0,
+            (false, true) => room - len,
+            _ => (room - len) / 2,
+        };
+        (start.saturating_add(a).saturating_add(offset), len)
+    };
+    let m = spec.margin;
+    let (x, w) = axis(
+        area.loc.x,
+        area.size.w,
+        spec.size.w,
+        actual.map(|s| s.w),
+        (m.left, m.right),
+        (Anchor::LEFT, Anchor::RIGHT),
+    );
+    let (y, h) = axis(
+        area.loc.y,
+        area.size.h,
+        spec.size.h,
+        actual.map(|s| s.h),
+        (m.top, m.bottom),
+        (Anchor::TOP, Anchor::BOTTOM),
+    );
+    Rectangle::new((x, y).into(), (w, h).into())
+}
 
 impl WlrLayerShellHandler for Server {
     fn shell_state(&mut self) -> &mut WlrLayerShellState {
@@ -21,72 +143,149 @@ impl WlrLayerShellHandler for Server {
         surface: ProtocolLayer,
         _: Option<WlOutput>,
         _: Layer,
-        namespace: String,
+        _: String,
     ) {
-        if let Some(output) = self.output.as_ref()
-            && let Err(e) =
-                layer_map_for_output(output).map_layer(&LayerSurface::new(surface, namespace))
-        {
-            tracing::warn!(%e, "map layer surface");
-        }
-        self.requests.request(crate::scheduler::Reason::Layout);
+        self.stack.entries.push(Entry {
+            surface,
+            spec: Spec::default(),
+            stage: Stage::Unmapped,
+            mapped: None,
+        });
     }
     fn layer_destroyed(&mut self, surface: ProtocolLayer) {
-        self.layout.remove(surface.wl_surface());
-        if let Some(output) = self.output.as_ref() {
-            let mut map = layer_map_for_output(output);
-            let layer = map
-                .layer_for_surface(surface.wl_surface(), WindowSurfaceType::TOPLEVEL)
-                .cloned();
-            if let Some(layer) = layer {
-                map.unmap_layer(&layer);
-            }
-        }
-        self.requests.request(crate::scheduler::Reason::Layout);
-    }
-}
-pub fn commit(output: &Output, surface: &WlSurface) {
-    let mut map = layer_map_for_output(output);
-    if map
-        .layer_for_surface(surface, WindowSurfaceType::TOPLEVEL)
-        .is_some()
-    {
-        map.arrange();
-        let layer = map
-            .layer_for_surface(surface, WindowSurfaceType::TOPLEVEL)
-            .unwrap();
-        layer.layer_surface().send_pending_configure();
+        self.remove_layer(surface.wl_surface());
     }
 }
 
-pub fn layout(
-    output: &Output,
-    panel: &mut crate::panel::Panel,
-    transaction: &mut crate::layout_transaction::LayoutTransaction<WlSurface>,
-) {
-    let map = layer_map_for_output(output);
-    let scale = panel.pixels_per_logical;
-    let zone = map.non_exclusive_zone();
-    let app = panel.app;
-    let mut above = false;
-    for layer in map.layers() {
-        let root = layer.wl_surface();
-        if !matches!(layer.layer(), Layer::Top | Layer::Overlay)
-            || map.layer_geometry(layer).is_none_or(|r| r.is_empty())
-        {
-            transaction.remove(root);
-            continue;
-        }
-        above = true;
-        let surface = layer.layer_surface();
-        if let Some(target) = surface.with_pending_state(|s| s.size) {
-            transaction.layer(root, target, surface.current_state().size);
-        }
+impl Server {
+    pub fn placed_layers(&self) -> &[Placement] {
+        &self.stack.placements
     }
-    if above && zone.size.h > 0 {
-        panel.layer_inset = (app.loc.y + app.size.h
-            - (f64::from(zone.loc.y + zone.size.h) * scale).round() as i32)
-            .max(0);
+
+    pub(super) fn remove_layer(&mut self, root: &WlSurface) {
+        let Some(index) = self
+            .stack
+            .entries
+            .iter()
+            .position(|e| e.surface.wl_surface() == root)
+        else {
+            return;
+        };
+        self.stack.entries.remove(index);
+        self.stack.output = None;
+        self.layout.remove(root);
+        self.surface_gone(root);
+        if let Some(output) = &self.output {
+            output.leave(root);
+        }
+        self.requests.request(Reason::Layout);
+    }
+
+    pub(super) fn commit_layer(&mut self, surface: &WlSurface) {
+        let Some(entry) = self
+            .stack
+            .entries
+            .iter_mut()
+            .find(|e| e.surface.wl_surface() == surface)
+        else {
+            return;
+        };
+        let mapped = with_renderer_surface_state(surface, |state| state.surface_size()).flatten();
+        if mapped.is_some() && !entry.surface.ensure_configured() {
+            return;
+        }
+        let removed = entry.mapped.is_some() && mapped.is_none();
+        if mapped.is_some() != entry.mapped.is_some()
+            && let Some(output) = &self.output
+        {
+            if removed {
+                output.leave(surface);
+            } else {
+                output.enter(surface);
+            }
+        }
+        entry.stage = if removed {
+            Stage::Unmapped
+        } else if entry.stage == Stage::Unmapped {
+            Stage::InitialCommit
+        } else {
+            Stage::Configured
+        };
+        entry.spec = with_states(surface, |states| {
+            *states.cached_state.get::<Spec>().current()
+        });
+        entry.mapped = mapped;
+        if removed {
+            self.layout.remove(surface);
+            self.surface_gone(surface);
+        }
+        self.stack.output = None;
+        // Initial configure is required even if no frame can be submitted.
+        if let Some(mut panel) = self.panel {
+            self.layout_layers(&mut panel);
+        }
+        self.requests.request(Reason::Layout);
+    }
+
+    pub fn layout_layers(&mut self, panel: &mut Panel) {
+        let scale = panel.pixels_per_logical;
+        let output = Area::from_size(panel.output_size.to_f64().to_logical(scale).to_i32_round());
+        if self.stack.output != Some(output) {
+            self.stack.output = Some(output);
+            self.stack.placements.clear();
+            let mut zone = output;
+            for exclusive in [true, false] {
+                for plane in [Layer::Overlay, Layer::Top, Layer::Bottom, Layer::Background] {
+                    for entry in self.stack.entries.iter_mut().rev() {
+                        if entry.stage == Stage::Unmapped
+                            || entry.spec.layer != plane
+                            || !entry.surface.alive()
+                        {
+                            continue;
+                        }
+                        let spec = entry.spec;
+                        let edge = reservation(spec);
+                        if edge.is_some() != exclusive {
+                            continue;
+                        }
+                        let area = if spec.exclusive_zone == ExclusiveZone::DontCare {
+                            output
+                        } else {
+                            zone
+                        };
+                        let target = place(area, spec, None).size;
+                        let layer = &entry.surface;
+                        layer.with_pending_state(|state| state.size = Some(target));
+                        if entry.stage == Stage::InitialCommit {
+                            layer.send_configure();
+                            entry.stage = Stage::Configured;
+                        } else {
+                            layer.send_pending_configure();
+                        }
+                        let Some(size) = entry.mapped else {
+                            continue;
+                        };
+                        let root = layer.wl_surface();
+                        self.layout.layer(root, target, layer.current_state().size);
+                        let origin = place(area, spec, Some(size)).loc;
+                        self.stack.placements.push(Placement {
+                            root: root.clone(),
+                            plane,
+                            origin,
+                        });
+                        if let Some((edge, amount)) = edge {
+                            reserve(&mut zone, edge, amount);
+                        }
+                    }
+                }
+            }
+            // Paint and hit-test in z order independently of reservation order.
+            self.stack
+                .placements
+                .sort_by_key(|layer| std::cmp::Reverse(layer.plane as u8));
+            self.stack.usable = zone;
+        }
+        panel.reserve_layers(output.size, self.stack.usable);
     }
 }
 
@@ -117,3 +316,53 @@ smithay::delegate_layer_shell!(Server);
 smithay::delegate_input_method_manager!(Server);
 smithay::delegate_text_input_manager!(Server);
 smithay::delegate_virtual_keyboard_manager!(Server);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use smithay::wayland::shell::wlr_layer::Margins;
+    #[test]
+    fn only_a_single_edge_or_an_edge_with_both_perpendicular_edges_reserves_space() {
+        for mask in 0..=Anchor::all().bits() {
+            let anchor = Anchor::from_bits_truncate(mask);
+            let spec = Spec {
+                anchor,
+                exclusive_zone: ExclusiveZone::Exclusive(30),
+                ..Default::default()
+            };
+            assert_eq!(
+                reservation(spec).is_some(),
+                matches!(mask.count_ones(), 1 | 3)
+            );
+        }
+    }
+
+    #[test]
+    fn four_reservations_compose_and_margins_are_not_applied_twice() {
+        let mut area = Area::from_size((400, 800).into());
+        let spec = Spec {
+            size: (0, 60).into(),
+            anchor: Anchor::TOP | Anchor::LEFT | Anchor::RIGHT,
+            exclusive_zone: ExclusiveZone::Exclusive(60),
+            margin: Margins {
+                top: 8,
+                left: 3,
+                right: 4,
+                bottom: 0,
+            },
+            ..Default::default()
+        };
+        assert_eq!(
+            place(area, spec, None),
+            Rectangle::new((3, 8).into(), (393, 60).into())
+        );
+        let (edge, amount) = reservation(spec).unwrap();
+        reserve(&mut area, edge, amount);
+        reserve(&mut area, Anchor::LEFT, 50);
+        reserve(&mut area, Anchor::RIGHT, 20);
+        reserve(&mut area, Anchor::BOTTOM, 100);
+        assert_eq!(area, Rectangle::new((50, 68).into(), (330, 632).into()));
+        reserve(&mut area, Anchor::TOP, i32::MAX);
+        assert_eq!(area.size.h, 1);
+    }
+}

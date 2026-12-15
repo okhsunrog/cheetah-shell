@@ -63,7 +63,7 @@ impl<K: Eq + Hash + Clone> LayoutTransaction<K> {
             self.pending.remove(key);
         }
     }
-    // Smithay sends layer configures inside LayerMap::arrange. Compare its
+    // Layer layout sends configures through Smithay. Compare its
     // requested size with the state applied by the layer's post-commit hook.
     pub fn layer(
         &mut self,

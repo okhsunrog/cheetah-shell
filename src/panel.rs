@@ -40,7 +40,7 @@ pub struct Panel {
     pub indicators: Rect,
     pub handle: Rect,
     pub navigation_height: i32,
-    pub layer_inset: i32,
+    pub layer_zone: Rect,
     pub camera: Rect,
 }
 
@@ -62,14 +62,45 @@ impl Panel {
         self.handle = Rect::default();
         self
     }
-    pub fn client_height(&self, edge_to_edge: bool) -> i32 {
+    pub fn reserve_layers(
+        &mut self,
+        total: Size<i32, smithay::utils::Logical>,
+        zone: Rectangle<i32, smithay::utils::Logical>,
+    ) {
+        // Convert insets rather than endpoints. Zero inset must leave the
+        // physical edge intact even at a non-integral logical output size.
+        let px = |distance| (f64::from(distance) * self.pixels_per_logical).round() as i32;
+        let left = px(zone.loc.x);
+        let top = px(zone.loc.y);
+        let right = px(total.w - zone.loc.x - zone.size.w);
+        let bottom = px(total.h - zone.loc.y - zone.size.h);
+        self.layer_zone = rect(
+            left,
+            top,
+            (self.output_size.w - left - right).max(1),
+            (self.output_size.h - top - bottom).max(1),
+        );
+    }
+
+    pub fn client_area(&self, edge_to_edge: bool) -> Rect {
         let nav = if edge_to_edge {
             0
         } else {
             self.navigation_height
         };
-        (self.app.size.h - nav.max(self.layer_inset)).max(1)
+        let app = self.app;
+        let zone = self.layer_zone;
+        let x = zone.loc.x.clamp(app.loc.x, app.loc.x + app.size.w - 1);
+        let y = zone.loc.y.clamp(app.loc.y, app.loc.y + app.size.h - 1);
+        let right = (app.loc.x + app.size.w).min(zone.loc.x + zone.size.w);
+        let bottom = (app.loc.y + app.size.h - nav).min(zone.loc.y + zone.size.h);
+        rect(x, y, (right - x).max(1), (bottom - y).max(1))
     }
+
+    pub fn client_height(&self, edge_to_edge: bool) -> i32 {
+        self.client_area(edge_to_edge).size.h
+    }
+
     #[cfg(test)]
     pub fn new(size: Size<i32, Physical>, rotation: Rotation, beside_camera: bool) -> Self {
         Self::scaled(size, rotation, beside_camera, DEVICE_SCALE)
@@ -174,7 +205,7 @@ impl Panel {
         Self {
             output_size: size,
             navigation_height: dp(24.),
-            layer_inset: 0,
+            layer_zone: Rectangle::from_size(size),
             pixels_per_logical: density,
             reduced_buffers: false,
             app: rect(
@@ -248,4 +279,22 @@ mod tests {
             }
         }
     }
+}
+
+#[test]
+fn reservations_intersect_rather_than_double_counting_the_safe_area() {
+    let mut panel = Panel::new((1440, 3120).into(), Rotation::Upright, false);
+    let output = (411, 891).into();
+    let original = panel.client_area(false);
+    panel.reserve_layers(output, Rectangle::from_size(output));
+    assert_eq!(panel.client_area(false), original);
+    panel.reserve_layers(output, Rectangle::new((20, 10).into(), (361, 871).into()));
+    assert_eq!(panel.client_area(false), rect(70, 144, 1265, 2892));
+    assert_eq!(panel.client_area(true), rect(70, 144, 1265, 2941));
+    assert_eq!(
+        panel.fullscreen().client_area(false),
+        rect(70, 35, 1265, 3050)
+    );
+    panel.reserve_layers(output, Rectangle::new((0, 60).into(), (411, 731).into()));
+    assert_eq!(panel.client_area(false), rect(0, 210, 1440, 2560));
 }
