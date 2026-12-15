@@ -99,7 +99,7 @@ impl Server {
         )
     }
 
-    fn input_at(&self, pixel: PixelPoint) -> Option<(Coordinates, Option<Focus>)> {
+    pub(crate) fn input_at(&self, pixel: PixelPoint) -> Option<(Coordinates, Option<Focus>)> {
         let frames = self.frames.borrow();
         let shown = frames.shown()?;
         let root = if self.lock.held() {

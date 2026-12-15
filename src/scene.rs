@@ -24,6 +24,12 @@ pub struct Sprite {
     pub opaque: Option<Rect>,
 }
 
+/// Premultiplied RGBA groups in physical output coordinates.
+pub enum Overlay {
+    Regions(std::collections::BTreeMap<[u8; 4], Vec<Rect>>),
+    Damage,
+}
+
 pub enum Paint {
     Sprite(Sprite),
     Solid(Rect, [f32; 4]),

@@ -142,6 +142,7 @@ fn superseded_and_unimportable_commits_are_discarded() {
 #[test]
 fn synchronized_subsurface_keeps_callbacks_until_visible_and_routes_input_independently() {
     let mut f = Fixture::new();
+    f.input.playground = Some(crate::input::Playground::new(f.start));
     f.map_fullscreen();
     let root = f.client.surface.clone().unwrap();
     let (w, h) = f.client.size;
@@ -194,6 +195,16 @@ fn synchronized_subsurface_keeps_callbacks_until_visible_and_routes_input_indepe
     root.commit();
     let shown = f.show();
     assert_eq!(shown.nodes().count(), 2);
+    let links = shown.describe_surfaces();
+    assert_eq!(links.len(), 2);
+    assert_eq!(links[0]["parent"], links[1]["id"]);
+    assert_eq!(links[0]["root"], links[1]["id"]);
+    assert_eq!(links[1]["parent"], serde_json::Value::Null);
+    assert_eq!(links[1]["role"], "xdg_toplevel");
+    assert_eq!(links[0]["logical"], serde_json::json!([30, 40, 60, 40]));
+    assert_eq!(links[0]["input"], serde_json::Value::Null);
+    assert_eq!(links[0]["visible"], true);
+    assert_eq!(hidden.describe_surfaces()[0]["visible"], false);
     assert!(!initial.same_pixels(&shown));
     shown.send_callbacks(Duration::from_millis(16));
     present(f.feedback(&shown));
@@ -213,6 +224,11 @@ fn synchronized_subsurface_keeps_callbacks_until_visible_and_routes_input_indepe
     root.commit();
     let transparent = f.show();
     assert!(transparent.same_pixels(&shown));
+    let now = transparent.describe_surfaces();
+    assert_eq!(now[0]["id"], links[0]["id"]);
+    assert_eq!(now[0]["input"], serde_json::json!([]));
+    assert_ne!(now[0]["version"], links[0]["version"]);
+    assert_eq!(shown.describe_surfaces(), links);
     f.client.touch.clear();
     f.send(21, Touch::Down(slot, pos));
     assert!(

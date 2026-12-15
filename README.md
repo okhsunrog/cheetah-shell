@@ -11,6 +11,7 @@ A Smithay compositor for the Pixel 7 Pro. The native session drives the DSI pane
 [Layout transactions](docs/0009-layout-transactions.md) coordinate fullscreen, rotation and keyboard insets across client commits.
 [Frame snapshots](docs/0006-frame-snapshots.md) describe how rendering and client input share geometry across display submissions.
 [Gesture ownership](docs/0013-input-routing.md) describes press targets, touch routing and cancellation.
+[Frame inspection](docs/0018-frame-inspection.md) shows hit regions, surface trees and damage.
 [Gesture replay](docs/0017-gesture-replay.md) records timed input from a test session or the nested playground.
 [Wayland access](docs/0015-wayland-access.md) lists connection roles and how to configure trusted layer clients.
 [Protocol checks](docs/0016-wayland-conformance.md) cover the WLCS subset and the controlled Wayland fixture.
@@ -107,6 +108,7 @@ drawer and shade positions. Lift travels from 0 (application) through 1
 | F6 | Pause or resume navigation and sheet animations |
 | F7 | Pause and advance by one 120 Hz interval |
 | F8 | Switch between quarter speed and normal playback, resuming motion |
+| F9 | Cycle through hit targets, surface bounds, damage and off |
 | F10 | Cycle the gesture parameter shown in the title |
 | F11 / F12 | Decrease or increase the selected parameter |
 
@@ -173,9 +175,10 @@ exercise the physical scanout transform. The animation clock starts
 running. `advance` freezes it and steps by up to 60000 ms. As in the
 playground, client rendering, system time and Slint timers remain live.
 
-Commands are serialized. A successful response follows a composed frame,
-including for `inspect`. A client can still have outstanding configure
-requests. Check the returned state when waiting for a client to map.
+Commands are serialized. Input and scene changes wait for a submitted
+frame. Inspection and screenshots read the existing state without requesting
+a new frame. A client can still have outstanding configure requests.
+Check the returned state when waiting for a client to map.
 Use `inspect scene` for the displayed [shell geometry](docs/0006-frame-snapshots.md) in physical pixels, including task IDs and Overview controls.
 The JSON includes the private display name in `wayland_display`.
 Screenshot paths stay in the CLI. The server sends PNG data over the socket.

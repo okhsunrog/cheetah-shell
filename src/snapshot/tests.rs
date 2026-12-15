@@ -13,6 +13,7 @@ fn window() -> Window<u32> {
         Rectangle::new((10, 10).into(), (10, 10).into()),
     ));
     Window {
+        task: None,
         edge_to_edge: false,
         modal: None,
         root: 1,
@@ -46,6 +47,7 @@ fn window() -> Window<u32> {
 
 fn scene(interactive: Option<u32>) -> SceneSnapshot<u32> {
     SceneSnapshot {
+        links: Vec::new(),
         shell: None,
         above: Vec::new(),
         below: Vec::new(),
@@ -139,6 +141,7 @@ fn layer_capture_cannot_redirect_a_contact_or_leak_through_lock() {
     let mut scene = scene(Some(1));
     let (grab, _) = scene.target(Some(&1), false, point).unwrap();
     scene.above.push(LayerTree {
+        plane: Layer::Top,
         keyboard: Default::default(),
         coords: Coordinates {
             origin: (50, 100).into(),
@@ -179,6 +182,7 @@ fn direct_requires_a_single_interactive_root_without_overlay() {
     assert_eq!(scene.scanout_candidate(), None); // popup
     scene.windows[0].trees.pop();
     scene.above.push(LayerTree {
+        plane: Layer::Top,
         keyboard: Default::default(),
         coords: Coordinates::unscaled(),
         nodes: window().nodes,

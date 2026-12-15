@@ -4,7 +4,6 @@ use super::{Compositor, frame::PreparedFrame};
 #[cfg(feature = "phone")]
 use crate::backend::Backend;
 use crate::{
-    input::control::Control,
     panel::Rotation,
     presentation::FrameId,
     render,
@@ -104,10 +103,12 @@ impl Compositor {
         } else {
             self.backend.transform()
         };
+        let overlay = self.shell.diagnostic_overlay(snapshot);
         let (renderer, mut target, age) = self.backend.bind()?;
         let render::Painted {
             sync,
             damage,
+            logical_damage,
             omitted,
         } = self.composition.draw(
             renderer,
@@ -120,13 +121,13 @@ impl Compositor {
                 mode,
                 scale: frame.panel.pixels_per_logical,
                 age,
+                overlay,
             },
         )?;
         let readback = !locked
-            && (self.probes.control.as_ref().is_some_and(Control::capture)
-                || (self.probes.capture.is_some()
-                    && frame.requests.has(Reason::Client)
-                    && !snapshot.windows.is_empty()));
+            && self.probes.capture.is_some()
+            && frame.requests.has(Reason::Client)
+            && !snapshot.windows.is_empty();
         let size = frame.panel.output_size;
         let mapping = if readback {
             Some(renderer.copy_framebuffer(
@@ -147,6 +148,9 @@ impl Compositor {
         };
         if !self.backend.submit(id, damage, sync, feedback, touch)? {
             return Ok(Submission::Rejected);
+        }
+        if let Some(ctl) = &mut self.probes.control {
+            ctl.damage(id, damage, logical_damage.as_deref());
         }
         Ok(Submission::Composed(mapping))
     }

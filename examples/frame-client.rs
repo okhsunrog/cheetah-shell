@@ -1,6 +1,6 @@
 //! A real SHM xdg_toplevel. It alternates immutable buffers only after the
 //! compositor grants a frame callback, so a frozen overview is observable.
-//! Use --levels for a static fullscreen grid with no callback loop.
+//! Use --static for a stationary app or --levels for a fullscreen grid.
 use std::{fs::File, io::Write, os::fd::AsFd};
 use wayland_client::{
     Connection, Dispatch, QueueHandle, delegate_noop,
@@ -63,7 +63,7 @@ struct Window {
     frame: usize,
 }
 struct Client {
-    levels: bool,
+    still: bool,
     callback_only: bool,
     stall_resize: bool,
     done: bool,
@@ -87,7 +87,7 @@ impl Client {
             self.done = true;
             return;
         }
-        if !self.levels {
+        if !self.still {
             window.surface.frame(q, index);
         }
         window.surface.commit();
@@ -266,7 +266,7 @@ fn main() -> anyhow::Result<()> {
     let levels = std::env::args().any(|a| a == "--levels");
     let direct = std::env::args().any(|a| a == "--scanout");
     let mut s = Client {
-        levels,
+        still: levels || std::env::args().any(|a| a == "--static"),
         windows: Vec::new(),
         stall_resize: std::env::args().any(|a| a == "--stall-resize"),
         callback_only: std::env::args().any(|a| a == "--callback-only"),
@@ -280,6 +280,10 @@ fn main() -> anyhow::Result<()> {
     anyhow::ensure!(
         !levels || (!s.callback_only && count == 1 && !direct),
         "--levels requires a single static SHM window"
+    );
+    anyhow::ensure!(
+        !s.still || !s.callback_only,
+        "a static window cannot request callbacks"
     );
     for index in 0..count {
         let surface = compositor.create_surface(&q, ());
@@ -304,9 +308,9 @@ fn main() -> anyhow::Result<()> {
         } else {
             let mut file: File = tempfile::tempfile()?;
             let length = 200 * 400 * 4;
-            const PHASES: i32 = 48;
-            for phase in 0..PHASES {
-                let level = phase.min(PHASES - phase) as u32;
+            let phases: i32 = if s.still { 1 } else { 48 };
+            for phase in 0..phases {
+                let level = phase.min(phases - phase) as u32;
                 let accent = 0xff297aa0_u32 + (level << 8);
                 let pixels: Vec<_> = (0..400)
                     .flat_map(|y| {
@@ -335,8 +339,8 @@ fn main() -> anyhow::Result<()> {
                     .collect();
                 file.write_all(&pixels)?;
             }
-            let pool = shm.create_pool(file.as_fd(), length * PHASES, &q, ());
-            let buffers = (0..PHASES)
+            let pool = shm.create_pool(file.as_fd(), length * phases, &q, ());
+            let buffers = (0..phases)
                 .map(|phase| length * phase)
                 .map(|offset| {
                     pool.create_buffer(offset, 200, 400, 800, wl_shm::Format::Xrgb8888, &q, ())

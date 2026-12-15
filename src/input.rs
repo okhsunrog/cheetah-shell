@@ -122,6 +122,7 @@ pub enum Touch {
     Frame,
 }
 pub mod control;
+pub mod diagnostics;
 mod playground;
 pub use playground::Playground;
 
@@ -144,13 +145,8 @@ impl ShellState {
         let [l, t, w, h] = self.viewport;
         [(x - l) / w, (y - t) / h]
     }
-    fn top_shade_edge(&self, p: [f64; 2]) -> bool {
-        if self
-            .shown()
-            .as_ref()
-            .and_then(|s| s.shell.as_ref())
-            .map_or(self.immersive, |f| f.immersive)
-        {
+    fn top_shade_edge(&self, p: [f64; 2], frame: Option<&crate::layout::ShellFrame>) -> bool {
+        if frame.map_or(self.immersive, |f| f.immersive) {
             // content() uses the normal work area, even for pixels above it.
             // Measure the shade gesture from the physical top of the output.
             let [_, top, _, height] = self.viewport;
@@ -170,10 +166,8 @@ impl ShellState {
         }
         self.cards = Default::default();
     }
-    fn audio_hit(&self, p: [f64; 2]) -> bool {
-        if let Some(scene) = self.shown()
-            && let Some(f) = &scene.shell
-        {
+    fn audio_hit(&self, p: [f64; 2], frame: Option<&crate::layout::ShellFrame>) -> bool {
+        if let Some(f) = frame {
             return f.volume.is_some_and(|r| {
                 let p = f.pixel(p);
                 let scale = f.atlas.scale;
@@ -187,10 +181,8 @@ impl ShellState {
             && (0. ..=80.).contains(&((1. - p[0]) * self.light.width))
             && (-6. ..=172.).contains(&(p[1] * self.height_dp - self.volume_top()))
     }
-    fn banner_hit(&self, p: [f64; 2]) -> bool {
-        if let Some(scene) = self.shown()
-            && let Some(f) = &scene.shell
-        {
+    fn banner_hit(&self, p: [f64; 2], frame: Option<&crate::layout::ShellFrame>) -> bool {
+        if let Some(f) = frame {
             return f.banner.is_some_and(|(_, r)| {
                 let p = f.pixel(p);
                 let scale = f.atlas.scale;
@@ -233,14 +225,18 @@ impl ShellState {
         matches!(self.router.contact, Some(Contact::Audio(_)))
     }
     fn over_app(&self, p: [f64; 2]) -> bool {
-        if self.covered || self.dark || self.audio_hit(p) || self.banner_hit(p) {
+        self.over_app_in(p, self.shown().as_deref())
+    }
+    fn over_app_in(&self, p: [f64; 2], shown: Option<&crate::snapshot::SceneSnapshot>) -> bool {
+        let frame = shown.and_then(|s| s.shell.as_ref());
+        if self.covered || self.dark || self.audio_hit(p, frame) || self.banner_hit(p, frame) {
             return false;
         }
         if self.shade.engaged() {
             return false;
         }
         if self.frames.is_some() {
-            let Some(scene) = self.shown() else {
+            let Some(scene) = shown else {
                 return false;
             };
             let Some(frame) = &scene.shell else {
@@ -766,6 +762,7 @@ impl ShellState {
                                 | NamedKey::F6
                                 | NamedKey::F7
                                 | NamedKey::F8
+                                | NamedKey::F9
                                 | NamedKey::F10
                                 | NamedKey::F11
                                 | NamedKey::F12
@@ -912,10 +909,10 @@ mod tests {
         ];
         let search = input.content(1048. / 1440., 73. / 3120.);
         assert!(search[1] < 0.);
-        assert!(input.top_shade_edge(search) && !input.over_app(search));
+        assert!(input.top_shade_edge(search, None) && !input.over_app(search));
         input.immersive = true;
-        assert!(input.over_app(search) && !input.top_shade_edge(search));
-        assert!(input.top_shade_edge(input.content(0.5, 12. / 3120.)));
+        assert!(input.over_app(search) && !input.top_shade_edge(search, None));
+        assert!(input.top_shade_edge(input.content(0.5, 12. / 3120.), None));
         input.down(search, Instant::now());
         assert!(matches!(input.router.contact, Some(Contact::Client)));
         assert_eq!(input.shade.position, 0.);

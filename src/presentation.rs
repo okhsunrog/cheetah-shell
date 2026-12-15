@@ -105,6 +105,11 @@ pub type DisplayedScene = Rc<RefCell<Presentation<Rc<crate::snapshot::SceneSnaps
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FrameId(u64);
+impl FrameId {
+    pub fn raw(self) -> u64 {
+        self.0
+    }
+}
 
 pub struct Presentation<T> {
     next: u64,

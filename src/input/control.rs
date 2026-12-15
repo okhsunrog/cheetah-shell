@@ -40,6 +40,7 @@ pub struct Control {
     fingers: [bool; 16],
     pressed: bool,
     start: Instant,
+    damage: serde_json::Value,
 }
 
 fn serve(stream: &mut UnixStream, tx: &channel::Sender<Request>) -> Result<bool> {
@@ -97,6 +98,7 @@ impl Control {
             fingers: [false; 16],
             pressed: false,
             start,
+            damage: serde_json::Value::Null,
         };
         std::fs::set_permissions(&control.path, std::fs::Permissions::from_mode(0o600))?;
         let (tx, rx) = channel::channel();
@@ -125,6 +127,21 @@ impl Control {
         Ok(control)
     }
 
+    pub fn damage(
+        &mut self,
+        id: crate::presentation::FrameId,
+        repair: &[crate::panel::Rect],
+        changes: Option<&[crate::panel::Rect]>,
+    ) {
+        let rectangles = |rects: &[crate::panel::Rect]| {
+            rects
+                .iter()
+                .map(|r| [r.loc.x, r.loc.y, r.size.w, r.size.h])
+                .collect::<Vec<_>>()
+        };
+        self.damage = serde_json::json!({"frame":id.raw(), "repair":rectangles(repair),"changes":changes.map(rectangles)});
+    }
+
     pub fn dispatch(
         &mut self,
         input: &mut ShellState,
@@ -137,6 +154,33 @@ impl Control {
             return;
         };
         let args: Vec<_> = req.command.split_ascii_whitespace().collect();
+        if args == ["inspect", "damage"] {
+            let _ = req.reply.send(Reply::Text(self.damage.to_string()));
+            return;
+        }
+        if args == ["screenshot"] {
+            let reply = if input.shown().is_some_and(|s| s.shell.is_some())
+                && !input.locked
+                && !server.lock.held()
+            {
+                match backend.test_pixels() {
+                    Ok((size, pixels)) => Reply::Pixels(size, pixels),
+                    Err(error) => Reply::Text(format!("ERR {error}")),
+                }
+            } else {
+                Reply::Text("ERR protected or unavailable output".into())
+            };
+            let _ = req.reply.send(reply);
+            return;
+        }
+        if let ["inspect", "hit", x, y] = args.as_slice() {
+            let reply = match hit_test(input, server, x, y) {
+                Ok(hit) => hit.to_string(),
+                Err(error) => format!("ERR {error}"),
+            };
+            let _ = req.reply.send(Reply::Text(reply));
+            return;
+        }
         if args == ["record", "stop"] {
             if self.pressed || self.fingers.contains(&true) {
                 let _ = req
@@ -158,7 +202,7 @@ impl Control {
                 if inspect {
                     // Inspection must not manufacture a frame or alter damage history.
                     let rotation = input.playground.as_ref().unwrap().rotation;
-                    self.finish(input, server, rotation, None, ui);
+                    self.finish(input, server, rotation, ui);
                 } else {
                     input.requests.request(Reason::Output);
                 }
@@ -190,10 +234,12 @@ impl Control {
             ["inspect"]
             | [
                 "inspect",
-                "focus" | "tasks" | "scene" | "textures" | "gesture",
+                "focus" | "tasks" | "scene" | "textures" | "gesture" | "surfaces",
             ]
-            | ["screenshot"]
             | ["quit"] => {}
+            ["overlay", mode] => {
+                input.playground.as_mut().unwrap().overlay = super::diagnostics::Mode::parse(mode)?
+            }
             ["cancel"] => {
                 self.fingers.fill(false);
                 self.pressed = false;
@@ -400,82 +446,83 @@ impl Control {
         Ok(())
     }
 
-    pub fn capture(&self) -> bool {
-        self.pending
-            .as_ref()
-            .is_some_and(|r| r.command.trim() == "screenshot")
-    }
-
     pub fn finish(
         &mut self,
         input: &ShellState,
         server: &Server,
         rotation: Rotation,
-        pixels: Option<Vec<u8>>,
         ui: &crate::shell_ui::ShellUi,
     ) {
         let Some(request) = self.pending.take() else {
             return;
         };
         let size = server.panel.unwrap().output_size;
-        let reply = if let Some(pixels) = pixels {
-            Reply::Pixels(size, pixels)
-        } else {
-            let focus = serde_json::json!({
-                "task_id":input.wm.active().map(|t|t.id.0),
-                "active":server.active.as_ref().and_then(crate::server::app_id),
-                "keyboard":server.seat_handle.get_keyboard().unwrap().current_focus().as_ref().and_then(crate::server::app_id),
-                "contacts":self.fingers.iter().filter(|v|**v).count(),
-                "client_contacts":server.client_contacts(),
-                "pointer_down":self.pressed,
-            });
-            let view = match input.wm.view() {
-                View::Home => "home",
-                View::Application(_) => "application",
-                View::Overview => "overview",
-                View::Transition => "transition",
-            };
-            let state = if request.command.split_ascii_whitespace().next() == Some("tune") {
-                let tuning = input.wm.lift.tuning;
-                serde_json::Value::Object(
-                    crate::gesture::Tuning::PARAMETERS
-                        .into_iter()
-                        .map(|name| (name.to_owned(), serde_json::json!(tuning.value(name))))
-                        .collect(),
-                )
-            } else if request
-                .command
-                .split_ascii_whitespace()
-                .eq(["inspect", "gesture"])
-            {
-                let gesture = input.gesture();
-                serde_json::json!({"state":gesture.phase(),"winner":gesture.winner().map(|g|g.name()),"active":gesture.candidates(false).collect::<Vec<_>>(), "retired":gesture.candidates(true).collect::<Vec<_>>()})
-            } else if request
-                .command
-                .split_ascii_whitespace()
-                .eq(["inspect", "textures"])
-            {
-                ui.texture_report()
-            } else if request
-                .command
-                .split_ascii_whitespace()
-                .eq(["inspect", "scene"])
-            {
-                input
-                    .shown()
-                    .as_ref()
-                    .and_then(|shown| {
-                        let mut scene = describe_scene(shown.shell.as_ref()?);
-                        scene["single_root"] = shown.scanout_candidate().is_some().into();
-                        Some(scene)
-                    })
-                    .unwrap_or_default()
-            } else if request
-                .command
-                .split_ascii_whitespace()
-                .eq(["inspect", "tasks"])
-            {
-                let tasks:Vec<_>=input.wm.tasks().iter().map(|task|{
+        let focus = serde_json::json!({
+            "task_id":input.wm.active().map(|t|t.id.0),
+            "active":server.active.as_ref().and_then(crate::server::app_id),
+            "keyboard":server.seat_handle.get_keyboard().unwrap().current_focus().as_ref().and_then(crate::server::app_id),
+            "contacts":self.fingers.iter().filter(|v|**v).count(),
+            "client_contacts":server.client_contacts(),
+            "pointer_down":self.pressed,
+        });
+        let view = match input.wm.view() {
+            View::Home => "home",
+            View::Application(_) => "application",
+            View::Overview => "overview",
+            View::Transition => "transition",
+        };
+        let state = if request.command.split_ascii_whitespace().next() == Some("tune") {
+            let tuning = input.wm.lift.tuning;
+            serde_json::Value::Object(
+                crate::gesture::Tuning::PARAMETERS
+                    .into_iter()
+                    .map(|name| (name.to_owned(), serde_json::json!(tuning.value(name))))
+                    .collect(),
+            )
+        } else if request
+            .command
+            .split_ascii_whitespace()
+            .eq(["inspect", "gesture"])
+        {
+            let gesture = input.gesture();
+            serde_json::json!({"state":gesture.phase(),"winner":gesture.winner().map(|g|g.name()),"active":gesture.candidates(false).collect::<Vec<_>>(), "retired":gesture.candidates(true).collect::<Vec<_>>()})
+        } else if request
+            .command
+            .split_ascii_whitespace()
+            .eq(["inspect", "textures"])
+        {
+            ui.texture_report()
+        } else if request
+            .command
+            .split_ascii_whitespace()
+            .eq(["inspect", "surfaces"])
+        {
+            let nodes = input
+                .shown()
+                .map(|s| s.describe_surfaces())
+                .unwrap_or_default();
+            serde_json::json!({"frame":frame_id(input),"nodes":nodes})
+        } else if request
+            .command
+            .split_ascii_whitespace()
+            .eq(["inspect", "scene"])
+        {
+            input
+                .shown()
+                .as_ref()
+                .and_then(|shown| {
+                    let mut scene = describe_scene(shown.shell.as_ref()?);
+                    scene["frame"] = frame_id(input).into();
+                    scene["single_root"] = shown.scanout_candidate().is_some().into();
+                    Some(scene)
+                })
+                .unwrap_or_default()
+        } else if request
+            .command
+            .split_ascii_whitespace()
+            .eq(["inspect", "tasks"])
+        {
+            let tasks:Vec<_>=input.wm.tasks().iter().map(|task|{
                     match &task.content{
                         Content::Window(window,surface)=>serde_json::json!({
                             "id":task.id.0, "window_id":window.0, "app_id":crate::server::app_id(surface), "kind":"wayland"
@@ -485,26 +532,25 @@ impl Control {
                         })
                     }
                 }).collect();
-                serde_json::json!({"view":view,"active":focus["task_id"],"tasks":tasks})
-            } else if request
-                .command
-                .split_ascii_whitespace()
-                .eq(["inspect", "focus"])
-            {
-                focus
-            } else {
-                serde_json::json!({
-                    "width":size.w,"height":size.h,"rotation":rotation.degrees(),
-                    "view":view,"focus":focus,"paused":!input.motion_running(),"tasks":input.wm.tasks().len(),
-                    "settings":input.settings_active(),"fullscreen":input.immersive,
-                    "lift":input.wm.lift.progress,"row":input.wm.lift.row,"drawer":input.drawer.position,"shade":input.shade.position,
-                    "wayland_display":self.display,
-                    "recording":input.playground.as_ref().is_some_and(super::Playground::capturing)
-                })
-            };
-            Reply::Text(state.to_string())
+            serde_json::json!({"view":view,"active":focus["task_id"],"tasks":tasks})
+        } else if request
+            .command
+            .split_ascii_whitespace()
+            .eq(["inspect", "focus"])
+        {
+            focus
+        } else {
+            serde_json::json!({
+                "width":size.w,"height":size.h,"rotation":rotation.degrees(),
+                "view":view,"focus":focus,"paused":!input.motion_running(),"tasks":input.wm.tasks().len(),
+                "settings":input.settings_active(),"fullscreen":input.immersive,
+                "lift":input.wm.lift.progress,"row":input.wm.lift.row,"drawer":input.drawer.position,"shade":input.shade.position,
+                "wayland_display":self.display, "frame":frame_id(input),
+                "overlay":input.playground.as_ref().map(|p|p.overlay.name()),
+                "recording":input.playground.as_ref().is_some_and(super::Playground::capturing)
+            })
         };
-        let _ = request.reply.send(reply);
+        let _ = request.reply.send(Reply::Text(state.to_string()));
     }
 }
 
@@ -540,4 +586,39 @@ fn describe_scene(f: &crate::layout::ShellFrame) -> serde_json::Value {
         "volume":f.volume.map(bounds),"banner":f.banner.map(|(_,r)|bounds(r)),
         "cover":f.cover.map(bounds),"opening":f.opening.map(|v|bounds(v.card)),
     })
+}
+
+fn frame_id(input: &ShellState) -> Option<u64> {
+    Some(input.frames.as_ref()?.borrow().shown_id()?.raw())
+}
+
+fn hit_test(input: &ShellState, server: &Server, x: &str, y: &str) -> Result<serde_json::Value> {
+    use super::target::Target;
+    let (x, y) = (x.parse::<u32>()?, y.parse::<u32>()?);
+    let shown = input.shown().context("output not ready")?;
+    let frame = shown.shell.as_ref().context("protected output")?;
+    let pixel = (f64::from(x), f64::from(y)).into();
+    let size = frame.panel.output_size;
+    ensure!(x < size.w as u32 && y < size.h as u32, "outside output");
+    let p = input.content(
+        f64::from(x) / f64::from(size.w),
+        f64::from(y) / f64::from(size.h),
+    );
+    let target = input.press_target(p);
+    let candidate = if matches!(
+        target,
+        Target::Client | Target::Layer | Target::Navigation { tap: true, .. }
+    ) {
+        server.input_at(pixel).and_then(|(coords,hit)| {
+            let (surface,offset)=hit?;
+            let local=coords.local(pixel)-offset;
+            Some(serde_json::json!({"id":crate::snapshot::inspect::id(&surface),"local":[local.x,local.y]}))
+        })
+    } else {
+        None
+    };
+    Ok(serde_json::json!({
+        "frame":frame_id(input),"pixel":[x,y],"target":target.name(),"candidate":candidate,
+        "card":frame.card_at(p).map(|id|id.0)
+    }))
 }

@@ -5,7 +5,7 @@ mod effects;
 
 use crate::{
     panel::Rect,
-    scene::{Paint, Plan, Sprite},
+    scene::{Overlay, Paint, Plan, Sprite},
     snapshot::SceneSnapshot,
 };
 use anyhow::Result;
@@ -27,6 +27,7 @@ pub trait Textures {
 pub struct Composition {
     history: damage::History,
     effects: effects::Effects,
+    overlaid: bool,
 }
 
 pub struct Request<'a> {
@@ -37,11 +38,13 @@ pub struct Request<'a> {
     pub mode: Size<i32, Physical>,
     pub scale: f64,
     pub age: usize,
+    pub overlay: Option<Overlay>,
 }
 
 pub struct Painted {
     pub sync: SyncPoint,
     pub damage: Vec<Rect>,
+    pub logical_damage: Option<Vec<Rect>>,
     pub omitted: Vec<WlSurface>,
 }
 
@@ -50,6 +53,7 @@ impl Composition {
         Ok(Self {
             history: Default::default(),
             effects: effects::Effects::new(renderer)?,
+            overlaid: false,
         })
     }
 
@@ -71,6 +75,7 @@ impl Composition {
             mode,
             scale,
             age,
+            overlay,
         } = request;
         let mut omitted = Vec::new();
         // Keep the protected path independent of UI resources and old pixels.
@@ -88,6 +93,7 @@ impl Composition {
             return Ok(Painted {
                 sync,
                 damage: vec![Rectangle::from_size(mode)],
+                logical_damage: None,
                 omitted,
             });
         };
@@ -95,9 +101,24 @@ impl Composition {
         let p = plan.panel;
         let full = Rectangle::from_size(p.output_size);
         let clients = clients::Clients::import(renderer, snapshot, &mut omitted);
-        let damage =
+        // Estimate changes relative to the preceding scene while drawing
+        // diagnostics. The inspection colours themselves must never persist.
+        let age = if overlay.is_some() {
+            1
+        } else if self.overlaid {
+            0
+        } else {
+            age
+        };
+        self.overlaid = overlay.is_some();
+        let mut damage =
             self.history
                 .repair(plan, &clients.windows, layout.revision, transform, age)?;
+        let logical_damage = overlay.as_ref().map(|_| {
+            let logical = std::mem::take(&mut damage.output);
+            damage = damage::Damage::full(full, p.app);
+            logical
+        });
         let sample = self.effects.prepare(renderer, textures, plan, transform)?;
         let mut frame = renderer.render(
             target,
@@ -150,8 +171,27 @@ impl Composition {
                 }
             }
         }
+        if let Some(overlay) = overlay {
+            match overlay {
+                Overlay::Regions(colors) => {
+                    for (color, regions) in colors {
+                        frame.draw_solid(
+                            full,
+                            &regions,
+                            Color32F::from(color.map(|c| f32::from(c) / 255.)),
+                        )?;
+                    }
+                }
+                Overlay::Damage => frame.draw_solid(
+                    full,
+                    logical_damage.as_deref().unwrap_or_default(),
+                    Color32F::new(0.38, 0.055, 0.11, 0.43),
+                )?,
+            }
+        }
         Ok(Painted {
             sync: frame.finish()?,
+            logical_damage,
             damage: damage.output,
             omitted,
         })

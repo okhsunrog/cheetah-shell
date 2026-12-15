@@ -1,10 +1,6 @@
 //! Optional readback, test socket and benchmark bookkeeping.
 use super::{Compositor, frame::PreparedFrame};
-use crate::{
-    capture::{self, Capture},
-    input::control::Control,
-    scheduler::Reason,
-};
+use crate::{capture::Capture, input::control::Control, scheduler::Reason};
 use anyhow::{Result, ensure};
 use smithay::backend::renderer::gles::GlesMapping;
 use std::time::{Duration, Instant};
@@ -76,17 +72,7 @@ impl Compositor {
         // Mapping a readback makes the EGL context surfaceless. Do it only
         // after submitting the window surface.
         if let Some(ctl) = &mut self.probes.control {
-            let pixels = mapping
-                .as_ref()
-                .map(|m| capture::read_pixels(self.backend.renderer(), m, size.w))
-                .transpose()?;
-            ctl.finish(
-                &self.shell,
-                &self.server,
-                self.output.rotation,
-                pixels,
-                &self.bar,
-            );
+            ctl.finish(&self.shell, &self.server, self.output.rotation, &self.bar);
         } else if let (Some(c), Some(mapping)) = (&mut self.probes.capture, mapping) {
             let first = c.first();
             c.record(

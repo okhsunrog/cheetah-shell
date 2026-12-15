@@ -53,6 +53,14 @@ pub(super) struct Damage {
     clear: Option<Vec<Rect>>,
 }
 impl Damage {
+    pub fn full(full: Rect, work: Rect) -> Self {
+        Self {
+            output: vec![full],
+            work: vec![work],
+            background: None,
+            clear: None,
+        }
+    }
     pub fn clear(&self) -> &[Rect] {
         self.clear.as_deref().unwrap_or(&self.output)
     }

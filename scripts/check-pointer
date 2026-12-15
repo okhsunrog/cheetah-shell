@@ -125,6 +125,17 @@ await_frame() {
 }
 if [[ ${2:-} == playground ]]; then
     await_frame opened blue 14,96
+    for overlay in hit surfaces damage off; do
+        wtype -s 80 -k F9 -s 100
+        for ((i=0;i<60;i++)); do
+            title=$(swaymsg -t get_tree | jq -r "..|objects|select(.focused? == true)|.name")
+            if [[ "$title" == *"overlay $overlay "* ]]; then break; fi
+            sleep .04
+        done
+        [[ "$title" == *"overlay $overlay "* ]]
+        timeout 4s grim -o HEADLESS-1 "$artifacts/overlay-$overlay.png"
+    done
+    await_frame restored blue 14,96
     wtype -s 150 -k F10 -s 80 -k F12 -s 100
     swaymsg -t get_tree | jq -r "..|objects|select(.focused? == true)|.name" >"$artifacts/title.txt"
     printf '%s\n' '200 787' press '200 514' >&3

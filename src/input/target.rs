@@ -42,19 +42,51 @@ pub(super) enum Target {
     },
 }
 
+impl Target {
+    pub(super) fn name(&self) -> &'static str {
+        match self {
+            Self::Blocked => "blocked",
+            Self::Audio { mute: true } => "mute",
+            Self::Audio { mute: false } => "volume",
+            Self::Cover => "cover",
+            Self::Banner(_) => "banner",
+            Self::DismissOpening => "dismiss-opening",
+            Self::SideBar => "side-bar",
+            Self::HomeEdge { .. } => "home-edge",
+            Self::Light => "brightness",
+            Self::Shade(_) => "shade",
+            Self::Card { modal: true, .. } => "card-menu",
+            Self::Card { .. } => "card",
+            Self::Launcher { .. } => "launcher",
+            Self::SettingsEdge => "settings-edge",
+            Self::Settings => "settings",
+            Self::Client => "client",
+            Self::Layer => "layer",
+            Self::Navigation { tap: true, .. } => "navigation-tap",
+            Self::Navigation { .. } => "navigation",
+        }
+    }
+}
+
 impl ShellState {
     pub(super) fn press_target(&self, p: [f64; 2]) -> Target {
+        self.press_target_in(p, self.shown().as_deref())
+    }
+    pub(super) fn press_target_in(
+        &self,
+        p: [f64; 2],
+        shown: Option<&crate::snapshot::SceneSnapshot>,
+    ) -> Target {
         if self.dark || self.router.contact.is_some() {
             return Target::Blocked;
         }
-        let shown = self.shown();
-        let frame = shown.as_ref().and_then(|s| s.shell.as_ref());
+        let frame = shown.and_then(|s| s.shell.as_ref());
         if (self.frames.is_some() && frame.is_none())
             || frame.is_some_and(|f| f.cover.is_some() && !self.covered)
         {
             return Target::Blocked;
         }
-        if self.audio_hit(p) {
+        if self.audio_hit(p, frame) {
             return if self.volume_until.is_some() {
                 Target::Audio {
                     mute: p[1] * self.height_dp - self.volume_top() >= 124.,
@@ -66,7 +98,7 @@ impl ShellState {
         if self.covered {
             return Target::Cover;
         }
-        if self.banner_hit(p) {
+        if self.banner_hit(p, frame) {
             let id = frame
                 .and_then(|f| f.banner)
                 .map_or(self.banner, |(id, _)| id);
@@ -111,8 +143,8 @@ impl ShellState {
         if shade_pos == 0.
             && !self.shade.engaged()
             && !self.on_handle(p)
-            && !self.top_shade_edge(p)
-            && let (Some(shown), Some(frame)) = (&shown, frame)
+            && !self.top_shade_edge(p, frame)
+            && let (Some(shown), Some(frame)) = (shown, frame)
             && shown.upper_layer_hit(frame.pixel(p))
         {
             return Target::Layer;
@@ -132,7 +164,7 @@ impl ShellState {
         {
             return Target::Light;
         }
-        if self.top_shade_edge(p) || shade_pos > 0. {
+        if self.top_shade_edge(p, frame) || shade_pos > 0. {
             return Target::Shade(shade_pos);
         }
         if overview && !bottom && (modal || hit.is_some()) {
@@ -150,7 +182,7 @@ impl ShellState {
                 top,
             };
         }
-        let client = self.over_app(p);
+        let client = self.over_app_in(p, shown);
         if !bottom {
             if client {
                 return Target::Client;

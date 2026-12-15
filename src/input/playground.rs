@@ -14,6 +14,7 @@ pub struct Playground {
     pressed: bool,
     title: String,
     parameter: usize,
+    pub overlay: diagnostics::Mode,
     pub rotation: crate::panel::Rotation,
     pub(super) recorder: super::record::Recorder,
 }
@@ -30,6 +31,7 @@ impl Playground {
             pressed: false,
             title: String::new(),
             parameter: 0,
+            overlay: Default::default(),
             rotation: crate::panel::Rotation::Upright,
             recorder: super::record::Recorder::Off,
         }
@@ -100,8 +102,9 @@ impl ShellState {
         };
         let name = crate::gesture::Tuning::PARAMETERS[p.parameter];
         let value = self.wm.lift.tuning.value(name).unwrap();
+        let overlay = p.overlay.name();
         let title = format!(
-            "Cheetah {speed} · {name} {value:.2} · lift {:.2} · row {:.2} · drawer {:.2} · shade {:.2}",
+            "Cheetah {speed} · overlay {overlay} · {name} {value:.2} · lift {:.2} · row {:.2} · drawer {:.2} · shade {:.2}",
             self.wm.lift.progress, self.wm.lift.row, self.drawer.position, self.shade.position
         );
         if title != p.title {
@@ -118,6 +121,7 @@ impl ShellState {
         use cheetah_shell::recording::{Event, Scene};
         let t = p.at(wall);
         match key {
+            F9 => p.overlay = p.overlay.next(),
             F10 => p.parameter = (p.parameter + 1) % crate::gesture::Tuning::PARAMETERS.len(),
             F11 | F12 => {
                 let name = crate::gesture::Tuning::PARAMETERS[p.parameter];

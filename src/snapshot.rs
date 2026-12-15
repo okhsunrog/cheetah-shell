@@ -1,5 +1,6 @@
 //! One output frame with shell and client geometry. The renderer and input router use
 //! the same front-to-back order, rounded origins, clip and frozen regions.
+pub mod inspect;
 mod visibility;
 use crate::{
     panel::{Panel, Rect},
@@ -157,6 +158,7 @@ impl Placement {
 
 pub struct Window<S = WlSurface> {
     pub root: S,
+    pub task: Option<crate::wm::TaskId>,
     pub card: Rect,
     pub edge_to_edge: bool,
     // Front-to-back node prefix belonging to the active modal subtree.
@@ -184,6 +186,7 @@ impl<S> Window<S> {
 }
 
 pub struct LayerTree<S> {
+    plane: Layer,
     keyboard: KeyboardInteractivity,
     pub coords: Coordinates,
     pub nodes: Vec<Node<S>>,
@@ -204,6 +207,7 @@ pub struct SceneSnapshot<S = WlSurface> {
     pub below: Vec<LayerTree<S>>,
     pub windows: Vec<Window<S>>,
     access: Access<S>,
+    links: Vec<inspect::Link>,
 }
 
 impl<S: PartialEq> SceneSnapshot<S> {
@@ -372,6 +376,7 @@ impl SceneSnapshot {
             windows: vec![Window {
                 modal: None,
                 root: root.clone(),
+                task: None,
                 card: Rectangle::from_size(panel.output_size),
                 edge_to_edge: false,
                 placement,
@@ -379,6 +384,7 @@ impl SceneSnapshot {
                 trees: vec![root.clone()],
             }],
             access: Access::Lock(root.clone()),
+            links: Vec::new(),
         };
         frame.classify(Rectangle::from_size(panel.output_size));
         frame
@@ -391,6 +397,7 @@ impl SceneSnapshot {
             below: Vec::new(),
             windows: Vec::new(),
             access: Access::Blocked,
+            links: Vec::new(),
         }
     }
 
@@ -504,6 +511,7 @@ impl SceneSnapshot {
                     _ => &mut scene.below,
                 };
                 stack.push(LayerTree {
+                    plane,
                     keyboard: layer.keyboard,
                     coords,
                     nodes,
@@ -550,6 +558,7 @@ impl SceneSnapshot {
             scene.windows.push(Window {
                 modal,
                 root: root.clone(),
+                task: Some(task.id),
                 card,
                 edge_to_edge,
                 placement,
@@ -558,6 +567,9 @@ impl SceneSnapshot {
             });
         }
         scene.classify(Rectangle::from_size(panel.output_size));
+        if input.playground.is_some() {
+            scene.links = scene.collect_links();
+        }
         scene
     }
 

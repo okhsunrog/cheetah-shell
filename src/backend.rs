@@ -19,6 +19,7 @@ pub struct Headless {
     renderer: GlesRenderer,
     texture: GlesTexture,
     next_frame: std::time::Instant,
+    painted: bool,
 }
 
 impl Headless {
@@ -31,6 +32,7 @@ impl Headless {
             renderer,
             texture,
             next_frame: std::time::Instant::now(),
+            painted: false,
         })
     }
 }
@@ -50,12 +52,30 @@ impl Backend {
         };
         Ok(Self::Headless(Box::new(Headless::new(size.into())?)))
     }
+    /// The headless texture persists between submissions. Reading that
+    /// texture neither paints nor requests a frame from the clients.
+    pub fn test_pixels(&mut self) -> Result<(Size<i32, Physical>, Vec<u8>)> {
+        use smithay::{backend::renderer::ExportMem, utils::Rectangle};
+        let Self::Headless(b) = self else {
+            anyhow::bail!("requires --test-mode")
+        };
+        anyhow::ensure!(b.painted, "output has no submitted image");
+        let size = b.texture.size();
+        let target = b.renderer.bind(&mut b.texture)?;
+        let mapping =
+            b.renderer
+                .copy_framebuffer(&target, Rectangle::from_size(size), Fourcc::Abgr8888)?;
+        drop(target);
+        let pixels = crate::capture::read_pixels(&mut b.renderer, &mapping, size.w)?;
+        Ok(((size.w, size.h).into(), pixels))
+    }
     pub fn resize_test_output(&mut self, landscape: bool) -> Result<()> {
         let Self::Headless(b) = self else {
             anyhow::bail!("requires --test-mode")
         };
         let size = b.texture.size();
         if (size.w > size.h) != landscape {
+            b.painted = false;
             b.texture = b
                 .renderer
                 .create_buffer(Fourcc::Abgr8888, (size.h, size.w).into())?;
@@ -145,7 +165,7 @@ impl Backend {
         match self {
             Self::Headless(b) => {
                 let t = b.renderer.bind(&mut b.texture)?;
-                Ok((&mut b.renderer, t, 0))
+                Ok((&mut b.renderer, t, usize::from(b.painted)))
             }
             Self::Nested(b) => {
                 // Slint also binds an offscreen EGL target between nested frames.
@@ -168,6 +188,7 @@ impl Backend {
         match self {
             Self::Headless(b) => {
                 sync.wait()?;
+                b.painted = true;
                 b.next_frame =
                     std::time::Instant::now() + std::time::Duration::from_nanos(8_333_333);
                 Ok(true)

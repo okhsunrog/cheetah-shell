@@ -86,7 +86,8 @@ impl ShellState {
                 );
             }
             Contact::Audio(mute) => Action::Volume {
-                mute: mute && self.audio_hit(p),
+                mute: mute
+                    && self.audio_hit(p, self.shown().as_ref().and_then(|s| s.shell.as_ref())),
             },
             Contact::Banner(id, start) if id == self.banner => {
                 let dx = ((p[0] - start[0]) * self.light.width).abs();

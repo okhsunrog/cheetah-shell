@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# An unmoving SHM client makes unsolicited output work observable.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+artifacts=${1:?usage: scripts/check-diagnostics ARTIFACT_DIRECTORY}
+mkdir -p "$artifacts"
+artifacts=$(realpath "$artifacts")
+cargo build --locked --bin cheetah-shell --bin cheetahctl --example frame-client
+target=$(cargo metadata --no-deps --format-version 1 | jq -r .target_directory)/debug
+runtime=$(mktemp -d "${TMPDIR:-${XDG_RUNTIME_DIR:?}}/diagnostic.XXXXXXXX")
+export XDG_RUNTIME_DIR="$runtime" XDG_CONFIG_HOME="$runtime/config" XDG_CACHE_HOME="$runtime/cache"
+unset WAYLAND_DISPLAY DISPLAY WAYLAND_SOCKET
+"$target/cheetah-shell" --test-mode -- "$target/examples/frame-client" --static >"$artifacts/session.log" 2>&1 &
+pid=$!
+cleanup(){
+    if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" || true; fi
+    rm -rf "$runtime"
+}
+trap cleanup EXIT
+ctl(){ "$target/cheetahctl" "$@"; }
+for i in {1..300}; do
+    kill -0 "$pid" || { tail "$artifacts/session.log" >&2; exit 1; }
+    if [[ -S $runtime/cheetah-test.sock ]] && ctl inspect | jq -e '.tasks == 1' >/dev/null; then break; fi
+    sleep .05
+done
+ctl pause | jq -e '.paused and .tasks == 1 and .overlay == "off"'
+ctl status 09:41 52 >"$artifacts/start.json"
+ctl inspect surfaces >"$artifacts/surfaces.json"
+jq -e --slurpfile start "$artifacts/start.json" '
+    .frame == $start[0].frame and (.nodes|length) == 1 and
+    (.nodes[0] | .plane == "window" and .visible and .role == "xdg_toplevel" and
+      .parent == null and .root == .id and .task == $start[0].focus.task_id and
+      (.bounds|length) == 4 and .scale > 0)
+' "$artifacts/surfaces.json"
+ctl inspect hit 720 800 >"$artifacts/hit.json"
+jq -e --slurpfile tree "$artifacts/surfaces.json" '
+    .frame == $tree[0].frame and .target == "client" and .candidate.id == $tree[0].nodes[0].id and
+    (.candidate.local|all(. > 0))
+' "$artifacts/hit.json"
+ctl inspect hit 720 4 | jq -e '.target == "shade" and .candidate == null'
+ctl inspect hit 720 3117 | jq -e '.target == "navigation" and .candidate == null'
+if ctl inspect hit 1440 0 2>/dev/null; then exit 1; fi
+if ctl overlay invalid 2>/dev/null; then exit 1; fi
+ctl screenshot "$artifacts/base.png"
+ctl screenshot "$artifacts/still.png"
+cmp "$artifacts/base.png" "$artifacts/still.png"
+ctl inspect scene | jq -e --slurpfile start "$artifacts/start.json" '.frame == $start[0].frame'
+for mode in hit surfaces; do
+    ctl overlay "$mode" | jq -e --arg mode "$mode" '.overlay==$mode'
+    ctl screenshot "$artifacts/$mode.png"
+    if cmp -s "$artifacts/base.png" "$artifacts/$mode.png"; then echo "$mode overlay missing" >&2; exit 1; fi
+    ctl overlay off >/dev/null
+    ctl screenshot "$artifacts/after-$mode.png"
+    cmp "$artifacts/base.png" "$artifacts/after-$mode.png"
+done
+ctl overlay damage >/dev/null
+ctl status 09:42 52 >"$artifacts/status.json"
+ctl inspect damage >"$artifacts/damage.json"
+jq -e --slurpfile update "$artifacts/status.json" '
+    .frame == $update[0].frame and .changes == [[0,0,1440,144]] and .repair == [[0,0,1440,3120]]
+' "$artifacts/damage.json"
+ctl screenshot "$artifacts/damage.png"
+ctl inspect damage | jq -e --slurpfile saved "$artifacts/damage.json" '. == $saved[0]'
+ctl overlay off >/dev/null
+ctl status 09:41 52 >/dev/null
+ctl inspect damage | jq -e '.changes == null and .repair == [[0,0,1440,144]]'
+ctl screenshot "$artifacts/repaired.png"
+cmp "$artifacts/base.png" "$artifacts/repaired.png"
+ctl scene shade >/dev/null
+ctl advance 1000ms | jq -e '.shade==1'
+ctl overlay hit >/dev/null
+ctl inspect hit 720 800 | jq -e '.target=="shade" and .candidate==null'
+ctl screenshot "$artifacts/shade-hit.png"
+ctl rotate 90 | jq -e '.width==3120'
+ctl screenshot "$artifacts/landscape-hit.png"
+ctl overlay off >/dev/null
+ctl quit >/dev/null
+wait "$pid"
+pid=
+echo 'Surface identity, hit tests, overlays, partial repair and observational screenshots verified.'

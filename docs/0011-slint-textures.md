@@ -53,8 +53,10 @@ For a stationary application, [buffer repair](../src/render/damage.rs) tracks ho
 many consecutive submitted frames contain the current status revision.
 A reused buffer older than that history needs the strip refreshed in
 addition to ordinary client damage. A geometry change, invalidation or
-unknown buffer age allows a full redraw. Nested and headless outputs have
-no preserved buffer age and exercise full composition.
+unknown buffer age allows a full redraw. The nested host reports unknown
+age. The standalone headless target preserves its single texture at age
+one from submission until resize. [Frame diagnostics](0018-frame-inspection.md)
+check partial repair on that texture.
 
 ## Inspect and test
 

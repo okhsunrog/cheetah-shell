@@ -242,7 +242,7 @@ impl Compositor {
             }
             shell.playground = Some(session);
             tracing::info!(
-                "F1 Home · F2 Drawer · F3 Shade · F4 Overview · F5 App · F6 Pause/resume · F7 Step · F8 Slow/normal · F10 Parameter · F11/F12 −/+"
+                "F1 Home · F2 Drawer · F3 Shade · F4 Overview · F5 App · F6 Pause/resume · F7 Step · F8 Slow/normal · F9 Overlay · F10 Parameter · F11/F12 −/+"
             );
         }
         bar.bar
