@@ -279,7 +279,7 @@ impl ShellState {
     pub fn sliding(&self) -> bool {
         matches!(self.router.contact, Some(Contact::Light { .. }))
     }
-    fn hit_light(&self, p: [f64; 2]) -> bool {
+    fn hit_light(&self, p: [f64; 2], frame: Option<&crate::layout::ShellFrame>) -> bool {
         let y = p[1] * self.height_dp;
         let x = p[0] * self.light.width;
         if x < 14. || x > self.light.width - 14. {
@@ -292,7 +292,7 @@ impl ShellState {
         self.shade.position == 0.
             && self.settings_active()
             && !self.drawer.engaged()
-            && (66. ..self.height_dp - 28.).contains(&y)
+            && frame.is_none_or(|f| f.atlas.list.contains(p[1] * f64::from(f.atlas.ph)))
             && self
                 .light
                 .settings_y

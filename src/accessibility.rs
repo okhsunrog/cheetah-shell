@@ -119,16 +119,13 @@ impl View {
             && y >= f64::from(a.settings_y)
         {
             let dy = y - f64::from(a.settings_y);
-            let inset = if dy >= 66. * a.scale {
+            let inset = if dy < f64::from(a.list.top) {
+                0
+            } else if a.list.contains(dy - f64::from(self.list_inset)) {
                 self.list_inset
             } else {
-                0
-            };
-            if dy >= 66. * a.scale
-                && !(66. * a.scale..f64::from(a.ph) - 28. * a.scale).contains(&(dy - inset as f64))
-            {
                 return None;
-            }
+            };
             xy(
                 p.app.loc.x - a.settings_x,
                 p.app.loc.y - a.settings_y - inset,

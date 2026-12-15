@@ -105,6 +105,8 @@ export global PowerUi {
 }
 
 export global Preferences {
+    out property <length> header-height: 66px;
+    out property <length> bottom-inset: 28px;
     in property <bool> wake-screen;
     callback toggle-wake-screen();
     in-out property <ScreenPrefs> screen;
@@ -537,7 +539,7 @@ export component SettingsPage inherits Rectangle {
         root.page == Section.battery ? @tr("Battery") : @tr("About device");
     changed page => { scroll.content-y = 0px; }
     header := Rectangle {
-        x: 0; y: 0; width: parent.width; height: 66px;
+        x: 0; y: 0; width: parent.width; height: Preferences.header-height;
         Rectangle {
             x: 8px; width: 48px; height: 48px; border-radius: 24px;
             background: back.pressed ? #33484d : transparent;
@@ -552,7 +554,7 @@ export component SettingsPage inherits Rectangle {
         }
     }
     scroll := Flickable {
-        x: 0; y: header.height; width: parent.width; height: max(1px, parent.height - self.y - 28px);
+        x: 0; y: header.height; width: parent.width; height: max(1px, parent.height - self.y - Preferences.bottom-inset);
         content-y <=> Preferences.scroll-y;
         content-width: self.width; content-height: body.height + Preferences.overscan;
         body := VerticalLayout {

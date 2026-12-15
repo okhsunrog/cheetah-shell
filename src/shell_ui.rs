@@ -24,6 +24,44 @@ use crate::{input::Layer, launcher::App, panel::Panel, settings::Toggle};
 mod icons;
 mod tiles;
 use tiles::{Tile, Tiles};
+/// Physical boundaries in the Settings page. Only the middle slice
+/// scrolls. Its displayed offset may differ from the last rasterized one.
+#[derive(Clone, Copy, PartialEq, Default)]
+pub struct SettingsViewport {
+    pub top: i32,
+    pub bottom: i32,
+}
+impl SettingsViewport {
+    fn new(height: i32, scale: f64, header: f32, footer: f32) -> Self {
+        let pixels = |dp: f32| (f64::from(dp) * scale).round() as i32;
+        let top = pixels(header).clamp(0, height);
+        let bottom = (height - pixels(footer)).clamp(top, height);
+        Self { top, bottom }
+    }
+
+    pub fn contains(self, y: f64) -> bool {
+        (f64::from(self.top)..f64::from(self.bottom)).contains(&y)
+    }
+
+    fn offset(self, y: f64, inset: i32, overscan: i32) -> i32 {
+        if y < f64::from(self.top) {
+            0
+        } else if self.contains(y) {
+            inset
+        } else {
+            overscan
+        }
+    }
+
+    pub fn slices(self, height: i32, offset: i32, overscan: i32) -> [(i32, i32, i32); 3] {
+        [
+            (0, self.top, 0),
+            (self.top, self.bottom, offset.clamp(0, overscan)),
+            (self.bottom, height, overscan),
+        ]
+    }
+}
+
 /// Layout of the single logical Slint window. Each paint target uses a subrectangle.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Atlas {
@@ -39,6 +77,7 @@ pub struct Atlas {
     pub settings_x: i32,
     pub settings_y: i32,
     pub settings_open: bool,
+    pub list: SettingsViewport,
 }
 impl Atlas {
     pub fn new(p: &Panel) -> Self {
@@ -60,6 +99,7 @@ impl Atlas {
             settings_x: 0,
             settings_y: 0,
             settings_open: false,
+            list: SettingsViewport::default(),
         }
     }
     pub fn overscan(&self) -> i32 {
@@ -699,7 +739,14 @@ impl ShellUi {
     pub fn invalidate_settings(&mut self) {
         self.tiles.invalidate(&[Tile::Settings]);
     }
-    pub fn resize(&mut self, a: Atlas) {
+    pub fn resize(&mut self, mut a: Atlas) {
+        let prefs = self.bar.global::<Preferences>();
+        a.list = SettingsViewport::new(
+            a.ph,
+            a.scale,
+            prefs.get_header_height(),
+            prefs.get_bottom_inset(),
+        );
         let old = self.atlas;
         if old == a {
             return;
@@ -817,11 +864,9 @@ impl ShellUi {
         // Keep the content coordinate system for the entire contact,
         // including a drag that crosses the fixed header.
         if phase == i_slint_core::input::TouchPhase::Started {
-            self.touch_inset = if point[1] * a.ph as f64 >= 66. * a.scale {
-                self.list_inset
-            } else {
-                0
-            };
+            self.touch_inset =
+                a.list
+                    .offset(point[1] * f64::from(a.ph), self.list_inset, a.overscan());
         }
         let position = i_slint_core::lengths::LogicalPoint::new(
             ((f64::from(a.settings_x) + point[0] * f64::from(a.pw)) / a.scale) as f32,
@@ -857,4 +902,23 @@ impl ShellUi {
             .window
             .dispatch_event(WindowEvent::KeyReleased { text: text.into() });
     }
+}
+
+#[test]
+fn settings_page_uses_one_pixel_boundary_for_scroll_touch_and_paint() {
+    let list = SettingsViewport::new(700, 1.75, 43., 19.);
+    assert_eq!(
+        list.slices(700, 87, 100),
+        [(0, 75, 0), (75, 667, 87), (667, 700, 100)]
+    );
+    for (y, offset) in [(74.99, 0), (75., 87), (666.99, 87), (667., 100)] {
+        assert_eq!(list.offset(y, 87, 100), offset);
+        assert_eq!(list.contains(y), offset == 87);
+    }
+    let small = SettingsViewport::new(20, 1.75, 43., 19.);
+    assert_eq!(
+        small.slices(20, 5, 0),
+        [(0, 20, 0), (20, 20, 0), (20, 20, 0)]
+    );
+    assert!(!small.contains(20.));
 }

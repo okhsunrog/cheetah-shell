@@ -124,7 +124,7 @@ impl ShellState {
                 position: if shade { shade_pos } else { drawer_pos },
             };
         }
-        if self.hit_light(p)
+        if self.hit_light(p, frame)
             && frame.is_none_or(|f| {
                 f.settings_light == self.light.settings_y
                     && (f.shade_position >= 0.99) == (self.shade.position >= 0.99)

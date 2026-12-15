@@ -116,7 +116,8 @@ impl Session {
                     // A Flickable delays forwarding a press to its child. Avoid
                     // rasterizing a still list before the first few samples.
                     if phase == TouchPhase::Started {
-                        self.list_drag = (p[1] * input.height_dp >= 66.).then_some((p, false));
+                        self.list_drag = (ui.atlas.list.contains(p[1] * f64::from(ui.atlas.ph)))
+                            .then_some((p, false));
                     }
                     ui.settings_touch(
                         p,

@@ -45,8 +45,10 @@ impl Compositor {
         );
         self.shell.configure_geometry(&panel, self.bar.atlas);
         let prefs = self.bar.bar.global::<shell_ui::Preferences>();
-        self.shell.light.settings_y = (prefs.get_section() == shell_ui::Section::Display)
-            .then(|| 66. + f64::from(prefs.get_light_y() + prefs.get_scroll_y()));
+        self.shell.light.settings_y =
+            (prefs.get_section() == shell_ui::Section::Display).then(|| {
+                f64::from(prefs.get_header_height() + prefs.get_light_y() + prefs.get_scroll_y())
+            });
         if self.server.lock.held() {
             self.shell.cards = Default::default();
             self.shell.router.events.clear();
