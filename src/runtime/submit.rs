@@ -5,10 +5,10 @@ use super::{Compositor, frame::PreparedFrame};
 use crate::backend::Backend;
 use crate::{
     input::control::Control,
-    lock,
     panel::Rotation,
     presentation::FrameId,
     scheduler::{FramePath, Reason},
+    server::Lock,
 };
 use anyhow::Result;
 use smithay::{
@@ -100,7 +100,7 @@ impl Compositor {
         let full = Rectangle::from_size(mode);
         let (renderer, mut target, age) = self.backend.bind()?;
         let sync = if locked {
-            lock::Lock::draw(
+            Lock::draw(
                 snapshot,
                 renderer,
                 &mut target,

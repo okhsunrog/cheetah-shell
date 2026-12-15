@@ -60,7 +60,7 @@ for the session containing the compositor PID. An explicit Lock request
 switches to protected output and clears desktop focus before starting
 the helper. An Unlock signal cannot release the Wayland lock.
 
-The [protocol owner](../src/lock.rs) receives the
+The [protocol owner](../src/server/lock.rs) receives the
 [locked event](https://wayland.app/protocols/ext-session-lock-v1) after
 the matching protected frame completes. If the owner disappears before
 or after confirmation, the next scene is black and input is revoked.

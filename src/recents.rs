@@ -2,8 +2,8 @@ use crate::wm::TaskId;
 use crate::{
     launcher::SETTINGS_ID,
     panel::{Panel, Rect, rect},
+    server::app_id,
     server::edge_to_edge,
-    session::app_id,
     shell_ui::{AppTile, Header, ShellUi},
     state::ShellState,
 };

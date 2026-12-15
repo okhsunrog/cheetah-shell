@@ -20,7 +20,6 @@ mod panel;
 #[cfg(feature = "phone")]
 mod phone;
 mod presentation;
-mod protocols;
 mod recents;
 mod scene;
 mod scheduler;
@@ -38,10 +37,8 @@ mod transaction;
 mod input;
 mod language;
 mod launcher;
-mod layers;
 mod layout;
 mod layout_transaction;
-mod lock;
 mod runtime;
 mod session;
 mod settings;

@@ -1,10 +1,11 @@
 //! Build the next scene only when both the output and client layout permit it.
 use super::Compositor;
 use crate::{
-    launcher, layers, layout,
+    launcher, layout,
     panel::Panel,
     recents,
     scheduler::{Reason, Requests},
+    server::layers,
     shell_ui,
     snapshot::SceneSnapshot,
 };
@@ -108,7 +109,7 @@ impl Compositor {
         }
         let plan = self
             .shell
-            .focus_plan(&self.server.dialogs, self.server.editor_surface.as_ref());
+            .focus_plan(self.server.dialogs(), self.server.editor_surface.as_ref());
         let active = plan.active.as_ref();
         if self
             .server
@@ -150,7 +151,7 @@ impl Compositor {
         Ok(SceneSnapshot::build(
             &self.shell,
             layout,
-            &self.server.dialogs,
+            self.server.dialogs(),
             &self.output.wayland,
         ))
     }

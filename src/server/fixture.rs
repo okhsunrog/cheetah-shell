@@ -313,7 +313,7 @@ impl Fixture {
                 .layout_ready(&self.input, &mut Default::default(), self.start)
         );
         let active = self.input.wm.active().unwrap().surface().unwrap();
-        let plan = self.input.focus_plan(&self.server.dialogs, None);
+        let plan = self.input.focus_plan(self.server.dialogs(), None);
         self.server.apply_focus(&plan, 0);
         self.input.immersive = self.server.layout.fullscreen(active);
         assert!(self.input.immersive);
@@ -327,7 +327,7 @@ impl Fixture {
                 0,
                 0,
             ),
-            &self.server.dialogs,
+            self.server.dialogs(),
             self.server.output.as_ref().unwrap(),
         );
         self.server.frames.borrow_mut().begin(Rc::new(scene))
@@ -435,7 +435,7 @@ fn shade_revokes_keyboard_without_replacing_the_active_task() {
     f.input.forward_key(39u32.into(), KeyState::Pressed, 6);
     f.input.forward_key(39u32.into(), KeyState::Released, 7);
     assert!(f.input.router.client_events.is_empty());
-    let plan = f.input.focus_plan(&f.server.dialogs, None);
+    let plan = f.input.focus_plan(f.server.dialogs(), None);
     f.server.apply_focus(&plan, 8);
     send_key(&mut f, KeyState::Released);
     assert_eq!(f.server.active, active);
@@ -454,12 +454,12 @@ fn shade_revokes_keyboard_without_replacing_the_active_task() {
     f.input.shade.close(f.start + Duration::from_secs(1));
     assert!(
         f.input
-            .focus_plan(&f.server.dialogs, None)
+            .focus_plan(f.server.dialogs(), None)
             .keyboard
             .is_none()
     );
     f.input.shade.tick(f.start + Duration::from_secs(2));
-    let plan = f.input.focus_plan(&f.server.dialogs, None);
+    let plan = f.input.focus_plan(f.server.dialogs(), None);
     f.server.apply_focus(&plan, 10);
     f.sync();
     assert!(
@@ -662,7 +662,7 @@ fn rotation_waits_for_keyboard_and_application_commits() {
     f.sync();
     let output = f.server.output.clone().unwrap();
     let mut portrait = f.server.panel.unwrap();
-    crate::layers::layout(&output, &mut portrait, &mut f.server.layout);
+    crate::server::layers::layout(&output, &mut portrait, &mut f.server.layout);
     assert!(portrait.layer_inset > 0);
     f.server.configure_work_area(&portrait);
     f.sync();
@@ -673,7 +673,7 @@ fn rotation_waits_for_keyboard_and_application_commits() {
     let mut landscape = Panel::new((3120, 1440).into(), Rotation::Right, true);
     output.change_current_state(None, Some(Rotation::Right.transform()), None, None);
     smithay::desktop::layer_map_for_output(&output).arrange();
-    crate::layers::layout(&output, &mut landscape, &mut f.server.layout);
+    crate::server::layers::layout(&output, &mut landscape, &mut f.server.layout);
     f.server.configure_work_area(&landscape);
     f.sync();
     let (next, width, height) = *f.client.layer_configures.last().unwrap();
@@ -683,12 +683,12 @@ fn rotation_waits_for_keyboard_and_application_commits() {
     assert!(!f.layout_ready(20));
     keyboard.ack_configure(next);
     f.sync();
-    crate::layers::layout(&output, &mut landscape, &mut f.server.layout);
+    crate::server::layers::layout(&output, &mut landscape, &mut f.server.layout);
     assert!(!f.layout_ready(40));
     viewport.set_destination(width, height);
     surface.commit();
     f.sync();
-    crate::layers::layout(&output, &mut landscape, &mut f.server.layout);
+    crate::server::layers::layout(&output, &mut landscape, &mut f.server.layout);
     assert!(f.layout_ready(50));
 }
 

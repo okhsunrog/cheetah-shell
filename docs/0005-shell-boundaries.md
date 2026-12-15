@@ -95,7 +95,7 @@ Use [layer-shell](https://wayland.app/protocols/wlr-layer-shell-unstable-v1)
 for rectangular panels such as volume feedback and notification banners.
 Use the background layer for static wallpaper if useful. Keep the system
 bar's reserved space in the core during a UI restart. Avoid reserving
-it again through exclusive zones. The existing [layer handling](../src/layers.rs)
+it again through exclusive zones. The existing [layer handling](../src/server/layers.rs)
 only folds a bottom inset into client sizing. Check rotation, input regions
 and stacking before moving a panel.
 

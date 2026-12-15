@@ -321,8 +321,8 @@ impl Control {
         } else {
             let focus = serde_json::json!({
                 "task_id":input.wm.active().map(|t|t.id.0),
-                "active":server.active.as_ref().and_then(crate::session::app_id),
-                "keyboard":server.seat_handle.get_keyboard().unwrap().current_focus().as_ref().and_then(crate::session::app_id),
+                "active":server.active.as_ref().and_then(crate::server::app_id),
+                "keyboard":server.seat_handle.get_keyboard().unwrap().current_focus().as_ref().and_then(crate::server::app_id),
                 "contacts":self.fingers.iter().filter(|v|**v).count(),
                 "client_contacts":server.client_contacts(),
             });
@@ -357,7 +357,7 @@ impl Control {
                 let tasks:Vec<_>=input.wm.tasks().iter().map(|task|{
                     match &task.content{
                         Content::Window(window,surface)=>serde_json::json!({
-                            "id":task.id.0, "window_id":window.0, "app_id":crate::session::app_id(surface), "kind":"wayland"
+                            "id":task.id.0, "window_id":window.0, "app_id":crate::server::app_id(surface), "kind":"wayland"
                         }),
                         Content::Settings=>serde_json::json!({
                             "id":task.id.0,"window_id":null,"app_id":crate::launcher::SETTINGS_ID,"kind":"settings"

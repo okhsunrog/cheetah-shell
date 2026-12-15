@@ -71,3 +71,28 @@ impl smithay::wayland::xdg_foreign::XdgForeignHandler for Server {
     }
 }
 smithay::delegate_xdg_foreign!(Server);
+
+impl Server {
+    pub fn notify_activity(&mut self) {
+        self.idle.notify_activity(&self.seat_handle);
+    }
+    pub fn update_inhibitors(&mut self) {
+        if self.inhibitors.is_empty() && !self.idle.is_inhibited() {
+            return;
+        }
+        self.inhibitors.retain(|s| s.is_alive());
+        let frames = self.frames.borrow();
+        let inhibited = !self.lock.held()
+            && frames.shown().is_some_and(|shown| {
+                shown
+                    .windows
+                    .iter()
+                    .any(|w| self.inhibitors.contains(&w.root))
+            });
+        self.idle.set_is_inhibited(inhibited);
+    }
+}
+impl smithay::wayland::output::OutputHandler for Server {}
+smithay::delegate_output!(Server);
+
+smithay::delegate_presentation!(Server);

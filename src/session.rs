@@ -1,14 +1,12 @@
 use crate::{
     input::ShellEvent,
+    server::app_id,
     settings::{self, Settings, Toggle},
     shell_ui::{Action, CardAction, LaunchNotice, OutputRow, Preferences, SettingsError, ShellUi},
     state::ShellState,
 };
 use slint::{ComponentHandle, Model};
-use smithay::{
-    reexports::wayland_server::{DisplayHandle, Resource, protocol::wl_surface::WlSurface},
-    wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData},
-};
+use smithay::reexports::wayland_server::{DisplayHandle, Resource};
 use std::{
     collections::VecDeque,
     ffi::OsStr,
@@ -17,17 +15,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub fn app_id(s: &WlSurface) -> Option<String> {
-    with_states(s, |states| {
-        states
-            .data_map
-            .get::<XdgToplevelSurfaceData>()?
-            .lock()
-            .ok()?
-            .app_id
-            .clone()
-    })
-}
 #[derive(Default)]
 pub struct Session {
     pub beside_camera: bool,
