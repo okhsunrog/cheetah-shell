@@ -58,7 +58,9 @@ dismiss on a press. This query does not send input or bypass a grab.
   or a layer, pink a card control and amber navigation. Dark red marks
   blocked input. Settings uses blue-grey with orange at its Back edges.
   Use an exact point query for thin targets. The map shows shell routing,
-  not individual widgets within an application or a Slint page.
+  with a shared colour for each application or shell region. A changed
+  input region needs a new frame only if it changes a visible overlay.
+  Individual widgets inside a client or Slint page remain private.
 * **surfaces** outlines clipped placements. Muted red marks covered content.
 * **damage** tints changes relative to the preceding scene red. With any
   overlay enabled the renderer repairs the whole frame to erase old markings.
@@ -91,6 +93,9 @@ iteration can perform both. Waiting for layout never counts as a submission.
   is optional. A bounded queue polls availability on later frames, discards
   disjoint or saturated intervals and introduces no extra timer or GPU wait.
   A missing value is unknown. A direct scanout has no GLES measurement.
+  In a nested session the last outstanding query can still be pending at
+  shutdown. The sample count shows this gap. The loss counter only counts
+  explicitly dropped intervals.
 - Native `completion` attaches to the exact accepted frame ID. Times use
   the same origin as `start_us`. `ready_us` comes from the input fence.
   `present_us` comes from the DRM event or dispatch time when `hw_clock`

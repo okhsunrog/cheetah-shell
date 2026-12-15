@@ -42,10 +42,47 @@ easy to experiment with instead of freezing a complete reference UX.
   damage and timing evidence. Record and replay timed input in test mode,
   excluding text, keys and buffers. Support tuning gesture physics in a
   running test session. Keep test control out of the native session.
-- [ ] **Acceptance.** Provide one host entry point for formatting, lint,
+- [x] **Acceptance.** Provide one host entry point for formatting, lint,
   both feature sets, isolated service tests and graphical checks. Verify
   the packaged ARM64 binaries, document measurable limits and repeat
   the architecture review against the resulting code.
+
+## Host reproduction
+
+Run `nix develop -c just check-host "$PWD/target/checks/host"` on a Linux
+development machine with a working EGL driver. The [runner](../scripts/check-host)
+keeps stage logs, XML, screenshots and self-contained timelines. The
+[package checks](../README.md#package-checks) exercise the installed x86-64
+and emulated ARM64 binaries independently. See the [follow-up review](0019-compositor-review.md)
+for ownership and residual risks.
+
+## December 15 validation
+
+Implementation under test through `87e17e0`. Counts include overlapping
+coverage between configurations and should be read separately.
+
+| Check | Evidence |
+| --- | --- |
+| Rust on x86-64 | 160 passing tests in the default configuration, 179 with the phone feature. Each property ran 10,000 generated cases. |
+| Explicit prerequisites | Seven further tests ran individually with private buses, Squeekboard, surfaceless EGL or the local render node. The power daemon test used a board fixture. |
+| Wayland | 46 selected WLCS 1.8.1 cases from 11 suites. All six popup cases also passed with Alt+Left configured for Back. |
+| Compositing | Eight nested Weston runs across four rotations with reserved and edge-to-edge content. Each includes a callback-only interval without another scene submission. |
+| Static client | A clock-only update reused the existing target and repaired 1440 × 144 pixels of a 1440 × 3120 output. Live, JSON and log timeline exports were identical. |
+| Interaction | An isolated Sway drove the desktop shell, notifications and gesture playground. Language restoration passed four fresh starts. Replayed the nested finger on a separate headless display. |
+| Timing | All 17 static-probe submissions had a GPU interval. The nested gesture run had 118 intervals for 119 submissions. The last query was pending at exit. Both viewer reports passed keyboard, filter, locale and width checks from 320 to 1340 pixels in a local browser. |
+| Protected output | Verified every pixel after replacing magenta with sealed black at four transforms. A lock request and owner replacement were tested over Wayland independently. |
+| Failure recovery | The control client disconnected immediately after sending quit. Before the fix a second command was needed. All twelve fresh processes exited on the first request after the fix. |
+
+The two Nix packages passed [package checks](../README.md#package-checks).
+The x86-64 build ran on Intel Arc MTL and the ARM64 build under QEMU
+with Mesa llvmpipe. Both sessions produced the same Settings geometry
+when comparing the snapshots without their frame numbers. The final
+ARM64 executable also matched the evaluated NixOS service path. The
+optional locker and layer paths were absent by default and present in
+the explicitly configured evaluation.
+
+These are host checks. No system was deployed. They leave hardware
+performance, physical confirmation and end-to-end authentication open.
 
 ## Existing foundations
 

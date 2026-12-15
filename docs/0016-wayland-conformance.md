@@ -45,6 +45,8 @@ updating Smithay.
 - Register viewport validation even if a buffer was committed before
   viewport creation. Apply scale and transform on commits that reuse the
   previous buffer and check crop bounds in the resulting logical space.
+- Rebuild opacity after an opaque-region-only commit. Clip both edges of
+  a region crossing the surface boundary before using it for culling.
 
 Ordinary mobile windows retain their tiled work-area size. Maximized
 state follows the client's explicit request. Only maximize and fullscreen

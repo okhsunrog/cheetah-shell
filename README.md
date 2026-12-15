@@ -4,6 +4,7 @@ A Smithay compositor for the Pixel 7 Pro. The native session drives the DSI pane
 
 [Architecture decision](docs/0005-shell-boundaries.md) — Smithay and the built-in Slint UI share one process. The compositor owns Overview, including card headers and menus. Blocking service calls run outside the frame loop.
 [Compositor rework and acceptance](docs/0014-compositor-completion.md) tracks the integration checks and the separate on-device checklist.
+[Architecture review](docs/0019-compositor-review.md) follows an interaction through the new code and ranks the remaining risks.
 
 [Slint textures](docs/0011-slint-textures.md) describes the UI cache and `cheetahctl inspect textures`.
 [Runtime](docs/0010-runtime.md) describes the event loop, scene preparation and frame submission.
@@ -152,7 +153,10 @@ ctl="$(cargo metadata --no-deps --format-version 1 | jq -r .target_directory)/de
 "$ctl" touch up 0
 "$ctl" advance 250ms
 "$ctl" inspect scene
+"$ctl" inspect surfaces
+"$ctl" inspect hit 720 800
 "$ctl" screenshot overview.png
+"$ctl" timeline frames.html
 "$ctl" scene settings
 "$ctl" advance 1000ms
 "$ctl" rotate 90
@@ -217,7 +221,8 @@ the list again to observe actual removal. A stale ID is rejected.
 [ShellState](src/state.rs) is the state passed to calloop. Its window manager
 owns the task list and navigation. The [input router](src/input/router.rs)
 tracks the current contact sequence, key presses and the queues for Slint
-and Wayland. [Input handling](src/input.rs) converts device coordinates
+and Wayland. [Backend adapters](src/input/backend.rs) translate winit and
+libinput events. [Input handling](src/input.rs) converts device coordinates
 and interprets shell gestures. Hardware touch, nested touch and the test
 socket all use the same path.
 
@@ -263,6 +268,27 @@ its expected behavior is understood.
 
 ## Desktop checks
 
+Run the [host suite](scripts/check-host) from the checkout. The development
+shell supplies the test tools including Squeekboard and WLCS.
+
+```sh
+nix develop -c just check-host "$PWD/target/checks/host"
+```
+
+The runner writes `summary.log`, per-stage logs, Wayland conformance XML,
+screenshots, an input recording, `diagnostics/frames.html` for the static
+probe and `playground/frames.html` for the gesture run. It exits at
+the first failure and names the log. It checks both Rust feature sets,
+runs the isolated D-Bus tests, drives all four orientations with and
+without a reserved gesture area, and uses the headless and nested backends.
+No native session or phone is required. The sync_file check uses a local
+DRM render node when available. It cannot change a display mode. Missing
+Squeekboard and render-node checks are listed as skipped.
+
+Set `PROPTEST_CASES` to change the default 4096 generated cases per property
+and `CHEETAH_CHECK_RESTARTS` to change the two restart checks. To run a
+particular stage, use the commands below.
+
 Pass a directory for each run. Each check starts its own display, stores screenshots and logs in the requested directory, and tears down its session on exit.
 
 ```sh
@@ -278,9 +304,41 @@ nix develop -c cargo clippy --locked --all-targets -- -D warnings
 - **Sway** runs the ordinary interactive binary on another virtual output. An external Wayland virtual pointer presses, drags and releases. The check samples host screenshots from `grim` to verify hold-to-overview, the neighbouring live surface, horizontal scrolling, tap-to-open and bottom-bar switching. It also drags the shade, operates both quick settings using private test providers, opens the app drawer from Home and Overview, searches with `wtype`, launches a real Wayland client and verifies that a pinned shortcut survives a restart.
 - **Rust tests** cover the relationship between finger travel and card geometry, cancellation, input outside the gesture area and interrupting a settle animation.
 
+## Package checks
+
+The [package check](scripts/check-package) uses installed binaries from
+the Nix store. It checks the three ELF targets, opens the test display,
+switches from Home to Settings, checks input routing and rotates the
+output. It saves PNGs and a frame report. It never starts the power
+daemon. Run from the repository root in the development shell.
+
+```sh
+native=$(nix build --option builders "" --no-link --print-out-paths .#default)
+scripts/check-package "$native" "$PWD/target/checks/installed"
+```
+
+On an x86-64 Linux host with `qemu-aarch64` in PATH, the optional
+third argument selects ARM64 user-mode emulation with llvmpipe. Use
+the same checkout for the package and graphics library paths. The
+pinned ARM64 Mesa package can be obtained from the binary cache.
+
+```sh
+arm=$(nix build --option builders "" --no-link --print-out-paths .#phone)
+mesa=$(nix build --option builders "" --max-jobs 0 --no-link --print-out-paths --impure \
+  --expr '(builtins.getFlake (toString ./.)).inputs.nixpkgs.legacyPackages.aarch64-linux.mesa')
+scripts/check-package "$arm" "$PWD/target/checks/arm64" "$mesa"
+```
+
+Software rendering under emulation can take minutes. Use these results
+to check the target ABI and rendered output. Native GPU timing, scanout,
+display power, sensors and real authentication require the device.
+
 ## Source
 
-- [scene.rs](src/scene.rs) composites the current client surface tree and the cached shell textures into a supplied GLES target.
+- [snapshot.rs](src/snapshot.rs) records geometry and visible surface commits for one frame.
+- [scene.rs](src/scene.rs) builds ordered paint commands and selects texture samples.
+- [render.rs](src/render.rs) executes those commands on a supplied GLES target.
+- [session.rs](src/session.rs) coordinates shell input, actions and service results.
 - [shell_ui.rs](src/shell_ui.rs) owns the Slint platform adapter. [gesture-bar.slint](ui/gesture-bar.slint) composes the chrome and the [home and shade pages](ui/pages.slint).
 - [gesture.rs](src/gesture.rs) maps normalized input to card scale. Mouse and touch share the same transitions.
 - [server.rs](src/server.rs) owns the Wayland globals and tracks client commits.
