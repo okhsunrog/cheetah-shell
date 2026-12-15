@@ -149,7 +149,6 @@ impl Compositor {
         } else {
             self.backend.transform()
         };
-        let overlay = self.shell.diagnostic_overlay(snapshot);
         let (renderer, mut target, age) = self.backend.bind()?;
         let render::Painted {
             sync,
@@ -167,7 +166,6 @@ impl Compositor {
                 mode,
                 scale: frame.panel.pixels_per_logical,
                 age,
-                overlay,
                 timing: self.probes.timeline.as_mut().map(|t| (t, id)),
             },
         )?;

@@ -38,7 +38,6 @@ pub struct Request<'a> {
     pub mode: Size<i32, Physical>,
     pub scale: f64,
     pub age: usize,
-    pub overlay: Option<Overlay>,
     pub timing: Option<(
         &'a mut crate::timeline::Timeline,
         crate::presentation::FrameId,
@@ -79,7 +78,6 @@ impl Composition {
             mode,
             scale,
             age,
-            overlay,
             timing,
         } = request;
         let mut omitted = Vec::new();
@@ -102,6 +100,7 @@ impl Composition {
                 omitted,
             });
         };
+        let overlay = &snapshot.overlay;
         let plan = plan.expect("desktop has a paint plan");
         let p = plan.panel;
         let full = Rectangle::from_size(p.output_size);
@@ -184,7 +183,7 @@ impl Composition {
                     for (color, regions) in colors {
                         frame.draw_solid(
                             full,
-                            &regions,
+                            regions,
                             Color32F::from(color.map(|c| f32::from(c) / 255.)),
                         )?;
                     }
@@ -290,7 +289,8 @@ mod tests {
             Transform::_270,
         ] {
             let panel = Panel::new(transform.transform_size(size), Rotation::Upright, false);
-            let scene = SceneSnapshot::lock(None, &panel);
+            let mut scene = SceneSnapshot::lock(None, &panel);
+            scene.overlay = Some(Overlay::Damage);
             let (renderer, mut target, _) = backend.bind()?;
             let mut first = renderer.render(&mut target, size, Transform::Normal)?;
             clear_target(&mut first, Color32F::new(1., 0., 1., 1.))?;
@@ -326,7 +326,6 @@ mod tests {
                     mode: size,
                     scale: panel.pixels_per_logical,
                     age: 1,
-                    overlay: Some(Overlay::Damage),
                     timing: None,
                 },
             )?;

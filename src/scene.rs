@@ -25,6 +25,7 @@ pub struct Sprite {
 }
 
 /// Premultiplied RGBA groups in physical output coordinates.
+#[derive(PartialEq)]
 pub enum Overlay {
     Regions(std::collections::BTreeMap<[u8; 4], Vec<Rect>>),
     Damage,

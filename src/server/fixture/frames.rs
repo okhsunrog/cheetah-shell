@@ -299,3 +299,30 @@ fn opaque_region_changes_without_reattaching_do_not_hide_exposed_content() {
     assert_eq!(f.client.callbacks, [10]);
     assert_eq!(f.client.presented, [(10, false)]);
 }
+
+#[test]
+fn an_input_only_commit_changes_pixels_only_if_the_hit_map_is_painted() {
+    use crate::input::{Playground, diagnostics::Mode};
+    let mut f = Fixture::new();
+    f.input.playground = Some(Playground::new(f.start));
+    f.map_fullscreen();
+    let root = f.client.surface.clone().unwrap();
+    let region = f
+        .client
+        .compositor
+        .as_ref()
+        .unwrap()
+        .create_region(&f.queue.handle(), ());
+    for mode in [Mode::Off, Mode::Surfaces, Mode::Hit, Mode::Damage] {
+        f.input.playground.as_mut().unwrap().overlay = mode;
+        root.set_input_region(None);
+        root.commit();
+        let live = f.show();
+        root.set_input_region(Some(&region));
+        root.commit();
+        let empty = f.show();
+        assert_eq!(live.same_pixels(&empty), mode != Mode::Hit);
+        root.commit();
+        assert!(empty.same_pixels(&f.show()));
+    }
+}

@@ -49,6 +49,7 @@ fn scene(interactive: Option<u32>) -> SceneSnapshot<u32> {
     SceneSnapshot {
         links: Vec::new(),
         shell: None,
+        overlay: None,
         above: Vec::new(),
         below: Vec::new(),
         windows: vec![window()],

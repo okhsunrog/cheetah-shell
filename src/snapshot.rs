@@ -203,6 +203,7 @@ enum Access<S> {
 
 pub struct SceneSnapshot<S = WlSurface> {
     pub shell: Option<crate::layout::ShellFrame>,
+    pub overlay: Option<crate::scene::Overlay>,
     pub above: Vec<LayerTree<S>>,
     pub below: Vec<LayerTree<S>>,
     pub windows: Vec<Window<S>>,
@@ -229,7 +230,8 @@ impl<S: PartialEq> SceneSnapshot<S> {
                     .zip(b)
                     .all(|(a, b)| a.coords == b.coords && nodes(&a.nodes, &b.nodes))
         };
-        self.shell == other.shell
+        self.overlay == other.overlay
+            && self.shell == other.shell
             && layers(&self.above, &other.above)
             && layers(&self.below, &other.below)
             && self.windows.len() == other.windows.len()
@@ -328,7 +330,8 @@ impl<S: PartialEq> SceneSnapshot<S> {
         };
         // The primary plane cannot show any lower content. Even a
         // fractional-scale gap must not get zero-copy feedback.
-        (self.above.is_empty()
+        (self.overlay.is_none()
+            && self.above.is_empty()
             && !self.below.iter().flat_map(|l| &l.nodes).any(|n| n.visible)
             && node.visible
             && self
@@ -374,6 +377,7 @@ impl SceneSnapshot {
         };
         let mut frame = Self {
             shell: None,
+            overlay: None,
             above: Vec::new(),
             below: Vec::new(),
             windows: vec![Window {
@@ -396,6 +400,7 @@ impl SceneSnapshot {
     fn blocked() -> Self {
         Self {
             shell: None,
+            overlay: None,
             above: Vec::new(),
             below: Vec::new(),
             windows: Vec::new(),
@@ -572,6 +577,9 @@ impl SceneSnapshot {
         scene.classify(Rectangle::from_size(panel.output_size));
         if input.playground.is_some() {
             scene.links = scene.collect_links();
+            // The input map itself becomes visible when diagnostics are
+            // enabled. A client can change it without changing its buffer.
+            scene.overlay = input.diagnostic_overlay(&scene);
         }
         scene
     }
