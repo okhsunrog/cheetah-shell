@@ -73,3 +73,11 @@ input regions still allow a click through a transparent input hole.
 Run `cargo test --locked --bin cheetah-shell` in the Nix development shell. [Snapshot tests](../src/snapshot/tests.rs) drive delayed completion and reset explicitly. The [feedback tests](../src/server/fixture/frames.rs) check real callback and presentation resources, synchronized children, viewport clipping and changing opacity with the same buffer. The [touch test](../src/touch_test.rs) creates a real Wayland connection on a local socket pair and checks cancellation after a frame with two contacts. The [Smithay patch](../patches/smithay-touch-cancel.patch) retains active contacts across frame delivery until up or cancellation.
 
 Use `scripts/check-desktop` and `scripts/check-pointer` for nested rendering and interaction checks. These tests do not exercise physical page flips or the hardware session lock.
+
+The host suite also runs the optional surfaceless EGL test in
+[render.rs](../src/render.rs). It fills a 1440 × 3120 target with magenta,
+checks the fill, then draws a sealed frame with no locker surface. It
+requires opaque black in every pixel for all four rotations and fails
+if the renderer asks for a shell texture. The normal desktop and protected
+passes share the full-target clear. The structural scanout check vetoes
+any visible lower layer, including a narrow gap after fractional scaling.

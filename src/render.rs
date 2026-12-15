@@ -139,12 +139,7 @@ impl Composition {
         };
         let clear = Color32F::from(plan.clear);
         if damage.clear() == [full] {
-            // Smithay has bound the output and set a full-target scissor.
-            frame.with_context(|gl| unsafe {
-                gl.ClearColor(clear.r(), clear.g(), clear.b(), clear.a());
-                gl.Clear(ffi::COLOR_BUFFER_BIT);
-                gl.ClearColor(0., 0., 0., 0.);
-            })?;
+            clear_target(&mut frame, clear)?;
         } else {
             frame.clear(clear, damage.clear())?;
         }
@@ -251,4 +246,104 @@ fn sprite(
         sprite.alpha,
     )?;
     Ok(())
+}
+
+/// Both the protected pass and full desktop redraws bypass geometry. Clear
+/// every writable pixel of the bound target, independently of prior clips.
+fn clear_target(frame: &mut GlesFrame<'_, '_>, color: Color32F) -> Result<()> {
+    // SAFETY: the GLES frame owns the current context and full-output
+    // framebuffer. Smithay starts each frame with the full output scissor.
+    frame.with_context(|gl| unsafe {
+        gl.ClearColor(color.r(), color.g(), color.b(), color.a());
+        gl.Clear(ffi::COLOR_BUFFER_BIT);
+        gl.ClearColor(0., 0., 0., 0.);
+    })?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        backend::Backend,
+        panel::{Panel, Rotation},
+    };
+
+    struct NoTextures;
+    impl Textures for NoTextures {
+        fn sample(&self, _: Rect) -> (&GlesTexture, Rect) {
+            panic!("protected pass sampled a shell texture")
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a local surfaceless EGL renderer"]
+    fn protected_output_clears_the_entire_previous_image() -> Result<()> {
+        let mut backend = Backend::headless(false)?;
+        let mut composition = Composition::new(backend.renderer())?;
+        let size = backend.size();
+        let full = Rectangle::from_size(size);
+        for transform in [
+            Transform::Normal,
+            Transform::_90,
+            Transform::_180,
+            Transform::_270,
+        ] {
+            let panel = Panel::new(transform.transform_size(size), Rotation::Upright, false);
+            let scene = SceneSnapshot::lock(None, &panel);
+            let (renderer, mut target, _) = backend.bind()?;
+            let mut first = renderer.render(&mut target, size, Transform::Normal)?;
+            clear_target(&mut first, Color32F::new(1., 0., 1., 1.))?;
+            first.finish()?.wait()?;
+            let read = |renderer: &mut GlesRenderer, target: &GlesTarget<'_>| -> Result<Vec<u8>> {
+                use smithay::backend::{allocator::Fourcc, renderer::ExportMem};
+                let mapping = renderer.copy_framebuffer(
+                    target,
+                    Rectangle::from_size((size.w, size.h).into()),
+                    Fourcc::Abgr8888,
+                )?;
+                crate::capture::read_pixels(renderer, &mapping, size.w)
+            };
+            let pixels = read(renderer, &target)?;
+            assert_eq!(pixels.len(), size.w as usize * size.h as usize * 4);
+            assert!(
+                pixels
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|px| *px == [255, 0, 255, 255])
+            );
+            drop(target);
+            let (renderer, mut target, _) = backend.bind()?;
+            let painted = composition.draw(
+                renderer,
+                &mut target,
+                Request {
+                    snapshot: &scene,
+                    plan: None,
+                    textures: &NoTextures,
+                    transform,
+                    mode: size,
+                    scale: panel.pixels_per_logical,
+                    age: 1,
+                    overlay: Some(Overlay::Damage),
+                    timing: None,
+                },
+            )?;
+            painted.sync.wait()?;
+            assert_eq!(painted.damage, [full]);
+            assert!(painted.logical_damage.is_none());
+            let black = read(renderer, &target)?;
+            assert_eq!(black.len(), pixels.len());
+            assert!(
+                black
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|px| *px == [0, 0, 0, 255]),
+                "stale pixels at {transform:?}"
+            );
+        }
+        Ok(())
+    }
 }

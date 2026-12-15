@@ -326,7 +326,10 @@ impl<S: PartialEq> SceneSnapshot<S> {
         let [node] = window.nodes.as_slice() else {
             return None;
         };
+        // The primary plane cannot show any lower content. Even a
+        // fractional-scale gap must not get zero-copy feedback.
         (self.above.is_empty()
+            && !self.below.iter().flat_map(|l| &l.nodes).any(|n| n.visible)
             && node.visible
             && self
                 .shell

@@ -189,7 +189,14 @@ fn direct_requires_a_single_interactive_root_without_overlay() {
         trees: vec![3],
     });
     assert_eq!(scene.scanout_candidate(), None);
-    scene.above.clear();
+    let mut lower = scene.above.pop().unwrap();
+    lower.plane = Layer::Bottom;
+    scene.below.push(lower);
+    assert_eq!(scene.scanout_candidate(), None);
+    for node in &mut scene.below[0].nodes {
+        node.visible = false;
+    }
+    assert_eq!(scene.scanout_candidate(), Some(&1));
     scene.access = Access::Desktop(None);
     assert_eq!(scene.scanout_candidate(), None);
     scene.access = Access::Lock(1);

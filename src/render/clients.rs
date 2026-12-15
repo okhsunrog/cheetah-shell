@@ -36,10 +36,11 @@ impl Clients {
             let placement = &window.placement;
             let clip = Rectangle::from_size(placement.clip.to_physical(1));
             for node in &window.nodes {
-                let Some(elem) = node
-                    .element(renderer, Coordinates::unscaled(), omitted)
-                    .and_then(|e| CropRenderElement::from_element(e, 1., clip))
-                else {
+                let Some(surface) = node.element(renderer, Coordinates::unscaled(), omitted) else {
+                    continue;
+                };
+                let Some(elem) = CropRenderElement::from_element(surface, 1., clip) else {
+                    omitted.push(node.surface.clone());
                     continue;
                 };
                 let scaled =
@@ -133,7 +134,7 @@ pub(super) fn protected(
     }
     let damage = [Rectangle::from_size(transform.transform_size(mode))];
     let mut frame = renderer.render(target, mode, transform)?;
-    frame.clear(Color32F::BLACK, &damage)?;
+    super::clear_target(&mut frame, Color32F::BLACK)?;
     draw_render_elements(&mut frame, scale, &elements, &damage)?;
     Ok(frame.finish()?)
 }
