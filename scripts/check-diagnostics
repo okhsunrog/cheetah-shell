@@ -10,7 +10,7 @@ target=$(cargo metadata --no-deps --format-version 1 | jq -r .target_directory)/
 runtime=$(mktemp -d "${TMPDIR:-${XDG_RUNTIME_DIR:?}}/diagnostic.XXXXXXXX")
 export XDG_RUNTIME_DIR="$runtime" XDG_CONFIG_HOME="$runtime/config" XDG_CACHE_HOME="$runtime/cache"
 unset WAYLAND_DISPLAY DISPLAY WAYLAND_SOCKET
-"$target/cheetah-shell" --test-mode -- "$target/examples/frame-client" --static >"$artifacts/session.log" 2>&1 &
+CHEETAH_TRACE_FRAMES=1 "$target/cheetah-shell" --test-mode -- "$target/examples/frame-client" --static >"$artifacts/session.log" 2>&1 &
 pid=$!
 cleanup(){
     if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" || true; fi
@@ -79,6 +79,16 @@ ctl screenshot "$artifacts/landscape.png"
 # The bright heading must be present in that first row.
 magick "$artifacts/landscape.png" -crop 720x125+1560+502 +repage -colorspace Gray \
     -format '%[fx:maxima]\n' info: | awk '$1 > .83 { found=1 } END { exit !found }'
+ctl inspect stats >"$artifacts/stats.json"
+ctl inspect timeline >"$artifacts/timeline.json"
+jq -e --slurpfile stats "$artifacts/stats.json" '
+    .frames[-1].id == $stats[0].frame and .totals == $stats[0].totals and
+    .totals.submitted >= 10 and .totals.rejected == 0 and
+    (.frames | all(.path=="headless" and .completion==null and .render_us>=0 and
+        .submit_us>=0 and .prepare_us>=0 and .repair_px<=.output_px)) and
+    (.frames | any(.repair_px == 1440*144)) and
+    (if .gpu_timer then (.frames|any(.gpu_ns!=null)) else (.frames|all(.gpu_ns==null)) end)
+' "$artifacts/timeline.json"
 ctl quit >/dev/null
 wait "$pid"
 pid=

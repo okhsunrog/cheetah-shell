@@ -2,19 +2,24 @@
 //! the scene is cheap and does not by itself authorize a KMS submission.
 use std::time::{Duration, Instant};
 
-#[derive(Clone, Copy)]
-pub enum Reason {
-    Client,
-    Layout,
-    Shell,
-    Animation,
-    Output,
-}
+pub use cheetah_shell::timing::Cause as Reason;
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Requests(u8);
 
 impl Requests {
+    pub fn reasons(self) -> Vec<Reason> {
+        [
+            Reason::Client,
+            Reason::Layout,
+            Reason::Shell,
+            Reason::Animation,
+            Reason::Output,
+        ]
+        .into_iter()
+        .filter(|&reason| self.has(reason))
+        .collect()
+    }
     pub fn merge(&mut self, other: Self) {
         self.0 |= other.0;
     }

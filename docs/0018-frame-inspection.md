@@ -72,3 +72,36 @@ can be paused while client commits, service events and Slint timers still
 advance. Compare frame numbers on a static client. `scripts/check-diagnostics
 ARTIFACT_DIRECTORY` checks that readback leaves the frame ID alone, overlays
 leave no residue and a clock-only update repairs just the status strip.
+
+## Timing
+
+`cheetahctl inspect stats` reports cumulative counts. `inspect timeline`
+returns those counts and the last 240 submissions and rejections. An
+input-only update and a callback batch have separate counters. The same
+iteration can perform both. Waiting for layout never counts as a submission.
+
+- `start_us` is relative to the runtime's monotonic start. The wall-clock
+  durations `prepare_us`, `render_us` and `submit_us` cover layout and Slint
+  paints, composition and output submission respectively. They include
+  time spent waiting. The headless backend waits for its texture, whereas
+  KMS normally receives an input fence.
+- `gpu_ns` measures only the main GLES pass, from clear to the last draw.
+  It excludes Slint, client uploads and backdrop preparation and can overlap
+  CPU work. [EXT_disjoint_timer_query](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_disjoint_timer_query.txt)
+  is optional. A bounded queue polls availability on later frames, discards
+  disjoint or saturated intervals and introduces no extra timer or GPU wait.
+  A missing value is unknown. A direct scanout has no GLES measurement.
+- Native `completion` attaches to the exact accepted frame ID. Times use
+  the same origin as `start_us`. `ready_us` comes from the input fence.
+  `present_us` comes from the DRM event or dispatch time when `hw_clock`
+  is false. `touch_to_present_us` is a duration. Nested and headless
+  reports leave hardware completion empty.
+- `repair_px` is the area of the damage rectangles, including overlay
+  repair. It does not measure memory traffic. The refresh period is a
+  reference for each row, not evidence that a display missed a vblank.
+
+The normal compositor leaves this instrumentation off. In addition to
+the test output, `CHEETAH_TRACE_FRAMES=1` enables numeric `cheetah-timing`
+records on the nested or native backend. No test socket is required for
+tracing. The scheduler continues to use the native fence and presentation
+timestamps independently of the optional GL queries.

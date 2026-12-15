@@ -81,8 +81,11 @@ impl Compositor {
     }
     fn after_dispatch(&mut self) -> Result<()> {
         #[cfg(feature = "phone")]
-        if let Some((timestamp, ready)) = self.shell.presented.take() {
-            self.scheduler.presented(timestamp, ready);
+        if let Some(flip) = self.shell.presented.take() {
+            self.scheduler.presented(flip.presented, flip.ready);
+            if let Some(timeline) = &mut self.probes.timeline {
+                timeline.completed(&flip);
+            }
             if self.probes.trace {
                 tracing::info!(
                     budget_us = self.scheduler.preparation().as_micros() as u64,
@@ -98,6 +101,7 @@ impl Compositor {
                 &mut self.output.forced_rotation,
                 &mut self.bar,
                 &self.server,
+                self.probes.timeline.as_ref().map(|t| &t.report),
             );
         }
         if std::mem::take(&mut self.shell.lock_requested)

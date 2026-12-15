@@ -36,6 +36,7 @@ impl Compositor {
                 .server
                 .layout_ready(&self.shell, &mut requests, Instant::now())
             {
+                self.probes.count(cheetah_shell::timing::Event::LayoutWait);
                 // Keep scanning out the last frame. Do not bind a render target,
                 // publish routing metadata or consume presentation feedback.
                 return Ok(None);

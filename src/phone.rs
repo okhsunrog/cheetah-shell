@@ -49,6 +49,15 @@ use std::time::{Duration, Instant};
 
 use crate::presentation::{DisplayedScene, FrameId};
 
+pub struct Flip {
+    pub id: FrameId,
+    pub presented: Instant,
+    pub ready: Option<Instant>,
+    pub latency_us: Option<u64>,
+    pub sequence: u32,
+    pub hw_clock: bool,
+}
+
 struct Feedback {
     id: FrameId,
     feedback: crate::presentation::Batch,
@@ -197,8 +206,15 @@ impl Phone {
                     let ready = ready_us
                         .and_then(|us| present_us.checked_sub(us))
                         .and_then(|age| presented.checked_sub(Duration::from_micros(age)));
-                    input.presented = Some((presented, ready));
                     let sequence = metadata.map_or(0, |m| m.sequence);
+                    input.presented = Some(Flip {
+                        id,
+                        presented,
+                        ready,
+                        latency_us: touch_us.and_then(|t| present_us.checked_sub(t)),
+                        sequence,
+                        hw_clock: flags.contains(Kind::HwClock),
+                    });
                     if trace_frames {
                         tracing::info!(
                             sequence,

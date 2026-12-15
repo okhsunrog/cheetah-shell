@@ -31,7 +31,7 @@ pub struct ShellState {
     pub immersive: bool,
     pub requests: Requests,
     #[cfg(feature = "phone")]
-    pub presented: Option<(Instant, Option<Instant>)>,
+    pub presented: Option<crate::phone::Flip>,
     pub layer_focus: Option<WlSurface>,
     pub editing: bool,
     pub locked: bool,

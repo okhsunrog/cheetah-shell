@@ -283,7 +283,7 @@ impl Compositor {
             frames,
             output,
             record_input,
-            probes: probes::Probes::new(test_mode, bench, capture),
+            probes: probes::Probes::new(start, test_mode, bench, capture),
             composition,
             bar,
             backend,
@@ -311,6 +311,8 @@ impl Compositor {
             match self.scheduler.work(now, self.backend.ready()) {
                 Work::Idle => continue,
                 Work::Callbacks => {
+                    self.probes
+                        .count(cheetah_shell::timing::Event::CallbackOnly);
                     if let Some(shown) = self.shell.shown() {
                         shown.send_callbacks(self.start.elapsed());
                     }

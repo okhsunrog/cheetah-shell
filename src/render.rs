@@ -39,6 +39,10 @@ pub struct Request<'a> {
     pub scale: f64,
     pub age: usize,
     pub overlay: Option<Overlay>,
+    pub timing: Option<(
+        &'a mut crate::timeline::Timeline,
+        crate::presentation::FrameId,
+    )>,
 }
 
 pub struct Painted {
@@ -76,6 +80,7 @@ impl Composition {
             scale,
             age,
             overlay,
+            timing,
         } = request;
         let mut omitted = Vec::new();
         // Keep the protected path independent of UI resources and old pixels.
@@ -125,6 +130,13 @@ impl Composition {
             transform.invert().transform_size(p.output_size),
             transform,
         )?;
+        let query = if let Some((measure, id)) = timing {
+            frame
+                .with_context(|gl| measure.begin(gl))?
+                .map(|q| (measure, id, q))
+        } else {
+            None
+        };
         let clear = Color32F::from(plan.clear);
         if damage.clear() == [full] {
             // Smithay has bound the output and set a full-target scissor.
@@ -188,6 +200,9 @@ impl Composition {
                     Color32F::new(0.38, 0.055, 0.11, 0.43),
                 )?,
             }
+        }
+        if let Some((measure, id, q)) = query {
+            frame.with_context(|gl| measure.end(gl, id, q))?;
         }
         Ok(Painted {
             sync: frame.finish()?,

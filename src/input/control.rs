@@ -149,11 +149,20 @@ impl Control {
         rotation: &mut Option<Rotation>,
         ui: &mut crate::shell_ui::ShellUi,
         server: &Server,
+        timings: Option<&cheetah_shell::timing::Report>,
     ) {
         let Some(req) = self.incoming.take() else {
             return;
         };
         let args: Vec<_> = req.command.split_ascii_whitespace().collect();
+        if matches!(args.as_slice(), ["inspect", "timeline" | "stats"]) {
+            let reply=timings.map_or_else(||"ERR frame recording not enabled".to_string(),|report|{
+                if args[1]=="stats" {serde_json::json!({"frame":frame_id(input),"totals":report.totals,"gpu_timer":report.gpu_timer}).to_string()}
+                else {serde_json::to_string(report).unwrap()}
+            });
+            let _ = req.reply.send(Reply::Text(reply));
+            return;
+        }
         if args == ["inspect", "damage"] {
             let _ = req.reply.send(Reply::Text(self.damage.to_string()));
             return;

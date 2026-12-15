@@ -10,7 +10,7 @@ use std::{
 };
 
 const HELP: &str = "cheetahctl (requires cheetah-shell --test-mode)
-  inspect [focus|tasks|scene|surfaces|textures|gesture|damage]      JSON state
+  inspect [focus|tasks|scene|surfaces|textures|gesture|damage|stats|timeline]      JSON state
   inspect hit X Y                   first contact and local coordinates
   overlay off|hit|surfaces|damage
   activate TASK_ID | close TASK_ID

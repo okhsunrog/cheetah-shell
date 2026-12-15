@@ -31,6 +31,7 @@ mod sleep;
 mod snapshot;
 mod state;
 mod status;
+mod timeline;
 #[cfg(feature = "phone")]
 mod transaction;
 

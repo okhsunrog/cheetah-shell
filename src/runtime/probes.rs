@@ -12,10 +12,12 @@ pub(super) struct Probes {
     previous_submit: Option<Instant>,
     test_mode: bool,
     pub trace: bool,
+    pub timeline: Option<crate::timeline::Timeline>,
 }
 
 impl Probes {
-    pub fn new(test_mode: bool, bench: bool, capture: Option<Capture>) -> Self {
+    pub fn new(start: Instant, test_mode: bool, bench: bool, capture: Option<Capture>) -> Self {
+        let trace = std::env::var_os("CHEETAH_TRACE_FRAMES").is_some();
         Self {
             test_mode,
             bench,
@@ -23,7 +25,13 @@ impl Probes {
             control: None,
             intervals: Vec::new(),
             previous_submit: None,
-            trace: std::env::var_os("CHEETAH_TRACE_FRAMES").is_some(),
+            trace,
+            timeline: (test_mode || trace).then(|| crate::timeline::Timeline::new(start, trace)),
+        }
+    }
+    pub fn count(&mut self, event: cheetah_shell::timing::Event) {
+        if let Some(timeline) = &mut self.timeline {
+            timeline.event(event);
         }
     }
     pub fn check_timeout(&self, start: Instant) -> Result<()> {
