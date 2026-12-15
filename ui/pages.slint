@@ -168,9 +168,12 @@ export component ShadePage inherits Rectangle {
     property <bool> split: self.width >= 600px && self.height < 600px;
     notice-area := Rectangle {
         x: root.split ? parent.width / 2 + 8px : root.pad;
-        y: root.split ? 82px : placement.y + placement.height + 6px;
+        // The brightness rail spans both columns. Its whole row owns input.
+        y: root.split ? tiles.y : placement.y + placement.height + 6px;
         width: parent.width - self.x - root.pad;
-        height: parent.height - self.y - 36px;
+        // Leave room for a complete card and its actions on short displays.
+        height: max(root.split ? min(176px, parent.height - self.y) : 0px,
+                    parent.height - self.y - 36px);
         clip: true;
         property <int> per-page: max(1, floor((self.height - 44px) / 140px));
         property <int> last: max(0,ceil(SystemUi.notices.length / self.per-page) - 1);

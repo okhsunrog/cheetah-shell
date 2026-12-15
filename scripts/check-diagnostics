@@ -74,6 +74,11 @@ ctl screenshot "$artifacts/shade-hit.png"
 ctl rotate 90 | jq -e '.width==3120'
 ctl screenshot "$artifacts/landscape-hit.png"
 ctl overlay off >/dev/null
+ctl screenshot "$artifacts/landscape.png"
+# Right column starts beside the tiles, below the full-width slider.
+# The bright heading must be present in that first row.
+magick "$artifacts/landscape.png" -crop 720x125+1560+502 +repage -colorspace Gray \
+    -format '%[fx:maxima]\n' info: | awk '$1 > .83 { found=1 } END { exit !found }'
 ctl quit >/dev/null
 wait "$pid"
 pid=
