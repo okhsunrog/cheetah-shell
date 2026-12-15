@@ -1,0 +1,170 @@
+//! Resolve UI actions against the current task and service state.
+use super::Session;
+use crate::{
+    server::app_id,
+    services::{Services, preferences::Edit},
+    shell_ui::{Action, CardAction, LaunchNotice, Preferences, ShellUi},
+    state::ShellState,
+    wm::TaskId,
+};
+use slint::ComponentHandle;
+use smithay::wayland::xdg_activation::XdgActivationState;
+use std::{ffi::OsStr, time::Instant};
+
+impl Session {
+    fn act_on_card(
+        &mut self,
+        input: &mut ShellState,
+        ui: &ShellUi,
+        services: &Services,
+        task: TaskId,
+        action: CardAction,
+        motion_now: Instant,
+    ) {
+        let Some(index) = input.wm.index(task) else {
+            return;
+        };
+        let Some(card) = ui.headers.iter().find(|c| c.task == task) else {
+            return;
+        };
+        if !input.wm.lift.in_overview() {
+            return;
+        }
+        let selected = input.cards.selected.take();
+        if action == CardAction::Menu {
+            if selected != Some(task) {
+                input.cards.selected = Some(task);
+                input.wm.lift.center_card(index, motion_now);
+            }
+        } else if selected == Some(task) {
+            match action {
+                CardAction::Pin => {
+                    if let Some(app) = card.app {
+                        self.pin(ui, services, app);
+                    }
+                }
+                CardAction::Inset => {
+                    if let Some(id) = &card.id {
+                        services.save(Edit::Inset(id.clone()));
+                    }
+                }
+                CardAction::Close => input.wm.request_close(task),
+                CardAction::Menu => {}
+            }
+        }
+    }
+
+    pub(super) fn apply_actions(
+        &mut self,
+        ui: &mut ShellUi,
+        input: &mut ShellState,
+        socket: &OsStr,
+        activation: &mut XdgActivationState,
+        services: &Services,
+        motion_now: Instant,
+    ) -> bool {
+        let actions = std::mem::take(&mut *ui.actions.borrow_mut());
+        let changed = !actions.is_empty();
+        for action in actions {
+            if input.playground.is_some()
+                && !matches!(
+                    &action,
+                    Action::Settings
+                        | Action::LeaveSettings
+                        | Action::Search
+                        | Action::Page(_)
+                        | Action::Close
+                        | Action::Expand
+                        | Action::Card(_, CardAction::Menu | CardAction::Close)
+                        | Action::Launch(..)
+                )
+            {
+                continue;
+            }
+            match action {
+                Action::Card(task, action) => {
+                    self.act_on_card(input, ui, services, task, action, motion_now);
+                }
+                Action::Settings => {
+                    input.show_settings(motion_now);
+                    if let Some(i) = ui
+                        .apps
+                        .iter()
+                        .position(|a| a.id == crate::launcher::SETTINGS_ID)
+                    {
+                        ui.launched(i);
+                    }
+                }
+                Action::LeaveSettings => input.wm.lift.go_home(motion_now),
+                Action::Language(language) => services.save(Edit::Language(language)),
+                Action::Scan => self.wifi.scan(services, &ui.bar.global::<Preferences>()),
+                Action::Connect(key, password) => {
+                    self.wifi
+                        .join(services, &ui.bar.global::<Preferences>(), key, password)
+                }
+                Action::Search => ui.update_page(0),
+                Action::Page(n) => ui.update_page(ui.bar.get_page() + n),
+                Action::Close => input.shade.close(motion_now),
+                Action::Sleep => {
+                    if ui.bar.get_can_sleep() && input.shade.position >= 0.99 && !input.dark {
+                        self.sleep_requested = true;
+                    }
+                }
+                Action::Expand => {
+                    if input.drawer.position >= 0.99 {
+                        input.drawer.close(motion_now);
+                    } else {
+                        input.drawer.open(motion_now);
+                    }
+                }
+                Action::Pin(i) => self.pin(ui, services, i),
+                Action::Launch(tile, origin) => {
+                    let i = tile.app_index as usize;
+                    let Some(app) = ui.apps.get(i) else {
+                        continue;
+                    };
+                    if app.id == crate::launcher::SETTINGS_ID {
+                        input.show_settings(motion_now);
+                        ui.launched(i);
+                    } else if let Some(task) = input
+                        .wm
+                        .find_window(|s| app_id(s).as_ref() == Some(&app.id))
+                    {
+                        ui.launched(i);
+                        input.drawer = Default::default();
+                        input.wm.activate(task, motion_now);
+                        ui.bar.set_launch_notice(LaunchNotice::None);
+                    } else if input.playground.is_none() && input.opening.is_none() {
+                        let token = activation.create_external_token(None).0.clone();
+                        let start = app.launch(services, socket, token.as_str());
+                        self.launch_token = Some(token);
+                        input.opening = Some(crate::launcher::Opening::new(
+                            origin,
+                            i,
+                            start,
+                            ui,
+                            input.drawer.position,
+                            ui.atlas.raised(&input.wm.lift, input.drawer.position),
+                        ));
+                        ui.bar.set_launch_tile(tile);
+                        ui.bar.set_launch_notice(LaunchNotice::None);
+                    }
+                }
+                Action::ToggleWakeScreen => {
+                    services.save(Edit::Wake(self.wake.next(input.wake_screen)))
+                }
+                Action::ToggleBar => {
+                    services.save(Edit::SideBar(self.placement.next(self.beside_camera)))
+                }
+                Action::Notification(id, index) => input.notice_actions.push((id, index)),
+                Action::Rotate => {
+                    input.rotation_locked = !input.rotation_locked;
+                    ui.bar.set_rotation_locked(input.rotation_locked);
+                }
+                Action::Power(key, value) => self.power.change(key, value),
+                Action::Toggle(kind) => self.controls.push(kind),
+            }
+        }
+        changed
+    }
+}

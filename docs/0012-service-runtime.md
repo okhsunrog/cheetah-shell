@@ -35,7 +35,13 @@ udev and link changes through RTMGRP_LINK. It batches notifications for
 minutes and refreshes the same values in case notifications were lost.
 The sampler pauses with the display off and refreshes on wake. RAM and
 swap are sampled on entering Overview and every five seconds while visible.
-The open shade and Settings retain their own refresh deadlines.
+The [session](../src/session.rs) owns separate deadlines for visible content.
+[Quick controls](../src/session/controls.rs) refresh sound and wireless
+state every five seconds only while the shade or a Settings page that
+uses them is visible. Ordered toggles always run. Contiguous absolute
+volume changes collapse to the most recent value. Battery details and
+Wi-Fi scan results have independent deadlines. Device operations remain
+disabled in the playground.
 
 An inotify watch follows the edge-to-edge file across atomic replacements.
 If a directory is missing, the watch starts at the nearest existing parent.

@@ -11,7 +11,9 @@ Wayland listener, display and protocol event loop file descriptors.
    the next deadline and dispatches calloop. Apply completed flips before
    routing input. Power and session lock changes can revoke input before
    the next frame. Process shell actions, Wayland commits and transient topology, including
-   pending buffer imports.
+   pending buffer imports. [Session](../src/session.rs) delivers input to
+   Slint, applies actions, updates launch state and handles service replies.
+   A cached scroll offset can move without invalidating the UI textures.
 2. [Output policy](../src/runtime/output.rs) updates display preferences
    and the native mode target. Refresh-only announcements use the current
    Wayland scale. A new frame compares the requested geometry against

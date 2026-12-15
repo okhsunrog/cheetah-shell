@@ -1,18 +1,14 @@
+//! One UI update consumes input, then actions, then completed service replies.
+//! Keep cached scroll motion separate from actual texture invalidations.
+mod actions;
+mod controls;
+mod input;
+mod launch;
 mod preferences;
-use crate::services::preferences::Edit;
-use crate::{
-    input::ShellEvent,
-    server::app_id,
-    settings::{self, Settings, Toggle},
-    shell_ui::{Action, CardAction, LaunchNotice, OutputRow, Preferences, SettingsError, ShellUi},
-    state::ShellState,
-};
-use slint::{ComponentHandle, Model};
-use smithay::reexports::wayland_server::{DisplayHandle, Resource};
+use crate::{shell_ui::ShellUi, state::ShellState};
+use input::Change;
 use std::{
-    collections::VecDeque,
     ffi::OsStr,
-    sync::mpsc::{Receiver, TryRecvError},
     time::{Duration, Instant},
 };
 
@@ -24,13 +20,10 @@ pub struct Session {
     placement: preferences::Toggle,
     installed: Option<std::sync::Arc<std::collections::HashSet<String>>>,
     launch_token: Option<smithay::wayland::xdg_activation::XdgActivationToken>,
-    settings: Option<Receiver<Settings>>,
+    controls: controls::Controls,
     wifi: crate::wifi::Controller,
     power: crate::battery::Controller,
-    pending: VecDeque<Toggle>,
-    shade_visible: bool,
     list_drag: Option<([f64; 2], bool)>,
-    last_read: Option<Instant>,
     message_until: Option<Instant>,
 }
 impl Session {
@@ -42,50 +35,14 @@ impl Session {
     }
     pub fn timeout(&self, now: Instant) -> Option<Duration> {
         let timeout = self.message_until.map(|t| t.saturating_duration_since(now));
-        let refresh = if self.shade_visible && self.settings.is_none() {
-            self.last_read
-                .map(|t| (t + Duration::from_secs(5)).saturating_duration_since(now))
-        } else {
-            None
-        };
         timeout
             .into_iter()
-            .chain(refresh)
+            .chain(self.controls.timeout(now))
             .chain(self.wifi.timeout(now))
             .chain(self.power.timeout(now))
             .min()
     }
-    pub fn focus_launch(
-        &mut self,
-        dh: &DisplayHandle,
-        input: &mut ShellState,
-        ui: &mut ShellUi,
-    ) -> bool {
-        let Some(opening) = input
-            .opening
-            .as_mut()
-            .filter(|o| o.pid.is_some() && o.waiting() && !o.expanding())
-        else {
-            return false;
-        };
-        let id = &ui.apps[opening.index].id;
-        let task = input.wm.find_window(|s| {
-            app_id(s).as_ref() == Some(id)
-                || s.client()
-                    .and_then(|c| c.get_credentials(dh).ok())
-                    .is_some_and(|c| Some(c.pid as u32) == opening.pid)
-        });
-        if let Some(index) = task.and_then(|id| input.wm.index(id)) {
-            tracing::info!(desktop_id = %id, ?task, "launcher window mapped");
-            ui.launched(opening.index);
-            input.drawer = Default::default();
-            input.wm.lift.reveal_app(index);
-            opening.reveal = Some(Instant::now());
-            true
-        } else {
-            false
-        }
-    }
+
     pub fn update(
         &mut self,
         ui: &mut ShellUi,
@@ -95,376 +52,37 @@ impl Session {
         services: &crate::services::Services,
     ) -> bool {
         let now = Instant::now();
-        use i_slint_core::input::TouchPhase;
-        let motion_now = input.motion_time(now);
-        let mut motion = input.settings_active();
-        let mut reuse = false;
-        if !motion {
-            self.list_drag = None;
-        }
-        let section = ui.bar.global::<Preferences>().get_section();
-        // Compare in Slint units. Near the end of a fling two different
-        // samples can round to the same physical pixel.
-        let old_scroll = ui.bar.global::<Preferences>().get_scroll_y();
-        let mut dirty =
-            !input.router.events.is_empty() || (input.settings_active() && ui.animating());
-        slint::platform::update_timers_and_animations();
-        for event in std::mem::take(&mut input.router.events) {
-            motion &= matches!(event, ShellEvent::SettingsTouch(..));
-            match event {
-                ShellEvent::SettingsTouch(p, phase, time) => {
-                    // A Flickable delays forwarding a press to its child. Avoid
-                    // rasterizing a still list before the first few samples.
-                    if phase == TouchPhase::Started {
-                        self.list_drag = (ui.atlas.list.contains(p[1] * f64::from(ui.atlas.ph)))
-                            .then_some((p, false));
-                    }
-                    ui.settings_touch(
-                        p,
-                        phase,
-                        if input.playground.is_some() {
-                            now
-                        } else {
-                            time
-                        },
-                    );
-                    if let Some((start, panned)) = &mut self.list_drag {
-                        *panned |= phase == TouchPhase::Moved
-                            && ui.bar.global::<Preferences>().get_scroll_y() != old_scroll;
-                        // Match Flickable::should_capture_mouse_direction on Linux.
-                        // A shorter guard repaints the entire atlas just before
-                        // Slint starts to move the viewport.
-                        const DRAG_THRESHOLD: f64 = 8.;
-                        let small = (p[0] - start[0]).abs() * input.light.width <= DRAG_THRESHOLD
-                            && (p[1] - start[1]).abs() * input.height_dp <= DRAG_THRESHOLD;
-                        reuse = *panned
-                            || (small && matches!(phase, TouchPhase::Started | TouchPhase::Moved));
-                    }
-                    if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
-                        self.list_drag = None;
-                    }
-                }
-                ShellEvent::SettingsBack => ui.bar.global::<Preferences>().invoke_back(),
-                ShellEvent::Volume(steps) => {
-                    input.show_volume();
-                    self.pending.push_back(Toggle::Volume(steps));
-                }
-                ShellEvent::VolumeTo(v) => {
-                    if let Some(Toggle::SetVolume(old)) = self.pending.back_mut() {
-                        *old = v;
-                    } else {
-                        self.pending.push_back(Toggle::SetVolume(v));
-                    }
-                    ui.bar
-                        .global::<crate::shell_ui::SystemUi>()
-                        .set_level(v as i32);
-                }
-                ShellEvent::Mute => self.pending.push_back(Toggle::Sound),
-                ShellEvent::Banner(id, index) => input.notice_actions.push((id, index)),
-                ShellEvent::Key(text) => ui.key(text),
-                #[cfg(feature = "phone")]
-                ShellEvent::Edit(edit) => {
-                    use slint::ComponentHandle;
-                    if ui.editing() {
-                        edit.apply(ui.bar.window());
-                    }
-                }
-                ShellEvent::Tap(p, layer, held) => ui.tap(p, layer, held),
-                ShellEvent::Page(n) => ui.update_page(ui.bar.get_page() + n),
-            }
-        }
-        // Slint still owns flick physics and hit testing. Pan the cached list
-        // inside its guard bands while only the viewport offset changes.
-        let pan = motion
-            && (reuse || old_scroll != ui.bar.global::<Preferences>().get_scroll_y())
-            && section == ui.bar.global::<Preferences>().get_section()
-            && (0..=ui.atlas.overscan()).contains(&ui.list_offset())
-            && std::env::var_os("CHEETAH_UNCACHED_SCROLL").is_none();
-        dirty &= !pan;
-        // A Settings-only update leaves the drawer, shade and bars intact.
-        // Keep invalidations pending even if a later input sample can pan.
-        let settings_only = dirty && input.settings_active() && motion;
-        if settings_only {
-            ui.invalidate_settings();
-            dirty = false;
-        }
+        let change = self.deliver(ui, input, now);
+        let mut dirty = change == Change::Shell;
         dirty |= self.apply_preferences(services, ui, input);
-        if input.opening.is_none()
-            && let Some(token) = self.launch_token.take()
-        {
-            activation.remove_token(&token);
-        }
-        let actions = std::mem::take(&mut *ui.actions.borrow_mut());
-        for action in actions {
-            dirty = true;
-            if input.playground.is_some()
-                && !matches!(
-                    &action,
-                    Action::Settings
-                        | Action::LeaveSettings
-                        | Action::Search
-                        | Action::Page(_)
-                        | Action::Close
-                        | Action::Expand
-                        | Action::Card(_, CardAction::Menu | CardAction::Close)
-                        | Action::Launch(..)
-                )
-            {
-                continue;
-            }
-            match action {
-                Action::Card(task, action) => {
-                    let Some(index) = input.wm.index(task) else {
-                        continue;
-                    };
-                    let Some(card) = ui.headers.iter().find(|c| c.task == task) else {
-                        continue;
-                    };
-                    if !input.wm.lift.in_overview() {
-                        continue;
-                    }
-                    let selected = input.cards.selected.take();
-                    if action == CardAction::Menu {
-                        if selected != Some(task) {
-                            input.cards.selected = Some(task);
-                            input.wm.lift.center_card(index, motion_now);
-                        }
-                    } else if selected == Some(task) {
-                        match action {
-                            CardAction::Pin => {
-                                if let Some(app) = card.app {
-                                    self.pin(ui, services, app);
-                                }
-                            }
-                            CardAction::Inset => {
-                                if let Some(id) = &card.id {
-                                    services.save(Edit::Inset(id.clone()));
-                                }
-                            }
-                            CardAction::Close => input.wm.request_close(task),
-                            CardAction::Menu => {}
-                        }
-                    }
-                }
-                Action::Settings => {
-                    input.show_settings(motion_now);
-                    if let Some(i) = ui
-                        .apps
-                        .iter()
-                        .position(|a| a.id == crate::launcher::SETTINGS_ID)
-                    {
-                        ui.launched(i);
-                    }
-                }
-                Action::LeaveSettings => input.wm.lift.go_home(motion_now),
-                Action::Language(language) => services.save(Edit::Language(language)),
-                Action::Scan => self.wifi.scan(services, &ui.bar.global::<Preferences>()),
-                Action::Connect(key, password) => {
-                    self.wifi
-                        .join(services, &ui.bar.global::<Preferences>(), key, password)
-                }
-                Action::Search => ui.update_page(0),
-                Action::Page(n) => ui.update_page(ui.bar.get_page() + n),
-                Action::Close => input.shade.close(motion_now),
-                Action::Sleep => {
-                    if ui.bar.get_can_sleep() && input.shade.position >= 0.99 && !input.dark {
-                        self.sleep_requested = true;
-                    }
-                }
-                Action::Expand => {
-                    if input.drawer.position >= 0.99 {
-                        input.drawer.close(motion_now);
-                    } else {
-                        input.drawer.open(motion_now);
-                    }
-                }
-                Action::Pin(i) => self.pin(ui, services, i),
-                Action::Launch(tile, origin) => {
-                    let i = tile.app_index as usize;
-                    let app = &ui.apps[i];
-                    if app.id == crate::launcher::SETTINGS_ID {
-                        input.show_settings(motion_now);
-                        ui.launched(i);
-                    } else if let Some(task) = input
-                        .wm
-                        .find_window(|s| app_id(s).as_ref() == Some(&app.id))
-                    {
-                        ui.launched(i);
-                        input.drawer = Default::default();
-                        input.wm.activate(task, motion_now);
-                        ui.bar.set_launch_notice(LaunchNotice::None);
-                    } else if input.playground.is_none() && input.opening.is_none() {
-                        let token = activation.create_external_token(None).0.clone();
-                        let start = app.launch(services, socket, token.as_str());
-                        self.launch_token = Some(token);
-                        input.opening = Some(crate::launcher::Opening::new(
-                            origin,
-                            i,
-                            start,
-                            ui,
-                            input.drawer.position,
-                            ui.atlas.raised(&input.wm.lift, input.drawer.position),
-                        ));
-                        ui.bar.set_launch_tile(tile);
-                        ui.bar.set_launch_notice(LaunchNotice::None);
-                    }
-                }
-                Action::ToggleWakeScreen => {
-                    services.save(Edit::Wake(self.wake.next(input.wake_screen)))
-                }
-                Action::ToggleBar => {
-                    services.save(Edit::SideBar(self.placement.next(self.beside_camera)))
-                }
-                Action::Notification(id, index) => input.notice_actions.push((id, index)),
-                Action::Rotate => {
-                    input.rotation_locked = !input.rotation_locked;
-                    ui.bar.set_rotation_locked(input.rotation_locked);
-                }
-                Action::Power(key, value) => self.power.change(key, value),
-                Action::Toggle(kind) => self.pending.push_back(kind),
-            }
-        }
-        if let Some(opening) = &mut input.opening {
-            match opening.update_start() {
-                Ok(true) => input.requests.request(crate::scheduler::Reason::Layout),
-                Ok(false) => {}
-                Err(e) => {
-                    tracing::warn!("{e:#}");
-                    ui.bar
-                        .set_failed_app(ui.apps[opening.index].title(ui.locale).into());
-                    ui.bar.set_launch_notice(LaunchNotice::LaunchError);
-                    input.opening = None;
-                    dirty = true;
-                }
-            }
-        }
-        if let Some(opening) = &mut input.opening {
-            if !opening.expanded && !opening.expanding() {
-                opening.expanded = true;
-                input.requests.request(crate::scheduler::Reason::Animation);
-            }
-            if let Some(reveal) = opening.reveal {
-                if reveal.elapsed() >= cheetah_look::LAUNCH_FADE {
-                    input.opening = None;
-                    input.requests.request(crate::scheduler::Reason::Animation);
-                }
-            } else if now >= opening.deadline() {
-                input.opening = None;
-                ui.bar.set_launch_notice(LaunchNotice::Timeout);
-                dirty = true;
-            }
-        }
-        if input.opening.is_none()
-            && let Some(token) = self.launch_token.take()
-        {
-            activation.remove_token(&token);
-        }
-        if ui.bar.get_launch_notice() == LaunchNotice::None {
-            self.message_until = None;
-        } else if now
-            >= *self
-                .message_until
-                .get_or_insert(now + Duration::from_secs(3))
-        {
-            ui.bar.set_launch_notice(LaunchNotice::None);
-            self.message_until = None;
-            dirty = true;
-        }
-        if input.playground.is_some() {
-            self.pending.clear();
-            if dirty {
-                ui.invalidate_chrome();
-                ui.invalidate_settings();
-            }
-            return dirty || settings_only || pan;
-        }
-        let shown =
-            !input.dark && !input.covered && (input.shade.position > 0. || input.settings_active());
-        if let Some(result) = self.settings.as_ref().map(Receiver::try_recv) {
-            match result {
-                Ok(state) => {
-                    self.settings = None;
-                    if let Some(radio) = state.radio {
-                        let radio = radio.map(i32::from).unwrap_or(-1);
-                        dirty |= radio != ui.bar.get_radio();
-                        ui.bar.set_radio(radio);
-                    }
-                    let prefs = ui.bar.global::<Preferences>();
-                    if let Some(sound) = state.sound {
-                        dirty |= ui.bar.get_audible() != i32::from(sound.audible)
-                            || prefs.get_volume() != sound.volume;
-                        ui.bar.set_audible(i32::from(sound.audible));
-                        prefs.set_volume(sound.volume);
-                        let sys = ui.bar.global::<crate::shell_ui::SystemUi>();
-                        if !input.audio_held()
-                            && !self
-                                .pending
-                                .iter()
-                                .any(|t| matches!(t, Toggle::SetVolume(_)))
-                        {
-                            dirty |= sys.get_level() != sound.volume.round() as i32;
-                            sys.set_level(sound.volume.round() as i32);
-                        }
-                        sys.set_muted(!sound.audible);
-                        let outputs: Vec<_> = sound
-                            .outputs
-                            .into_iter()
-                            .map(|output| OutputRow {
-                                key: output.key.into(),
-                                name: output.name.into(),
-                                active: output.active,
-                                speakers: output.speakers,
-                            })
-                            .collect();
-                        if prefs.get_outputs().iter().ne(outputs.iter().cloned()) {
-                            prefs.set_outputs(outputs.as_slice().into());
-                            dirty = true;
-                        }
-                    } else {
-                        dirty |= ui.bar.get_audible() != -1;
-                        ui.bar.set_audible(-1);
-                        if prefs.get_outputs().row_count() != 0 {
-                            prefs.set_outputs(Default::default());
-                            dirty = true;
-                        }
-                    }
-                    let error = if state.failed {
-                        SettingsError::Update
-                    } else {
-                        SettingsError::None
-                    };
-                    dirty |= error != ui.bar.get_settings_error();
-                    ui.bar.set_settings_error(error);
-                }
-                Err(TryRecvError::Disconnected) => self.settings = None,
-                Err(TryRecvError::Empty) => {}
-            }
-        }
-        let refresh_due = shown
-            && (!self.shade_visible
-                || self
-                    .last_read
-                    .is_none_or(|t| now.duration_since(t) >= Duration::from_secs(5)));
-        if self.settings.is_none() && (!self.pending.is_empty() || refresh_due) {
-            self.settings = Some(settings::request(services, self.pending.pop_front()));
-            self.last_read = Some(now);
-        }
-        self.shade_visible = shown;
-        let battery_dirty = self.power.update(
-            services,
+        self.revoke_launch(input, activation);
+        dirty |= self.apply_actions(
             ui,
-            input.settings_active() && !input.dark && !input.covered,
+            input,
+            socket,
+            activation,
+            services,
+            input.motion_time(now),
         );
-        if battery_dirty {
-            ui.invalidate_settings();
+        dirty |= self.finish_launch(ui, input, activation, now);
+
+        let visible = input.settings_active()
+            && !input.dark
+            && !input.covered
+            && input.drawer.position < 1.
+            && (input.shade.position < 1. || input.preview());
+        dirty |= self.controls.update(ui, input, services, visible, now);
+        let mut settings_dirty = change == Change::Settings;
+        if input.playground.is_none() {
+            settings_dirty |= self.power.update(services, ui, visible);
+            settings_dirty |= self.wifi.update(services, ui, visible);
         }
-        dirty |= self
-            .wifi
-            .update(services, ui, shown && input.settings_active());
         if dirty {
             ui.invalidate_chrome();
+        }
+        if dirty || settings_dirty {
             ui.invalidate_settings();
         }
-        dirty || settings_only || pan || battery_dirty
+        dirty || settings_dirty || change == Change::Pan
     }
 }
