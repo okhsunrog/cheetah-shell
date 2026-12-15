@@ -1,3 +1,5 @@
+mod preferences;
+use crate::services::preferences::Edit;
 use crate::{
     input::ShellEvent,
     server::app_id,
@@ -19,6 +21,9 @@ use std::{
 pub struct Session {
     pub beside_camera: bool,
     pub sleep_requested: bool,
+    wake: preferences::Toggle,
+    placement: preferences::Toggle,
+    installed: Option<std::sync::Arc<std::collections::HashSet<String>>>,
     children: Vec<Child>,
     settings: Option<Receiver<Settings>>,
     wifi: crate::wifi::Controller,
@@ -183,6 +188,7 @@ impl Session {
             ui.invalidate_settings();
             dirty = false;
         }
+        dirty |= self.apply_preferences(services, ui, input);
         let actions = std::mem::take(&mut *ui.actions.borrow_mut());
         for action in actions {
             dirty = true;
@@ -221,15 +227,13 @@ impl Session {
                     } else if selected == Some(task) {
                         match action {
                             CardAction::Pin => {
-                                if let Some(app) = card.app
-                                    && let Err(e) = ui.toggle_pin(app)
-                                {
-                                    tracing::warn!(%e, "save shortcut from recents");
+                                if let Some(app) = card.app {
+                                    self.pin(ui, services, app);
                                 }
                             }
                             CardAction::Inset => {
                                 if let Some(id) = &card.id {
-                                    input.inset_edits.push(id.clone());
+                                    services.save(Edit::Inset(id.clone()));
                                 }
                             }
                             CardAction::Close => input.wm.request_close(task),
@@ -248,12 +252,7 @@ impl Session {
                     }
                 }
                 Action::LeaveSettings => input.wm.lift.go_home(motion_now),
-                Action::Language(language) => {
-                    if let Err(e) = ui.change_language(language) {
-                        tracing::warn!(%e, "switch shell language");
-                        ui.bar.set_settings_error(SettingsError::Language);
-                    }
-                }
+                Action::Language(language) => services.save(Edit::Language(language)),
                 Action::Scan => self.wifi.scan(services, &ui.bar.global::<Preferences>()),
                 Action::Connect(key, password) => {
                     self.wifi
@@ -274,13 +273,7 @@ impl Session {
                         input.drawer.open(motion_now);
                     }
                 }
-                Action::Pin(i) => {
-                    self.message_until = None;
-                    if let Err(e) = ui.toggle_pin(i) {
-                        tracing::warn!("save home shortcut: {e}");
-                        ui.bar.set_launch_notice(LaunchNotice::PinError);
-                    }
-                }
+                Action::Pin(i) => self.pin(ui, services, i),
                 Action::Launch(tile, origin) => {
                     let i = tile.app_index as usize;
                     let app = &ui.apps[i];
@@ -320,31 +313,10 @@ impl Session {
                     }
                 }
                 Action::ToggleWakeScreen => {
-                    let next = !input.wake_screen;
-                    match settings::save_option("wake-screen", if next { "1" } else { "0" }) {
-                        Ok(()) => {
-                            input.wake_screen = next;
-                            ui.bar.global::<Preferences>().set_wake_screen(next);
-                            ui.bar.set_settings_error(SettingsError::None);
-                        }
-                        Err(e) => {
-                            tracing::warn!(%e, "saving wake screen preference");
-                            ui.bar.set_settings_error(SettingsError::Update);
-                        }
-                    }
+                    services.save(Edit::Wake(self.wake.next(input.wake_screen)))
                 }
                 Action::ToggleBar => {
-                    let next = !self.beside_camera;
-                    match settings::save_side_bar(next) {
-                        Ok(()) => {
-                            self.beside_camera = next;
-                            ui.bar.set_beside_camera(next);
-                        }
-                        Err(e) => {
-                            tracing::warn!(%e, "saving landscape status bar position");
-                            ui.bar.set_settings_error(SettingsError::Placement);
-                        }
-                    }
+                    services.save(Edit::SideBar(self.placement.next(self.beside_camera)))
                 }
                 Action::Notification(id, index) => input.notice_actions.push((id, index)),
                 Action::Rotate => {

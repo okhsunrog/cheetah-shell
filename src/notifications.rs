@@ -317,7 +317,7 @@ impl Hub {
                 }
             });
         }
-        let quiet = crate::shell_ui::config_file("quiet")
+        let quiet = crate::services::preferences::config_file("quiet")
             .and_then(|p| std::fs::read_to_string(p).ok())
             .is_some_and(|s| s.trim() == "1");
         Ok(Self {
@@ -330,7 +330,12 @@ impl Hub {
         self.deadline
             .map(|d| d.saturating_duration_since(Instant::now()))
     }
-    pub fn update(&mut self, input: &mut ShellState, ui: &mut ShellUi) {
+    pub fn update(
+        &mut self,
+        input: &mut ShellState,
+        ui: &mut ShellUi,
+        services: &crate::services::Services,
+    ) {
         let mut inbox = self.inbox.lock().unwrap();
         let now = Instant::now();
         inbox.expire(now);
@@ -340,11 +345,7 @@ impl Hub {
             }
             if id == 0 && index == 1 {
                 self.quiet = !self.quiet;
-                if let Err(e) =
-                    crate::settings::save_option("quiet", if self.quiet { "1" } else { "0" })
-                {
-                    tracing::warn!(%e,"save quiet setting");
-                }
+                services.save(crate::services::preferences::Edit::Quiet(self.quiet));
                 inbox.dirty = true;
             } else if inbox.act(id as u32, index) {
                 input.shade.open(now);

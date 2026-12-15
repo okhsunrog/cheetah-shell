@@ -2,7 +2,7 @@ use crate::shell_ui::{GestureBar, Language, Preferences};
 use slint::ComponentHandle;
 
 pub fn load() -> Language {
-    let saved = crate::shell_ui::config_file("language")
+    let saved = crate::services::preferences::config_file("language")
         .and_then(|path| std::fs::read_to_string(path).ok());
     match saved.as_deref().map(str::trim) {
         Some("en") => Language::English,

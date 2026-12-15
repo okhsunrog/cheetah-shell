@@ -40,12 +40,20 @@ The open shade and Settings retain their own refresh deadlines.
 An inotify watch follows the edge-to-edge file across atomic replacements.
 If a directory is missing, the watch starts at the nearest existing parent.
 The worker installs the watch before reading the file and retries failed
-subscriptions after five seconds. It serializes inset toggles with reloads.
+subscriptions after five seconds.
 
-Display preference writes run serially off the compositor thread. While
-one write is pending, only the newest queued value is kept. Normal shutdown
-waits for the final write. A failed save is logged and a subsequent change
-queues another write.
+A single [preference writer](../src/services/preferences.rs) serializes
+display, language, wake cover, status bar, quiet mode, shortcut and inset
+changes. It coalesces adjacent display values within a batch. List edits
+use a directory lock across read, modify and atomic rename, with a bounded
+wait for a concurrent session. Normal shutdown drains the queue.
+
+The UI applies persisted language, wake cover, status bar and shortcut
+changes after acknowledgement. Repeated taps toggle the last requested
+value while earlier operations are in flight. Errors keep the prior
+persisted value and use the existing localized notices. Display and quiet
+mode apply immediately and log persistence failures. Inset changes reach
+the compositor through the same file watch as external edits.
 
 ## Feature graph
 

@@ -159,7 +159,7 @@ impl Compositor {
             scanout,
             frames.clone(),
         )?;
-        if let Some(path) = shell_ui::config_file("edge-to-edge")
+        if let Some(path) = crate::services::preferences::config_file("edge-to-edge")
             && let Ok(rules) = crate::monitor::read_rules(&path)
         {
             server.set_edge_apps(rules);

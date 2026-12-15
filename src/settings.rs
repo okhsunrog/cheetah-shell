@@ -161,7 +161,7 @@ pub fn load_wake_screen(native: bool) -> bool {
     if !native && std::env::var_os("CHEETAH_COVER").is_some() {
         return true;
     }
-    let value = crate::shell_ui::config_file("wake-screen")
+    let value = crate::services::preferences::config_file("wake-screen")
         .and_then(|path| std::fs::read_to_string(path).ok());
     wake_screen_enabled(value.as_deref(), native)
 }
@@ -185,26 +185,7 @@ fn wake_screen_defaults_and_saved_values() {
 }
 
 pub fn load_side_bar() -> bool {
-    let path = crate::shell_ui::config_file("landscape-status-bar");
+    let path = crate::services::preferences::config_file("landscape-status-bar");
     path.and_then(|p| std::fs::read_to_string(p).ok())
         .is_none_or(|value| value.trim() != "top")
-}
-
-pub fn save_side_bar(beside_camera: bool) -> anyhow::Result<()> {
-    save_option(
-        "landscape-status-bar",
-        if beside_camera { "camera" } else { "top" },
-    )
-}
-
-pub fn save_option(name: &str, value: &str) -> anyhow::Result<()> {
-    use std::io::Write;
-    let path = crate::shell_ui::config_file(name)
-        .ok_or_else(|| anyhow::anyhow!("missing configuration directory"))?;
-    let dir = path.parent().unwrap();
-    std::fs::create_dir_all(dir)?;
-    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-    writeln!(tmp, "{value}")?;
-    tmp.persist(path)?;
-    Ok(())
 }

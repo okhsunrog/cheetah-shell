@@ -241,7 +241,8 @@ impl Compositor {
         {
             self.scheduler.request(Reason::Shell);
         }
-        self.notices.update(&mut self.shell, &mut self.bar);
+        self.notices
+            .update(&mut self.shell, &mut self.bar, &self.services);
         let now = Instant::now();
         if (animate || self.shell.hold_wait(now) == Some(Duration::ZERO))
             && self.shell.wm.lift.animate(self.shell.motion_time(now))

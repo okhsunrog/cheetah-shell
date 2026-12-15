@@ -2,11 +2,13 @@
 #[cfg(any(feature = "phone", test))]
 use super::clients::Role;
 use super::{Server, clients::ClientState};
+#[cfg(any(feature = "phone", test))]
+use smithay::reexports::wayland_server::Resource;
 use smithay::{
     backend::renderer::utils::on_commit_buffer_handler,
     reexports::{
         wayland_protocols::xdg::shell::server::xdg_toplevel,
-        wayland_server::{Client, Resource, protocol::wl_surface::WlSurface},
+        wayland_server::{Client, protocol::wl_surface::WlSurface},
     },
     utils::Transform,
     wayland::{

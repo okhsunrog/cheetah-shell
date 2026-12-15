@@ -1,5 +1,5 @@
 //! Persistent display policy. Only the DRM backend programs hardware.
-use crate::shell_ui::{ScreenPrefs, config_file};
+use crate::{services::preferences::config_file, shell_ui::ScreenPrefs};
 use chrono::Timelike;
 
 macro_rules! options {

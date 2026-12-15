@@ -39,7 +39,6 @@ type Sink = channel::Sender<Update>;
 pub struct Monitor {
     awake: watch::Sender<bool>,
     overview: watch::Sender<bool>,
-    edits: tokio::sync::mpsc::UnboundedSender<String>,
 }
 
 impl Monitor {
@@ -59,7 +58,6 @@ impl Monitor {
         let (awake, screen) = watch::channel(true);
         let (overview, cards) = watch::channel(false);
         let dirty = Arc::new(Notify::new());
-        let (edits, edit_rx) = tokio::sync::mpsc::unbounded_channel();
         let power = dirty.clone();
         services.spawn(async move {
             if let Err(e) = power_events(power).await {
@@ -74,14 +72,10 @@ impl Monitor {
         });
         services.spawn(sample_status(screen, dirty, tx.clone()));
         services.spawn(sample_memory(cards, tx.clone()));
-        if let Some(path) = crate::shell_ui::config_file("edge-to-edge") {
-            services.spawn(watch_rules(path, edit_rx, tx));
+        if let Some(path) = crate::services::preferences::config_file("edge-to-edge") {
+            services.spawn(watch_rules(path, tx));
         }
-        Ok(Self {
-            awake,
-            overview,
-            edits,
-        })
+        Ok(Self { awake, overview })
     }
     pub fn update(&self, shell: &mut ShellState) {
         let awake = !shell.dark;
@@ -96,11 +90,6 @@ impl Monitor {
         }
         if *self.overview.borrow() != overview {
             self.overview.send_replace(overview);
-        }
-        for id in shell.inset_edits.drain(..) {
-            if self.edits.send(id).is_err() {
-                tracing::warn!("edge-to-edge settings unavailable");
-            }
         }
     }
 }
@@ -262,11 +251,7 @@ async fn rule_change(fd: &AsyncFd<std::os::fd::OwnedFd>, name: &[u8]) -> io::Res
     }
 }
 
-async fn watch_rules(
-    path: PathBuf,
-    mut edits: tokio::sync::mpsc::UnboundedReceiver<String>,
-    tx: Sink,
-) {
+async fn watch_rules(path: PathBuf, tx: Sink) {
     let mut last = None;
     loop {
         let file = path.clone();
@@ -296,17 +281,7 @@ async fn watch_rules(
                 tokio::time::sleep(Duration::from_secs(5)).await;
             }
         };
-        tokio::select! {
-            _ = changed => {},
-            edit = edits.recv() => {
-                let Some(id) = edit else { break; };
-                match tokio::task::spawn_blocking(move || crate::recents::toggle_inset(&id)).await {
-                    Ok(Ok(())) => {},
-                    Ok(Err(e)) => tracing::warn!(%e, "save navigation inset"),
-                    Err(e) => tracing::warn!(%e, "navigation inset task stopped"),
-                }
-            }
-        }
+        changed.await;
     }
 }
 

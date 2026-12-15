@@ -1,3 +1,4 @@
+use crate::services::preferences::valid_id;
 use crate::wm::TaskId;
 use crate::{
     launcher::SETTINGS_ID,
@@ -225,43 +226,6 @@ pub fn update(input: &mut ShellState, ui: &mut ShellUi, panel: &Panel) -> bool {
         }
     }
     changed
-}
-
-fn valid_id(id: &str) -> bool {
-    !id.is_empty() && id.trim() == id && !id.starts_with('#') && !id.chars().any(char::is_control)
-}
-
-pub fn toggle_inset(id: &str) -> anyhow::Result<()> {
-    use std::{
-        fs,
-        io::{ErrorKind, Write},
-    };
-    anyhow::ensure!(valid_id(id), "invalid application ID");
-    let path = crate::shell_ui::config_file("edge-to-edge")
-        .ok_or_else(|| anyhow::anyhow!("missing configuration directory"))?;
-    let dir = path.parent().unwrap();
-    fs::create_dir_all(dir)?;
-    let directory = fs::File::open(dir)?;
-    directory.lock()?;
-    let old = match fs::read_to_string(&path) {
-        Ok(contents) => contents,
-        Err(e) if e.kind() == ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(e.into()),
-    };
-    let mut next = tempfile::NamedTempFile::new_in(dir)?;
-    let mut found = false;
-    for line in old.lines() {
-        if line.trim() == id {
-            found = true;
-        } else {
-            writeln!(next, "{line}")?;
-        }
-    }
-    if !found {
-        writeln!(next, "{id}")?;
-    }
-    next.persist(path)?;
-    Ok(())
 }
 
 #[test]

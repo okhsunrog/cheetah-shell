@@ -105,7 +105,10 @@ impl Compositor {
         }
         let rescaled = self.output.screen.density != next.density;
         if self.shell.playground.is_none() && self.output.queued != next && !self.shell.sliding() {
-            self.services.save_display(display::encode(&next));
+            self.services
+                .save(crate::services::preferences::Edit::Display(
+                    display::encode(&next),
+                ));
             self.output.queued = next.clone();
         }
         if self.output.screen != next {

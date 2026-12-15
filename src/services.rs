@@ -1,4 +1,5 @@
 //! D-Bus futures run on one thread. Completion wakes calloop without a polling timer.
+pub mod preferences;
 use crate::state::ShellState;
 use anyhow::{Result, anyhow};
 use smithay::reexports::calloop::{
@@ -13,7 +14,7 @@ use std::{
 };
 use tokio::{
     runtime::{Builder, Handle},
-    sync::{Mutex, watch},
+    sync::Mutex,
 };
 use zbus::Connection;
 
@@ -39,7 +40,8 @@ pub struct Services {
     runtime: Handle,
     bus: SystemBus,
     wake: Ping,
-    display: Option<watch::Sender<String>>,
+    preferences: Option<tokio::sync::mpsc::UnboundedSender<preferences::Edit>>,
+    saved: mpsc::Receiver<preferences::Saved>,
     worker: Option<thread::JoinHandle<()>>,
 }
 
@@ -55,33 +57,27 @@ impl Services {
             .thread_name("cheetah-io")
             .build()?;
         let runtime = rt.handle().clone();
-        let (display, mut changes) = watch::channel(String::new());
+        let (preferences, edits) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, saved) = mpsc::channel();
+        let completed = wake.clone();
         let worker = thread::Builder::new()
             .name("cheetah-bus".into())
             .spawn(move || {
-                // Closing the only sender drains the final change before shutdown.
-                // Writes are serialized. While storage is busy, keep only the latest value.
-                rt.block_on(async move {
-                    while changes.changed().await.is_ok() {
-                        let value = changes.borrow_and_update().clone();
-                        match tokio::task::spawn_blocking(move || {
-                            crate::settings::save_option("display", &value)
-                        })
-                        .await
-                        {
-                            Ok(Ok(())) => {}
-                            Ok(Err(e)) => tracing::warn!(%e, "save display preferences"),
-                            Err(e) => tracing::warn!(%e, "display writer stopped"),
-                        }
-                    }
-                });
+                // Drop closes the only sender. Drain ordered writes before stopping the runtime.
+                rt.block_on(preferences::write(
+                    preferences::directory(),
+                    edits,
+                    tx,
+                    completed,
+                ));
                 rt.shutdown_timeout(Duration::from_millis(500));
             })?;
         Ok(Self {
             runtime,
             bus: Default::default(),
             wake,
-            display: Some(display),
+            preferences: Some(preferences),
+            saved,
             worker: Some(worker),
         })
     }
@@ -90,12 +86,16 @@ impl Services {
         self.bus.clone()
     }
 
-    pub fn save_display(&self, value: String) {
-        if let Some(tx) = &self.display
-            && tx.send(value).is_err()
+    pub fn save(&self, edit: preferences::Edit) {
+        if let Some(tx) = &self.preferences
+            && tx.send(edit).is_err()
         {
-            tracing::warn!("display writer unavailable");
+            tracing::warn!("preference writer unavailable");
         }
+    }
+
+    pub fn saved(&self) -> impl Iterator<Item = preferences::Saved> + '_ {
+        self.saved.try_iter()
     }
 
     pub fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
@@ -124,7 +124,7 @@ impl Services {
 }
 impl Drop for Services {
     fn drop(&mut self) {
-        drop(self.display.take());
+        drop(self.preferences.take());
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }

@@ -17,9 +17,8 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     ffi::{CStr, c_void},
-    io::Write,
     num::NonZeroU32,
-    path::{Path, PathBuf},
+    path::Path,
     rc::{Rc, Weak},
 };
 
@@ -452,20 +451,7 @@ pub struct ShellUi {
     status: crate::status::Status,
     status_frozen: bool,
 }
-pub fn config_file(name: &str) -> Option<PathBuf> {
-    let dir = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".config")))?;
-    Some(dir.join("cheetah-shell").join(name))
-}
-fn read_pins(path: &Path) -> std::io::Result<Vec<String>> {
-    match std::fs::read_to_string(path) {
-        Ok(contents) => Ok(contents.lines().map(str::to_owned).take(5).collect()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(e) => Err(e),
-    }
-}
+use crate::services::preferences::{PinChange, Pins, config_file, read_pins};
 fn apply_status(bar: &GestureBar, status: &crate::status::Status) {
     bar.set_date(chrono::Local::now().format("%d.%m.%Y").to_string().into());
     bar.set_stacked_clock(status.clock.replace(':', "\n").into());
@@ -481,7 +467,6 @@ impl ShellUi {
             .sort_by_cached_key(|&i| self.apps[i].title(self.locale).to_lowercase());
     }
     pub fn change_language(&mut self, choice: Language) -> Result<()> {
-        crate::settings::save_option("language", choice.code())?;
         self.locale = choice.apply(&self.bar)?;
         self.bar.set_settings_error(SettingsError::None);
         if let Some(app) = self
@@ -697,35 +682,14 @@ impl ShellUi {
         self.update_rows();
         self.update_page(0);
     }
-    pub fn toggle_pin(&mut self, index: usize) -> Result<()> {
-        let id = &self.apps[index].id;
-        let path =
-            config_file("home-apps").ok_or_else(|| anyhow!("missing configuration directory"))?;
-        let dir = path.parent().unwrap();
-        std::fs::create_dir_all(dir)?;
-        // Serialize edits across concurrently running nested sessions.
-        let directory = std::fs::File::open(dir)?;
-        directory.lock()?;
-        let mut pins = read_pins(&path)?;
-        pins.retain(|id| self.apps.iter().any(|a| a.id == *id));
-        let message = if pins.contains(id) {
-            pins.retain(|p| p != id);
-            LaunchNotice::Removed
-        } else {
-            if pins.len() >= 5 {
-                self.bar.set_launch_notice(LaunchNotice::Full);
-                return Ok(());
-            }
-            pins.push(id.clone());
-            LaunchNotice::Added
-        };
-        let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-        tmp.write_all(pins.join("\n").as_bytes())?;
-        tmp.persist(path)?;
-        self.pins = pins;
+    pub fn set_pins(&mut self, pins: Pins) {
+        self.pins = pins.ids;
         self.update_rows();
-        self.bar.set_launch_notice(message);
-        Ok(())
+        self.bar.set_launch_notice(match pins.change {
+            PinChange::Added => LaunchNotice::Added,
+            PinChange::Removed => LaunchNotice::Removed,
+            PinChange::Full => LaunchNotice::Full,
+        });
     }
     pub fn invalidate_chrome(&mut self) {
         self.tiles
