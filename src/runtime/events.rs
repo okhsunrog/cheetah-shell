@@ -219,8 +219,8 @@ impl Compositor {
                 && self.scheduler.sample_animation(now, self.backend.refresh());
         if animate {
             let now = self.shell.motion_time(now);
-            self.shell.drawer.tick(now);
-            self.shell.shade.tick(now);
+            self.shell.drawer.tick_on_output(now, self.bar.atlas.ph);
+            self.shell.shade.tick_on_output(now, self.bar.atlas.ph);
         }
         if self.covered {
             self.shell.router.events.retain(|e| {

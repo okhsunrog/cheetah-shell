@@ -8,7 +8,7 @@ mkdir -p "$artifacts"
 artifacts=$(realpath "$artifacts")
 cargo build --locked --bin cheetah-shell --example frame-client --example test-pointer --example test-settings
 target=$(cargo metadata --no-deps --format-version 1 | jq -r .target_directory)
-runtime=$(mktemp -d "${XDG_RUNTIME_DIR:?}/cheetah-pointer.XXXXXXXX")
+runtime=$(mktemp -d "${TMPDIR:-${XDG_RUNTIME_DIR:?}}/cp.XXXXXXXX")
 export XDG_RUNTIME_DIR=$runtime SWAYSOCK=$runtime/ipc
 unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET
 cat > "$runtime/config" <<'CONFIG'
@@ -67,6 +67,7 @@ chmod +x "$runtime/bin/launch-probe"
 export PATH="$runtime/bin:$PATH"
 # Keep the real IPC client paths under test and isolate both services from the desktop.
 export DBUS_SYSTEM_BUS_ADDRESS="unix:path=$runtime/system-bus" PULSE_SERVER="unix:$runtime/pulse-test"
+export DBUS_SESSION_BUS_ADDRESS="$DBUS_SYSTEM_BUS_ADDRESS" GIO_USE_VFS=local GSETTINGS_BACKEND=memory NO_AT_BRIDGE=1
 dbus-daemon --session --nofork --address="$DBUS_SYSTEM_BUS_ADDRESS" >"$artifacts/test-bus.log" 2>&1 &
 bus_pid=$!
 for ((i=0;i<100;i++)); do [[ -S $runtime/system-bus ]] && break; sleep .03; done
@@ -75,8 +76,10 @@ radio_pid=$!
 pulseaudio --daemonize=no --exit-idle-time=-1 -n -L module-null-sink -L "module-native-protocol-unix socket=$runtime/pulse-test auth-anonymous=1" >"$artifacts/audio.log" 2>&1 &
 audio_pid=$!
 for ((i=0;i<100;i++)); do [[ -S $runtime/pulse-test ]] && break; sleep .03; done
+kill -0 "$audio_pid" || { cat "$artifacts/audio.log" >&2; exit 1; }
+[[ -S $runtime/pulse-test ]]
 if [[ ${2:-} == system ]]; then
-    export DBUS_SESSION_BUS_ADDRESS=$DBUS_SYSTEM_BUS_ADDRESS CHEETAH_COVER=1 CHEETAH_NOTIFICATIONS=1
+    export CHEETAH_COVER=1 CHEETAH_NOTIFICATIONS=1
 fi
 "$target/debug/cheetah-shell" -- "$target/debug/examples/frame-client" --pair >"$artifacts/shell.log" 2>&1 &
 shell_pid=$!
@@ -94,6 +97,13 @@ await_frame() {
             base=$(magick "$artifacts/home.png" -format "%[hex:p{$probe}]" info:)
             if [[ $pixel != "$base" && ${pixel:0:6} != 0D171F ]] &&
                 (( 16#${pixel:2:2} < 16#${base:2:2} && 16#${pixel:2:2} > 30 && 16#${pixel:0:2} < 60 )); then return 0; fi
+        fi
+        if [[ $state == workspace && ${pixel:0:6} == 204345 ]]; then
+            # The shelf also covers this pixel in Overview. The wallpaper
+            # above the resting shelf must be visible at the same time.
+            local upper
+            upper=$(magick "$artifacts/$name.png" -format '%[hex:p{18,656}]' info:)
+            [[ ${upper:0:6} == 203E4D ]] && return 0
         fi
         if [[ $state == background ]]; then
             local wallpaper
@@ -177,15 +187,16 @@ printf '%s\n' '294 248' press release >&3
 await_frame muted inactive 315,219
 LC_ALL=C pactl get-sink-mute @DEFAULT_SINK@ | grep -qx "Mute: yes"
 printf '%s\n' '160 706' press '160 68' release >&3
-await_frame shade-closed blue 14,42
+# Wait for the first application row, including the last pixel of shade.
+await_frame shade-closed blue 14,37
 # Two deliberate gestures avoid classifying a scheduler stall in the
 # nested backend as either a fast flick or an intentional hold.
 printf '%s\n' '200 787' press '200 514' >&3
-sleep .35
+# Wait for the card header. Shelf pixels appear before the hold wins.
+await_frame raised pill 189,115
 echo release >&3
-await_frame raised shelf 18,656
 printf '%s\n' '200 787' press '200 514' release >&3
-await_frame home shelf 18,696
+await_frame home workspace 18,696
 sleep 0.55
 grim -o HEADLESS-1 "$artifacts/home.png"
 # Workspace drag from empty wallpaper; inspect the sheet before letting go.
@@ -261,11 +272,11 @@ printf '%s\n' '49 198' press release >&3
 await_frame shortcut-launched blue 14,96
 grep -q '^cheetah-shell-' "$runtime/launched-on"
 printf '%s\n' '200 787' press '200 514' >&3
-sleep .35
+# Wait for the card header. Shelf pixels appear before the hold wins.
+await_frame raised-again pill 189,115
 echo release >&3
-await_frame raised-again shelf 18,656
 printf '%s\n' '200 787' press '200 514' release >&3
-await_frame home-again shelf 18,696
+await_frame home-again workspace 18,696
 sleep 0.55
 printf '%s\n' '49 198' press >&3
 sleep 0.6
@@ -367,24 +378,33 @@ done
 grep -qx org.cheetah.Settings "$XDG_CONFIG_HOME/cheetah-shell/home-apps"
 printf '%s\n' '160 792' press '160 540' release >&3
 await_frame recents-home background 200,550
-kill "$shell_pid"
-wait "$shell_pid" || true
-LANGUAGE=en "$target/debug/cheetah-shell" >"$artifacts/language-restart.log" 2>&1 &
-shell_pid=$!
-await_frame language-home shelf 18,696
-printf '%s\n' '160 12' press '160 755' release >&3
-await_frame language-shade shade 350,798
-tap 355 68
-await_frame language-restored row 13,130
-# During the final fraction of the zoom the background matches while
-# antialiased glyphs still move. Wait for the settled header.
-expected=$(heading russian-settings)
-for ((i=0;i<60;i++)); do
-    [[ $(heading language-restored) == "$expected" ]] && break
-    sleep .04
-    timeout 4s grim -o HEADLESS-1 "$artifacts/language-restored.png"
+# Repeat fresh processes to catch intermittent rendering errors without
+# changing the translated reference image during the run.
+restarts=${CHEETAH_CHECK_RESTARTS:-1}
+[[ $restarts =~ ^[1-9][0-9]*$ ]] || exit 2
+for ((pass=1;pass<=restarts;pass++)); do
+    kill "$shell_pid"
+    wait "$shell_pid" || true
+    LANGUAGE=en "$target/debug/cheetah-shell" >"$artifacts/language-restart.log" 2>&1 &
+    shell_pid=$!
+    await_frame language-home shelf 18,696
+    printf '%s\n' '160 12' press '160 755' release >&3
+    await_frame language-shade shade 350,798
+    tap 355 68
+    await_frame language-restored row 13,130
+    # During the final fraction of the zoom the background matches while
+    # antialiased glyphs still move. Wait for the settled header.
+    expected=$(heading russian-settings)
+    for ((i=0;i<60;i++)); do
+        [[ $(heading language-restored) == "$expected" ]] && break
+        sleep .04
+        timeout 4s grim -o HEADLESS-1 "$artifacts/language-restored.png"
+    done
+    [[ $(heading language-restored) == "$expected" ]]
+    grep -q 'language="ru" locale="ru"' "$artifacts/language-restart.log"
+    if (( restarts > 1 )); then
+        cp "$artifacts/language-restored.png" "$artifacts/language-restored-$pass.png"
+    fi
 done
-[[ $(heading language-restored) == "$expected" ]]
-grep -q 'language="ru" locale="ru"' "$artifacts/language-restart.log"
 echo 'Live English/Russian switch and persistent shell language verified.'
 echo 'Settings, saved and new Wi-Fi profiles, volume, card menu and recents navigation verified.'

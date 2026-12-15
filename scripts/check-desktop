@@ -12,7 +12,7 @@ mkdir -p "$artifacts"
 artifacts=$(realpath "$artifacts")
 cargo build --locked --bin cheetah-shell --example frame-client
 # Keep the host desktop and its input devices out of this check.
-runtime=$(mktemp -d "${XDG_RUNTIME_DIR:?}/cheetah-check.XXXXXXXX")
+runtime=$(mktemp -d "${TMPDIR:-${XDG_RUNTIME_DIR:?}}/wd.XXXXXXXX")
 export XDG_RUNTIME_DIR=$runtime XDG_CONFIG_HOME=$runtime/config
 case "${3:-reserved}" in
     edge) mkdir -p "$XDG_CONFIG_HOME/cheetah-shell"

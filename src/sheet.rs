@@ -61,6 +61,15 @@ impl Sheet {
         }
         true
     }
+    /// Stop claiming input when the closing edge has already rounded to
+    /// zero visible pixels. An opening sheet still blocks immediately.
+    pub fn tick_on_output(&mut self, now: Instant, height: i32) {
+        if self.tick(now) && self.target == 0. && self.position * f64::from(height) < 0.5 {
+            self.position = 0.;
+            self.settle = None;
+        }
+    }
+
     pub fn animating(&self) -> bool {
         self.settle.is_some()
     }
@@ -89,5 +98,22 @@ mod tests {
         s.cancel(t);
         s.tick(t + Duration::from_secs(1));
         assert_eq!(s.position, 1.);
+    }
+
+    #[test]
+    fn closing_sheet_releases_input_on_its_last_visible_pixel() {
+        let start = Instant::now();
+        let mut sheet = Sheet {
+            position: 1.,
+            ..Default::default()
+        };
+        sheet.close(start);
+        sheet.tick_on_output(start + Duration::from_millis(190), 800);
+        assert!(sheet.engaged());
+        sheet.tick_on_output(start + Duration::from_millis(210), 800);
+        assert_eq!(sheet.position, 0.);
+        assert!(!sheet.engaged() && !sheet.animating());
+        sheet.open(start + Duration::from_millis(211));
+        assert!(sheet.engaged());
     }
 }
