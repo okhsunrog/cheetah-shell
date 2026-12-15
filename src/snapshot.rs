@@ -7,11 +7,7 @@ use crate::{
     state::ShellState,
 };
 use smithay::{
-    backend::renderer::{
-        element::{Kind, surface::WaylandSurfaceRenderElement},
-        gles::GlesRenderer,
-        utils::{CommitCounter, RendererSurfaceStateUserData},
-    },
+    backend::renderer::utils::{CommitCounter, RendererSurfaceStateUserData},
     desktop::PopupManager,
     reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
     utils::{Logical, Physical, Point, Rectangle, Size},
@@ -108,40 +104,6 @@ fn append_tree(nodes: &mut Vec<Node<WlSurface>>, surface: &WlSurface, origin: Po
     );
 }
 
-impl Node<WlSurface> {
-    pub fn element(
-        &self,
-        renderer: &mut GlesRenderer,
-        coords: Coordinates,
-        omitted: &mut Vec<WlSurface>,
-    ) -> Option<WaylandSurfaceRenderElement<GlesRenderer>> {
-        if !self.visible {
-            return None;
-        }
-        let location = coords.origin.to_f64() + self.bounds.loc.to_f64().to_physical(coords.scale);
-        let element = smithay::wayland::compositor::with_states(&self.surface, |states| {
-            match WaylandSurfaceRenderElement::from_surface(
-                renderer,
-                &self.surface,
-                states,
-                location,
-                1.,
-                Kind::Unspecified,
-            ) {
-                Ok(element) => element,
-                Err(error) => {
-                    tracing::warn!(%error, "surface import failed");
-                    None
-                }
-            }
-        });
-        if element.is_none() {
-            omitted.push(self.surface.clone());
-        }
-        element
-    }
-}
-
 /// Keep this transform for the duration of a touch grab, even if a layer
 /// with a different scale appears under the moving contact.
 #[derive(Clone, Copy, PartialEq)]
@@ -196,6 +158,7 @@ impl Placement {
 pub struct Window<S = WlSurface> {
     pub root: S,
     pub card: Rect,
+    pub edge_to_edge: bool,
     // Front-to-back node prefix belonging to the active modal subtree.
     modal: Option<(S, usize)>,
     pub placement: Placement,
@@ -222,21 +185,9 @@ impl<S> Window<S> {
 
 pub struct LayerTree<S> {
     keyboard: KeyboardInteractivity,
-    coords: Coordinates,
-    nodes: Vec<Node<S>>,
+    pub coords: Coordinates,
+    pub nodes: Vec<Node<S>>,
     trees: Vec<S>,
-}
-
-impl LayerTree<WlSurface> {
-    pub fn elements<'a>(
-        &'a self,
-        renderer: &'a mut GlesRenderer,
-        omitted: &'a mut Vec<WlSurface>,
-    ) -> impl Iterator<Item = WaylandSurfaceRenderElement<GlesRenderer>> + 'a {
-        self.nodes
-            .iter()
-            .filter_map(move |node| node.element(renderer, self.coords, omitted))
-    }
 }
 
 // Shell content can obscure all clients while their textures remain live.
@@ -281,6 +232,7 @@ impl<S: PartialEq> SceneSnapshot<S> {
             && self.windows.iter().zip(&other.windows).all(|(a, b)| {
                 a.root == b.root
                     && a.card == b.card
+                    && a.edge_to_edge == b.edge_to_edge
                     && a.placement == b.placement
                     && nodes(&a.nodes, &b.nodes)
             })
@@ -421,6 +373,7 @@ impl SceneSnapshot {
                 modal: None,
                 root: root.clone(),
                 card: Rectangle::from_size(panel.output_size),
+                edge_to_edge: false,
                 placement,
                 nodes,
                 trees: vec![root.clone()],
@@ -570,7 +523,8 @@ impl SceneSnapshot {
                 continue;
             }
             let card = placement.bounds;
-            let available = panel.client_area(edge_to_edge(root)).size;
+            let edge_to_edge = edge_to_edge(root);
+            let available = panel.client_area(edge_to_edge).size;
             let placement = Placement::fit(card, input.wm.lift.scale(), available, bounds.size);
             let mut trees = Vec::new();
             let mut nodes = Vec::new();
@@ -597,6 +551,7 @@ impl SceneSnapshot {
                 modal,
                 root: root.clone(),
                 card,
+                edge_to_edge,
                 placement,
                 nodes,
                 trees,

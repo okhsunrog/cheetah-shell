@@ -4,7 +4,6 @@ use crate::{
     capture::{self, Capture},
     input::control::Control,
     scheduler::Reason,
-    server,
 };
 use anyhow::{Result, ensure};
 use smithay::backend::renderer::gles::GlesMapping;
@@ -95,7 +94,7 @@ impl Compositor {
                 &mapping,
                 size,
                 &panel,
-                server::edge_to_edge(&visible[0].root),
+                visible[0].edge_to_edge,
             )?;
             if first {
                 self.shell

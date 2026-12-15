@@ -22,10 +22,15 @@ Wayland listener, display and protocol event loop file descriptors.
 4. [Preparation](../src/runtime/frame.rs) arranges the output, checks
    [layout readiness](0009-layout-transactions.md) and builds a snapshot.
    A deferred layout returns without a target. The outer loop still flushes
-   configure events. Lock preparation skips the desktop and its UI paint.
+   configure events. A [paint plan](../src/scene.rs) compiles the ordered
+   layers, sprites, clips and effects. Its source rectangles select Slint
+   tiles. If repainting Settings moves its cached scroll window, the same
+   frame samples the new offset. Lock preparation skips the entire plan.
 5. [Submission](../src/runtime/submit.rs) runs the common scheduler gate.
    An eligible native fullscreen client can use direct scanout. Otherwise
-   the renderer draws either the protected frame or the desktop. Only an
+   [GLES composition](../src/render.rs) executes either the protected path
+   or the desktop plan. The renderer imports the selected buffers and
+   receives a read-only texture lookup. Only an
    accepted submission advances scheduling and arms lock confirmation.
    An unchanged scene may still service callbacks.
 6. [Probes](../src/runtime/probes.rs) handle optional readback, test RPC

@@ -4,6 +4,7 @@ use crate::{
     launcher, layout,
     panel::Panel,
     recents,
+    scene::Plan,
     scheduler::{Reason, Requests},
     shell_ui,
     snapshot::SceneSnapshot,
@@ -17,6 +18,7 @@ pub(super) struct PreparedFrame {
     pub panel: Panel,
     pub requests: Requests,
     pub snapshot: Rc<SceneSnapshot>,
+    pub paint: Option<Plan>,
 }
 
 impl Compositor {
@@ -56,19 +58,35 @@ impl Compositor {
                 started,
                 panel,
                 requests,
+                paint: None,
                 snapshot: Rc::new(SceneSnapshot::lock(self.server.lock.surface(), &panel)),
             }));
         }
-        let snapshot = self.desktop_scene(&panel, &mut requests)?;
+        let mut snapshot = self.desktop_scene(&panel);
+        let mut paint = Plan::build(&snapshot).expect("desktop layout");
+        self.bar.paint_tiles(self.backend.renderer(), &paint)?;
+        let layout = snapshot.shell.as_mut().unwrap();
+        if layout.revision != self.bar.revision {
+            requests.request(Reason::Shell);
+            layout.revision = self.bar.revision;
+            layout.list_inset = self.bar.list_inset;
+            // A scroll texture can be rebased when its overscan runs out.
+            // Keep the new sampling offset in this very submission.
+            if layout.list_offset != self.bar.list_offset() {
+                layout.list_offset = self.bar.list_offset();
+                paint = Plan::build(&snapshot).unwrap();
+            }
+        }
         Ok(Some(PreparedFrame {
             started,
             panel,
             requests,
             snapshot: Rc::new(snapshot),
+            paint: Some(paint),
         }))
     }
 
-    fn desktop_scene(&mut self, panel: &Panel, requests: &mut Requests) -> Result<SceneSnapshot> {
+    fn desktop_scene(&mut self, panel: &Panel) -> SceneSnapshot {
         let expanding = self
             .shell
             .opening
@@ -109,17 +127,12 @@ impl Compositor {
             self.shell.wm.lift.progress = 0.5
                 - 0.5 * (self.probes.intervals.len() as f64 * std::f64::consts::TAU / 120.).cos();
         }
-        self.scene.transform = if self.output.native {
-            self.output.transform().invert()
-        } else {
-            self.backend.transform()
-        };
         let immersive = active.is_some_and(|s| self.server.layout.fullscreen(s))
             && self.shell.opening.is_none()
             && self.shell.shade.position == 0.
             && self.shell.drawer.position == 0.;
         self.shell.immersive = immersive;
-        let mut layout = layout::ShellFrame::new(
+        let layout = layout::ShellFrame::new(
             &self.shell,
             *panel,
             self.bar.atlas,
@@ -127,19 +140,11 @@ impl Compositor {
             self.bar.list_offset(),
             self.bar.list_inset,
         );
-        // A newly visible tile can become due without a new Slint event.
-        self.bar.paint_tiles(self.backend.renderer(), &layout)?;
-        if layout.revision != self.bar.revision {
-            requests.request(Reason::Shell);
-            layout.revision = self.bar.revision;
-            layout.list_inset = self.bar.list_inset;
-            layout.list_offset = self.bar.list_offset();
-        }
-        Ok(SceneSnapshot::build(
+        SceneSnapshot::build(
             &self.shell,
             layout,
             self.server.dialogs(),
             self.server.placed_layers(),
-        ))
+        )
     }
 }

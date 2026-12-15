@@ -32,8 +32,11 @@ The first visit to a page can incur a texture allocation and a paint.
 
 ## Changes and visibility
 
-The runtime builds shell geometry before painting. Dirty textures stay
-pending until the frame needs them. A status change marks the strip and
+The [paint plan](../src/scene.rs) identifies source rectangles before
+painting. The raster cache uses the same lookup as the renderer for each
+source, including the cached backdrop. Dirty textures stay pending until
+a command uses them. Settings exports the header height and bottom inset
+from Slint. Touch, accessibility and sampling share their pixel boundaries. A status change marks the strip and
 shade. Time also affects Home. Battery changes affect Settings. Redrawing
 card headers or memory gauges marks the sprites. Notification updates
 include the status icon. General shell actions still invalidate several
@@ -46,7 +49,7 @@ returning to Smithay. The [FemtoVG patch](../patches/slint-femtovg-framebuffer.p
 clips unrotated translated draws to the target viewport so offscreen
 items can be culled. Slint still maintains one live widget tree.
 
-For a stationary application, [composition](../src/scene.rs) tracks how
+For a stationary application, [buffer repair](../src/render/damage.rs) tracks how
 many consecutive submitted frames contain the current status revision.
 A reused buffer older than that history needs the strip refreshed in
 addition to ordinary client damage. A geometry change, invalidation or

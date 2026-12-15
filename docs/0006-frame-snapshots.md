@@ -15,8 +15,11 @@ For example, the screen shows an app with a popup. The app dismisses it while th
 [ShellFrame](../src/layout.rs) is the shell portion of an ordinary snapshot.
 It freezes the output and work area, visible task rectangles, header and menu
 sprites, drawer and shade positions, Settings card, brightness, overlays and
-launch animation parameters. The renderer consumes this snapshot with the
-current UI textures. It never advances an animation or consults mutable
+launch animation parameters. The [plan](../src/scene.rs) derives texture
+samples, stacking order and effect parameters from that frozen state.
+[Composition](../src/render.rs) executes those commands. Its adapters handle
+[client imports](../src/render/clients.rs), [buffer repair](../src/render/damage.rs)
+and [shader resources](../src/render/effects.rs). It never advances an animation or consults mutable
 navigation state while painting. A session lock snapshot has no shell frame.
 
 The input router consults the last published snapshot when a contact begins.

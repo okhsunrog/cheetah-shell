@@ -51,8 +51,9 @@ The two-process design and experiment below are deferred alternatives.
 
 [ShellUi](../src/shell_ui.rs) owns a single Slint window adapter, FemtoVG
 renderer, icon cache and framebuffer. Its EGL context shares GL objects
-with Smithay. [Scene](../src/scene.rs) places regions of five separately
-cached textures alongside live client surfaces. Dirty targets share one
+with Smithay. The [scene plan](../src/scene.rs) places regions of five
+separately cached textures alongside live client surfaces. The
+[GLES renderer](../src/render.rs) owns damage history and shader programs. Dirty targets share one
 pair of GPU fence handoffs. The fallback uses `glFinish` when fences are
 unavailable or `CHEETAH_SYNC_FINISH` is set. See the [texture budget and
 repaint policy](0011-slint-textures.md) for costs and inspection commands.

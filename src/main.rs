@@ -20,6 +20,7 @@ mod panel;
 mod phone;
 mod presentation;
 mod recents;
+mod render;
 mod scene;
 mod scheduler;
 mod sensor;

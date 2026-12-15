@@ -13,6 +13,7 @@ fn window() -> Window<u32> {
         Rectangle::new((10, 10).into(), (10, 10).into()),
     ));
     Window {
+        edge_to_edge: false,
         modal: None,
         root: 1,
         card,

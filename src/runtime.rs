@@ -7,7 +7,7 @@ mod probes;
 mod submit;
 
 use crate::{
-    Options, backend, input, notifications, panel, presentation, scene,
+    Options, backend, input, notifications, panel, presentation, render,
     scheduler::{FrameScheduler, Reason, Work},
     sensor,
     server::Server,
@@ -67,7 +67,7 @@ pub struct Compositor {
     output: OutputState,
     probes: probes::Probes,
     record_input: Option<std::path::PathBuf>,
-    scene: scene::Scene,
+    composition: render::Composition,
     bar: shell_ui::ShellUi,
     backend: backend::Backend,
     services: crate::services::Services,
@@ -141,7 +141,7 @@ impl Compositor {
         let mut scheduler = FrameScheduler::default();
         scheduler.invalidate();
 
-        let scene = scene::Scene::new(backend.renderer())?;
+        let composition = render::Composition::new(backend.renderer())?;
         let session = session::Session::new(beside_camera);
 
         bar.bar.set_can_sleep(native);
@@ -284,7 +284,7 @@ impl Compositor {
             output,
             record_input,
             probes: probes::Probes::new(test_mode, bench, capture),
-            scene,
+            composition,
             bar,
             backend,
         })

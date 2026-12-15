@@ -2,8 +2,8 @@
 //! On a miss we paint the whole tile, preserving FemtoVG's normal clear.
 use super::{Atlas, GlesTexture};
 use crate::{
-    layout::ShellFrame,
     panel::{Rect, rect},
+    scene::Plan,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,28 +59,6 @@ impl Tile {
             Self::Sprites
         }
     }
-
-    fn visible(self, frame: &ShellFrame) -> bool {
-        if frame.cover.is_some() {
-            return self == Self::Shade || (self == Self::Sprites && frame.volume.is_some());
-        }
-        match self {
-            Self::Status => !frame.immersive,
-            Self::Sprites => {
-                frame.progress > 0.
-                    || frame.empty
-                    || frame.opening.is_some()
-                    || frame.volume.is_some()
-                    || frame.banner.is_some()
-                    || frame.preview
-                    || frame.shade.size.h > 0
-                    || (frame.settings.is_some() && frame.settings_light.is_some())
-            }
-            Self::Drawer => frame.drawer.size.h > 0,
-            Self::Shade => frame.shade.size.h > 0,
-            Self::Settings => frame.settings.is_some(),
-        }
-    }
 }
 
 #[derive(Default)]
@@ -115,9 +93,9 @@ impl Tiles {
     pub fn release_settings(&mut self) {
         self.0[Tile::Settings as usize].texture = None;
     }
-    fn needs_paint(&self, tile: Tile, frame: &ShellFrame) -> bool {
+    fn needs_paint(&self, tile: Tile, required: &[bool; 5]) -> bool {
         let slot = &self.0[tile as usize];
-        tile.visible(frame) && (slot.texture.is_none() || slot.dirty)
+        required[tile as usize] && (slot.texture.is_none() || slot.dirty)
     }
     pub fn report(&self, atlas: Atlas) -> serde_json::Value {
         let mut result = serde_json::Map::new();
@@ -137,9 +115,9 @@ impl Tiles {
     }
 }
 
-impl super::ShellUi {
+impl crate::render::Textures for super::ShellUi {
     /// Translate a Slint source rectangle to bottom-origin texture pixels.
-    pub fn sample(&self, src: Rect) -> (&GlesTexture, Rect) {
+    fn sample(&self, src: Rect) -> (&GlesTexture, Rect) {
         let tile = Tile::source(self.atlas, src);
         let bounds = tile.bounds(self.atlas);
         debug_assert!(bounds.contains_rect(src), "{tile:?} {bounds:?} {src:?}");
@@ -157,19 +135,20 @@ impl super::ShellUi {
             ),
         )
     }
-
+}
+impl super::ShellUi {
     pub fn texture_report(&self) -> serde_json::Value {
         self.tiles.report(self.atlas)
     }
 
-    pub fn paint_tiles(
-        &mut self,
-        parent: &super::GlesRenderer,
-        frame: &ShellFrame,
-    ) -> anyhow::Result<()> {
+    pub fn paint_tiles(&mut self, parent: &super::GlesRenderer, plan: &Plan) -> anyhow::Result<()> {
+        let mut required = [false; Tile::ALL.len()];
+        for src in plan.sources() {
+            required[Tile::source(self.atlas, src) as usize] = true;
+        }
         if !Tile::ALL
             .into_iter()
-            .any(|tile| self.tiles.needs_paint(tile, frame))
+            .any(|tile| self.tiles.needs_paint(tile, &required))
         {
             return Ok(());
         }
@@ -196,7 +175,7 @@ impl super::ShellUi {
         }
         let mut pixels = 0u64;
         for tile in Tile::ALL {
-            if !self.tiles.needs_paint(tile, frame) {
+            if !self.tiles.needs_paint(tile, &required) {
                 continue;
             }
             let bounds = tile.bounds(a);
@@ -313,10 +292,11 @@ mod tests {
         let mut shell = ShellState::new(false);
         shell.configure_geometry(&panel, atlas);
         let visible = |s: &ShellState| {
-            let f = ShellFrame::new(s, panel, atlas, 0, 0, 0);
+            let f = crate::layout::ShellFrame::new(s, panel, atlas, 0, 0, 0);
+            let plan = Plan::desktop::<()>(&f, &[], false);
             Tile::ALL
                 .into_iter()
-                .filter(|t| t.visible(&f))
+                .filter(|t| plan.sources().any(|src| Tile::source(atlas, src) == *t))
                 .collect::<Vec<_>>()
         };
         assert_eq!(visible(&shell), [Tile::Status, Tile::Sprites, Tile::Drawer]);

@@ -161,13 +161,13 @@ impl Compositor {
                 .global::<shell_ui::SystemUi>()
                 .set_covered(self.covered);
             self.bar.invalidate_chrome();
-            self.scene.invalidate();
+            self.composition.invalidate();
             self.scheduler.request(Reason::Shell);
         }
         if !self.shell.audio_held() && self.shell.volume_until.is_some_and(|t| Instant::now() >= t)
         {
             self.shell.volume_until = None;
-            self.scene.invalidate();
+            self.composition.invalidate();
             self.scheduler.request(Reason::Shell);
         }
     }
@@ -280,7 +280,7 @@ impl Compositor {
             self.bar.reset_settings();
             self.bar.invalidate_settings();
             self.shell.opening = None;
-            self.scene.invalidate();
+            self.composition.invalidate();
             self.shell.cancel(Instant::now());
             self.shell.router.events.clear();
             self.shell.router.access.clear();

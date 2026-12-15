@@ -1,18 +1,12 @@
 use crate::{scheduler::Reason, server::Server};
 use smithay::reexports::wayland_protocols::ext::session_lock::v1::server::ext_session_lock_v1::ExtSessionLockV1;
 use smithay::{
-    backend::renderer::{
-        Color32F, Frame, Renderer,
-        gles::{GlesRenderer, GlesTarget},
-        sync::SyncPoint,
-        utils::draw_render_elements,
-    },
     reexports::wayland_server::{
         Resource,
         backend::ClientId,
         protocol::{wl_output::WlOutput, wl_surface::WlSurface},
     },
-    utils::{Physical, Rectangle, SERIAL_COUNTER, Size, Transform},
+    utils::{Physical, SERIAL_COUNTER, Size},
     wayland::session_lock::{
         LockSurface, SessionLockHandler, SessionLockManagerState, SessionLocker,
     },
@@ -71,31 +65,6 @@ impl Lock {
         {
             lock.lock();
         }
-    }
-
-    pub fn draw(
-        snapshot: &crate::snapshot::SceneSnapshot,
-        renderer: &mut GlesRenderer,
-        target: &mut GlesTarget<'_>,
-        mode: Size<i32, Physical>,
-        transform: Transform,
-        scale: f64,
-        omitted: &mut Vec<WlSurface>,
-    ) -> anyhow::Result<SyncPoint> {
-        let mut elements = Vec::new();
-        for window in &snapshot.windows {
-            elements.extend(
-                window
-                    .nodes
-                    .iter()
-                    .filter_map(|node| node.element(renderer, window.placement.coords, omitted)),
-            );
-        }
-        let damage = [Rectangle::from_size(transform.transform_size(mode))];
-        let mut frame = renderer.render(target, mode, transform)?;
-        frame.clear(Color32F::BLACK, &damage)?;
-        draw_render_elements(&mut frame, scale, &elements, &damage)?;
-        Ok(frame.finish()?)
     }
 }
 impl Server {

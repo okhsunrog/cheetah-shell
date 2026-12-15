@@ -7,8 +7,8 @@ use crate::{
     input::control::Control,
     panel::Rotation,
     presentation::FrameId,
+    render,
     scheduler::{FramePath, Reason},
-    server::Lock,
 };
 use anyhow::Result;
 use smithay::{
@@ -46,7 +46,7 @@ impl Compositor {
         let started = Instant::now();
         let submission = self.submit_pixels(&frame, id)?;
         if matches!(submission, Submission::Rejected) {
-            self.scene.invalidate();
+            self.composition.invalidate();
             self.scheduler.invalidate();
             return Ok(());
         }
@@ -93,29 +93,35 @@ impl Compositor {
                 (snapshot.scanout_candidate(), &mut self.backend)
             && phone.try_scanout(id, root, || snapshot.feedback(output, &[]), touch)
         {
-            self.scene.invalidate();
+            self.composition.invalidate();
             return Ok(Submission::Direct);
         }
         let locked = snapshot.shell.is_none();
         let mode = self.backend.size();
         let full = Rectangle::from_size(mode);
-        let (renderer, mut target, age) = self.backend.bind()?;
-        let mut omitted = Vec::new();
-        let sync = if locked {
-            Lock::draw(
-                snapshot,
-                renderer,
-                &mut target,
-                mode,
-                self.output.transform().invert(),
-                frame.panel.pixels_per_logical,
-                &mut omitted,
-            )?
+        let transform = if self.output.native {
+            self.output.transform().invert()
         } else {
-            self.scene.age = age;
-            self.scene
-                .draw(renderer, &mut target, snapshot, &self.bar, &mut omitted)?
+            self.backend.transform()
         };
+        let (renderer, mut target, age) = self.backend.bind()?;
+        let render::Painted {
+            sync,
+            damage,
+            omitted,
+        } = self.composition.draw(
+            renderer,
+            &mut target,
+            render::Request {
+                snapshot,
+                plan: frame.paint.as_ref(),
+                textures: &self.bar,
+                transform,
+                mode,
+                scale: frame.panel.pixels_per_logical,
+                age,
+            },
+        )?;
         let readback = !locked
             && (self.probes.control.as_ref().is_some_and(Control::capture)
                 || (self.probes.capture.is_some()
@@ -137,7 +143,7 @@ impl Compositor {
         {
             std::slice::from_ref(&full)
         } else {
-            &self.scene.damage
+            damage.as_slice()
         };
         if !self.backend.submit(id, damage, sync, feedback, touch)? {
             return Ok(Submission::Rejected);

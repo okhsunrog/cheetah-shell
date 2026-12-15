@@ -1,503 +1,253 @@
+//! Compile one sampled layout to back-to-front paint commands.
+//! No GL context, window manager, Wayland request or Slint object is needed.
 use crate::{
-    panel::{Panel, Rect},
-    shell_ui::ShellUi,
+    layout::{Launch, ShellFrame},
+    panel::{Panel, Rect, rect},
+    snapshot::{SceneSnapshot, Window},
+    wm::View,
 };
-use anyhow::Result;
-use smithay::{
-    backend::renderer::{
-        Bind, Color32F, Frame, Offscreen, Renderer, Texture,
-        element::utils::{
-            CropRenderElement, Relocate, RelocateRenderElement, RescaleRenderElement,
-        },
-        gles::{
-            GlesRenderer, GlesTarget, GlesTexProgram, GlesTexture, Uniform, UniformName,
-            UniformType, ffi,
-        },
-        utils::draw_render_elements,
+use smithay::utils::Rectangle;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Clip {
+    Output,
+    Work,
+    Background,
+}
+
+#[derive(Clone, Copy)]
+pub struct Sprite {
+    pub source: Rect,
+    pub dest: Rect,
+    pub alpha: f32,
+    pub clip: Clip,
+    pub opaque: Option<Rect>,
+}
+
+pub enum Paint {
+    Sprite(Sprite),
+    Solid(Rect, [f32; 4]),
+    Backdrop(f32),
+    Mask {
+        bounds: Rect,
+        radius: i32,
+        strips: Vec<Rect>,
+        alpha: f32,
     },
-    utils::{Rectangle, Transform},
-};
-
-// The drawer translates a cached Slint texture over a stationary home screen.
-// Keep the visible height for each recent KMS submission so buffer age tells
-// us which portion of the acquired scanout buffer already has the right pixels.
-#[derive(Clone, Copy, PartialEq)]
-struct DrawerFrame {
-    signature: (Panel, u64, Transform),
-    shown: i32,
-}
-/// Number of consecutive submitted stationary frames with the same strip.
-/// A buffer of age N already contains the current strip after N such frames.
-#[derive(Default)]
-struct StatusHistory {
-    revision: u64,
-    frames: usize,
+    LowerLayers,
+    Windows,
+    UpperLayers,
+    Opening(Launch),
+    Handle {
+        bounds: Rect,
+        sample: Option<Rect>,
+    },
 }
 
-impl StatusHistory {
-    fn repair(&mut self, revision: u64, age: usize) -> bool {
-        if self.revision != revision {
-            self.revision = revision;
-            self.frames = 0;
-        }
-        let stale = age == 0 || self.frames < age;
-        self.frames = self.frames.saturating_add(1);
-        stale
-    }
+/// The only shell configurations which permit a partial repaint.
+#[derive(Clone, Copy)]
+pub enum Reuse {
+    None,
+    Stationary,
+    Translating { shown: i32, opaque: Option<Rect> },
 }
 
-pub struct Scene {
-    pub transform: Transform,
-    pub age: usize,
-    pub damage: Vec<Rect>,
-    tracker: Option<smithay::backend::renderer::damage::OutputDamageTracker>,
-    previous: Option<(Panel, Transform)>,
-    status: StatusHistory,
-    drawer_history: std::collections::VecDeque<DrawerFrame>,
-    program: GlesTexProgram,
-    opening_program: GlesTexProgram,
-    blur_program: GlesTexProgram,
-    card_program: GlesTexProgram,
-    backdrop: Option<((i32, i32), GlesTexture)>,
-    samples: GlesTexture,
+pub struct Plan {
+    pub panel: Panel,
+    pub clear: [f32; 4],
+    pub reuse: Reuse,
+    pub backdrop: Option<Rect>,
+    pub steps: Vec<Paint>,
 }
 
-impl Scene {
-    pub fn new(renderer: &mut GlesRenderer) -> Result<Self> {
-        let program = renderer.compile_custom_texture_shader(
-            include_str!("handle.frag"),
-            &[
-                UniformName::new("dimensions", UniformType::_2f),
-                UniformName::new("adaptive", UniformType::_1f),
-            ],
-        )?;
-        let blur_program = renderer.compile_custom_texture_shader(
-            include_str!("blur.frag"),
-            &["origin", "extent", "sigma"].map(|name| UniformName::new(name, UniformType::_2f)),
-        )?;
-        let card_program = renderer.compile_custom_texture_shader(
-            include_str!("card.frag"),
-            &[
-                UniformName::new("screen", UniformType::_2f),
-                UniformName::new("center", UniformType::_2f),
-                UniformName::new("half_size", UniformType::_2f),
-                UniformName::new("radius", UniformType::_1f),
-            ],
-        )?;
-        let opening_program = renderer.compile_custom_texture_shader(
-            include_str!("opening.frag"),
-            &[
-                UniformName::new("dimensions", UniformType::_2f),
-                UniformName::new("corner", UniformType::_1f),
-                UniformName::new("badge", UniformType::_1f),
-            ],
-        )?;
-        let samples =
-            renderer.create_buffer(smithay::backend::allocator::Fourcc::Abgr8888, (1, 1).into())?;
-        Ok(Self {
-            program,
-            opening_program,
-            blur_program,
-            card_program,
-            backdrop: None,
-            age: 0,
-            damage: vec![],
-            drawer_history: Default::default(),
-            tracker: None,
-            previous: None,
-            status: Default::default(),
-            samples,
-            transform: Transform::Flipped180,
+impl Plan {
+    pub fn build<S>(scene: &SceneSnapshot<S>) -> Option<Self> {
+        scene.shell.as_ref().map(|layout| {
+            Self::desktop(
+                layout,
+                &scene.windows,
+                !scene.below.is_empty() || !scene.above.is_empty(),
+            )
         })
     }
-    // Blur only the static wallpaper. Cache by orientation and physical size,
-    // independent of atlas refreshes (clock, task headers, settings, ...).
-    fn prepare_backdrop(
-        &mut self,
-        renderer: &mut GlesRenderer,
-        ui: &ShellUi,
-        src: Rect,
-    ) -> Result<()> {
-        let a = ui.atlas;
-        let key = (a.pw, a.ph);
-        if self.backdrop.as_ref().is_some_and(|(k, _)| *k == key) {
-            return Ok(());
-        }
-        let size = ((a.pw / 12).max(32), (a.ph / 12).max(32));
-        let mut texture: GlesTexture =
-            renderer.create_buffer(smithay::backend::allocator::Fourcc::Abgr8888, size.into())?;
-        let mut target = renderer.bind(&mut texture)?;
-        let mut frame = renderer.render(&mut target, size.into(), Transform::Normal)?;
-        let (source, src) = ui.sample(src);
-        let y = src.loc.y;
-        let dest = Rectangle::from_size(size.into());
-        let norm = |x: i32, y: i32| {
-            (
-                x as f32 / source.width() as f32,
-                y as f32 / source.height() as f32,
-            )
-        };
-        let extent = norm(src.size.w, src.size.h);
-        let sigma = (a.pw.min(a.ph) as f32) * 0.075;
-        frame.render_texture_from_to(
-            source,
-            Rectangle::new((src.loc.x, y).into(), (src.size.w, src.size.h).into()).to_f64(),
-            dest,
-            &[dest],
-            &[],
-            Transform::Flipped180,
-            1.,
-            Some(&self.blur_program),
-            &[
-                Uniform::new("origin", norm(src.loc.x, y)),
-                Uniform::new("extent", extent),
-                Uniform::new(
-                    "sigma",
-                    (
-                        sigma * extent.0 / a.pw as f32,
-                        sigma * extent.1 / a.ph as f32,
-                    ),
-                ),
-            ],
-        )?;
-        let _ = frame.finish()?;
-        drop(target);
-        self.backdrop = Some((key, texture));
-        Ok(())
+
+    /// The raster cache and the renderer consume the same texture references.
+    pub fn sources(&self) -> impl Iterator<Item = Rect> + '_ {
+        self.backdrop
+            .into_iter()
+            .chain(self.steps.iter().filter_map(|step| {
+                if let Paint::Sprite(s) = step {
+                    Some(s.source)
+                } else {
+                    None
+                }
+            }))
     }
 
-    pub fn invalidate(&mut self) {
-        self.previous = None;
-        self.drawer_history.clear();
-    }
-    /// Draw the same placements that will be published to the seat on completion.
-    pub fn draw(
-        &mut self,
-        renderer: &mut GlesRenderer,
-        target: &mut GlesTarget<'_>,
-        snapshot: &crate::snapshot::SceneSnapshot,
-        ui: &ShellUi,
-        omitted: &mut Vec<smithay::reexports::wayland_server::protocol::wl_surface::WlSurface>,
-    ) -> Result<smithay::backend::renderer::sync::SyncPoint> {
-        let layout = snapshot
-            .shell
-            .as_ref()
-            .expect("ordinary frame requires shell layout");
-        let panel = &layout.panel;
-        let size = panel.output_size;
+    pub fn desktop<S>(layout: &ShellFrame, windows: &[Window<S>], layers: bool) -> Self {
+        let p = layout.panel;
+        let a = layout.atlas;
+        let mut plan = Self {
+            panel: p,
+            clear: [13. / 255., 23. / 255., 31. / 255., 1.],
+            reuse: Reuse::None,
+            backdrop: None,
+            steps: Vec::with_capacity(24),
+        };
         if let Some(dst) = layout.cover {
-            // Never sample client buffers, layer surfaces or Overview while covered.
-            self.invalidate();
-            let a = ui.atlas;
-            self.damage = vec![Rectangle::from_size(size)];
-            let mut frame = renderer.render(
-                target,
-                self.transform.invert().transform_size(size),
-                self.transform,
-            )?;
-            frame.clear(Color32F::new(0.063, 0.137, 0.173, 1.), &self.damage)?;
-            blit(
-                &mut frame,
-                ui,
-                crate::panel::rect(a.shade_x, a.shade_y, a.pw, a.ph),
+            plan.clear = [0.063, 0.137, 0.173, 1.];
+            plan.sprite(
+                rect(a.shade_x, a.shade_y, a.pw, a.ph),
                 dst,
                 1.,
-                &self.damage,
-                &[],
-            )?;
-            overlays(&mut frame, ui, layout, &self.damage)?;
-            return Ok(frame.finish()?);
+                Clip::Output,
+            );
+            plan.overlays(layout);
+            return plan;
         }
-        let width = panel.handle.size.w.max(1);
-        let row = crate::panel::rect(
-            panel.handle.loc.x,
-            panel.handle.loc.y + panel.handle.size.h / 2,
-            width,
-            1,
-        );
-        let sample = self.transform.invert().transform_rect_in(row, &size);
-        let sample_size = (sample.size.w, sample.size.h).into();
-        if self.samples.size() != sample_size {
-            self.samples = renderer
-                .create_buffer(smithay::backend::allocator::Fourcc::Abgr8888, sample_size)?;
-        }
-        let shade = layout.shade_position;
-        let a = layout.atlas;
-        let damage = Rectangle::from_size(size);
-        let mut elements = Vec::new();
-        for window in &snapshot.windows {
-            let placement = &window.placement;
-            let clip = Rectangle::from_size(placement.clip.to_physical(1));
-            for node in &window.nodes {
-                let Some(elem) = node
-                    .element(renderer, crate::snapshot::Coordinates::unscaled(), omitted)
-                    .and_then(|e| CropRenderElement::from_element(e, 1., clip))
-                else {
-                    continue;
-                };
-                let scaled =
-                    RescaleRenderElement::from_element(elem, (0, 0).into(), placement.coords.scale);
-                elements.push(RelocateRenderElement::from_element(
-                    scaled,
-                    placement.coords.origin,
-                    Relocate::Relative,
-                ));
-            }
-        }
-        let mut below = Vec::new();
-        let mut above = Vec::new();
-        for layer in &snapshot.below {
-            below.extend(layer.elements(renderer, omitted));
-        }
-        for layer in &snapshot.above {
-            above.extend(layer.elements(renderer, omitted));
-        }
-        // For a stationary application only the status strip can change
-        // independently of Smithay's tracked client elements.
-        let stationary = !layout.sliding
-            && layout.banner.is_none()
-            && layout.volume.is_none()
-            && !layout.settings_active
-            && layout.opening.is_none()
-            && matches!(layout.view, crate::wm::View::Application(_))
-            && layout.progress == 0.
-            && shade == 0.
-            && layout.drawer_position == 0.
-            && below.is_empty()
-            && above.is_empty();
-        let signature = (*panel, ui.revision, self.transform);
-        let px = |dp: f64| (dp * a.scale).round() as i32;
-        let workspace = layout.workspace;
+
         let home = (layout.progress - 1.).clamp(0., 1.);
-        let shelf = f64::from(a.shelf()) * workspace;
-        let shown = layout.drawer.size.h;
-        let geometry = (*panel, self.transform);
-        let preserve = stationary && self.previous == Some(geometry);
-        self.previous = stationary.then_some(geometry);
-        if !preserve {
-            self.status = Default::default();
-        }
-        if !preserve || self.tracker.is_none() {
-            self.tracker = Some(
-                smithay::backend::renderer::damage::OutputDamageTracker::new(
-                    self.transform.invert().transform_size(size),
-                    1.,
-                    self.transform.invert(),
-                ),
-            );
-        }
-        let (changed, _) = self
-            .tracker
-            .as_mut()
-            .unwrap()
-            .damage_output(if preserve { self.age } else { 0 }, &elements)?;
-        self.damage = if preserve {
-            changed.cloned().unwrap_or_default()
-        } else {
-            vec![damage]
-        };
-        if stationary
-            && self.status.repair(layout.revision, self.age)
-            && !panel.status.is_empty()
-            && !self.damage.iter().any(|r| r.contains_rect(panel.status))
-        {
-            // The status bar is opaque and does not intersect the work area.
-            // Avoid overlapping damage when compositing antialiased glyphs.
-            self.damage = Rectangle::subtract_rects_many_in_place(
-                std::mem::take(&mut self.damage),
-                [panel.status],
-            );
-            self.damage.push(panel.status);
-        }
-        let drawer_only = !layout.sliding
+        let blur = (layout.progress * 6.).min(1.) * (1. - home * home * (3. - 2. * home));
+        let corner = (16. * a.scale).round() as i32 + 2;
+        let opaque = rect(0, corner, a.pw, (a.ph - 2 * corner).max(0));
+        if !layers
+            && !layout.sliding
             && layout.banner.is_none()
             && layout.volume.is_none()
             && layout.opening.is_none()
-            && layout.empty
-            && home == 1.
-            && below.is_empty()
-            && above.is_empty()
-            && shade == 0.;
-        let raised = layout.raised;
-        let sheet = layout.drawer;
-        if drawer_only {
-            if let Some(old) = self
-                .age
-                .checked_sub(1)
-                .and_then(|i| self.drawer_history.get(i))
-                && let Some(last) = self.drawer_history.front()
-                && last.signature == signature
-                && old.signature == signature
+            && layout.shade_position == 0.
+        {
+            if !layout.settings_active
+                && matches!(layout.view, View::Application(_))
+                && layout.progress == 0.
+                && layout.drawer_position == 0.
             {
-                self.damage.clear();
-                if old.shown != shown || last.shown != shown {
-                    let h = old.shown.max(last.shown).max(shown);
-                    self.damage.push(crate::panel::rect(
-                        panel.app.loc.x,
-                        panel.app.loc.y + a.ph - h,
-                        a.pw,
-                        h,
-                    ));
-                }
+                plan.reuse = Reuse::Stationary;
+            } else if layout.empty && home == 1. {
+                // Leave both corner bands of the wallpaper under the rounded sheet.
+                let mut covered = opaque;
+                covered.loc += layout.drawer.loc;
+                plan.reuse = Reuse::Translating {
+                    shown: layout.drawer.size.h,
+                    opaque: (!covered.is_empty()).then_some(covered),
+                };
             }
-            self.drawer_history.truncate(3);
-            self.drawer_history
-                .push_front(DrawerFrame { signature, shown });
-        } else {
-            self.drawer_history.clear();
         }
-        if !panel.handle.is_empty()
-            && self.damage.iter().any(|r| r.overlaps(panel.handle))
-            && !self.damage.iter().any(|r| r.contains_rect(panel.handle))
-        {
-            self.damage = Rectangle::subtract_rects_many_in_place(
-                std::mem::take(&mut self.damage),
-                [panel.handle],
-            );
-            self.damage.push(panel.handle);
-        }
-        let card_damage: Vec<_> = self
-            .damage
-            .iter()
-            .filter_map(|r| r.intersection(panel.app))
-            .collect();
-        let wallpaper = crate::panel::rect(a.pw.max(px(240.)) + 1, 1, px(286.) - 2, px(292.) - 2);
-        let blur = (layout.progress * 6.).min(1.) * (1. - home * home * (3. - 2. * home));
-        if blur > 0. {
-            self.prepare_backdrop(renderer, ui, wallpaper)?;
-        }
-        let mut frame = renderer.render(
-            target,
-            self.transform.invert().transform_size(size),
-            self.transform,
-        )?;
-        let clear = Color32F::new(13. / 255., 23. / 255., 31. / 255., 1.);
-        if !drawer_only && self.damage.as_slice() == [damage] {
-            // A full repaint needs no geometry or transformed damage.
-            // Smithay has bound the output and set a full-target scissor.
-            frame.with_context(|gl| unsafe {
-                gl.ClearColor(clear.r(), clear.g(), clear.b(), clear.a());
-                gl.Clear(ffi::COLOR_BUFFER_BIT);
-                gl.ClearColor(0., 0., 0., 0.);
-            })?;
-        } else if drawer_only {
-            frame.clear(
-                clear,
-                &Rectangle::subtract_rects_many_in_place(self.damage.clone(), [panel.app]),
-            )?;
-        } else {
-            frame.clear(clear, &self.damage)?;
-        }
-        // Slint clips the drawer to rounded corners. Retain the wallpaper in
-        // both corner bands, even when the drawer reaches its upper detent.
-        let mut background_damage = self.damage.clone();
-        let corner = px(16.) + 2;
-        if drawer_only && a.ph > 2 * corner {
-            let opaque =
-                crate::panel::rect(sheet.loc.x, sheet.loc.y + corner, a.pw, a.ph - 2 * corner);
-            background_damage =
-                Rectangle::subtract_rects_many_in_place(background_damage, [opaque]);
-        }
-        if home > 0. && blur < 1. {
-            blit(
-                &mut frame,
-                ui,
-                wallpaper,
-                panel.app,
-                workspace as f32,
-                &background_damage,
-                &[Rectangle::from_size(panel.app.size)],
-            )?;
-        }
-        if blur > 0.
-            && let Some((_, tex)) = &self.backdrop
-        {
-            let area = Rectangle::from_size(panel.app.size);
-            frame.render_texture_from_to(
-                tex,
-                Rectangle::from_size(tex.size()).to_f64(),
-                panel.app,
-                &[area],
-                &[],
-                Transform::Normal,
-                blur as f32,
-                None,
-                &[],
-            )?;
-        }
-        if layout.empty && home < 1. {
-            let (src, dst) = a.empty_overview_label(*panel);
-            blit(
-                &mut frame,
-                ui,
-                src,
+        plan.background(layout, home, blur);
+        plan.steps.push(Paint::LowerLayers);
+        plan.steps.push(Paint::Windows);
+        plan.settings(layout);
+        plan.cards(layout, windows, blur);
+        if layout.drawer.size.h > 0 {
+            let dst = layout.drawer;
+            plan.blit(
+                rect(0, a.top, a.pw, dst.size.h),
                 dst,
-                (1. - home) as f32,
-                &background_damage,
-                &[],
-            )?;
+                1.,
+                Clip::Output,
+                Some(opaque),
+            );
+            if layout.raised > 0 {
+                let src = rect(0, (294. * a.scale).round() as i32, a.pw, layout.raised);
+                let raised = rect(dst.loc.x, dst.loc.y + dst.size.h, a.pw, layout.raised);
+                plan.sprite(src, raised, 1., Clip::Output);
+            }
+        }
+        plan.steps.push(Paint::UpperLayers);
+        plan.chrome(layout, windows.iter().any(|w| w.edge_to_edge));
+        plan.overlays(layout);
+        plan
+    }
+
+    fn blit(&mut self, source: Rect, dest: Rect, alpha: f32, clip: Clip, opaque: Option<Rect>) {
+        if source.is_empty() || dest.is_empty() || alpha <= 0. {
+            return;
+        }
+        self.steps.push(Paint::Sprite(Sprite {
+            source,
+            dest,
+            alpha,
+            clip,
+            opaque,
+        }));
+    }
+
+    fn sprite(&mut self, src: Rect, dst: Rect, alpha: f32, clip: Clip) {
+        self.blit(src, dst, alpha, clip, None);
+    }
+
+    fn background(&mut self, f: &ShellFrame, home: f64, blur: f64) {
+        let a = f.atlas;
+        let app = self.panel.app;
+        let px = |dp: f64| (dp * a.scale).round() as i32;
+        let wallpaper = rect(a.pw.max(px(240.)) + 1, 1, px(286.) - 2, px(292.) - 2);
+        if home > 0. && blur < 1. {
+            self.blit(
+                wallpaper,
+                app,
+                f.workspace as f32,
+                Clip::Background,
+                Some(Rectangle::from_size(app.size)),
+            );
+        }
+        if blur > 0. {
+            self.backdrop = Some(wallpaper);
+            self.steps.push(Paint::Backdrop(blur as f32));
+        }
+        if f.empty && home < 1. {
+            let (src, dst) = a.empty_overview_label(self.panel);
+            self.sprite(src, dst, (1. - home) as f32, Clip::Background);
         }
         if home > 0. {
-            // App buttons occupy 80 dp. Keep the remaining 4 dp above the
-            // drawer as a gutter so filtered sampling never picks up its edge.
-            for (src_y, height, dst_y) in [(96., 112., px(18.)), (208., 80., a.pins_top())] {
-                let src = crate::panel::rect(0, px(src_y), a.pw, px(src_y + height) - px(src_y));
-                let dst =
-                    crate::panel::rect(panel.app.loc.x, panel.app.loc.y + dst_y, a.pw, src.size.h);
-                blit(
-                    &mut frame,
-                    ui,
-                    src,
-                    dst,
-                    home as f32,
-                    &background_damage,
-                    &[],
-                )?;
+            // The four dp gutter below the app buttons keeps filtered
+            // sampling away from the adjacent sheet.
+            for (y, height, dy) in [(96., 112., px(18.)), (208., 80., a.pins_top())] {
+                let src = rect(0, px(y), a.pw, px(y + height) - px(y));
+                let dst = rect(app.loc.x, app.loc.y + dy, a.pw, src.size.h);
+                self.sprite(src, dst, home as f32, Clip::Background);
             }
         }
-        draw_render_elements(&mut frame, panel.pixels_per_logical, &below, &[damage])?;
-        draw_render_elements(&mut frame, 1., &elements, &card_damage)?;
-        if let Some(card) = layout.settings
-            && a.settings_open
-        {
-            let edge = |n: i32| (n as f64 * card.size.h as f64 / a.ph as f64).round() as i32;
-            for (start, end, offset) in a.list.slices(a.ph, layout.list_offset, a.overscan()) {
-                let src = crate::panel::rect(
-                    a.settings_x,
-                    a.settings_y + start + offset,
-                    a.pw,
-                    end - start,
-                );
-                let dst = crate::panel::rect(
-                    card.loc.x,
-                    card.loc.y + edge(start),
-                    card.size.w,
-                    edge(end) - edge(start),
-                );
-                blit(&mut frame, ui, src, dst, 1., &card_damage, &[])?;
-            }
-            if let Some(y) = layout.settings_light {
-                let y = px(y);
-                light_rail(
-                    &mut frame,
-                    ui,
-                    card,
-                    y,
-                    layout.brightness,
-                    (a.list.top, a.list.bottom),
-                    &card_damage,
-                )?;
-            }
+    }
+
+    fn settings(&mut self, f: &ShellFrame) {
+        let a = f.atlas;
+        let Some(card) = f.settings.filter(|_| a.settings_open) else {
+            return;
+        };
+        let edge = |n: i32| (n as f64 * card.size.h as f64 / a.ph as f64).round() as i32;
+        for (start, end, offset) in a.list.slices(a.ph, f.list_offset, a.overscan()) {
+            let src = rect(
+                a.settings_x,
+                a.settings_y + start + offset,
+                a.pw,
+                end - start,
+            );
+            let dst = rect(
+                card.loc.x,
+                card.loc.y + edge(start),
+                card.size.w,
+                edge(end) - edge(start),
+            );
+            self.sprite(src, dst, 1., Clip::Work);
         }
-        // Mask just the perimeter of each live tree. Sampling the stationary
-        // backdrop here avoids an intermediate framebuffer per client.
-        if blur > 0.
-            && shade < 1.
-            && layout.drawer_position < 1.
-            && let Some((_, tex)) = &self.backdrop
-        {
-            let settings = layout.settings;
-            for card in snapshot.windows.iter().map(|w| w.card).chain(settings) {
+        if let Some(y) = f.settings_light {
+            self.light(
+                f,
+                card,
+                (y * a.scale).round() as i32,
+                (a.list.top, a.list.bottom),
+                Clip::Work,
+            );
+        }
+    }
+
+    fn cards<S>(&mut self, layout: &ShellFrame, windows: &[Window<S>], blur: f64) {
+        let panel = self.panel;
+        let a = layout.atlas;
+        let px = |dp: f64| (dp * a.scale).round() as i32;
+        // Mask the perimeter of each live tree using the cached backdrop.
+        if blur > 0. && layout.shade_position < 1. && layout.drawer_position < 1. {
+            for card in windows.iter().map(|w| w.card).chain(layout.settings) {
                 let (w, h) = (card.size.w, card.size.h);
                 let (x, y) = (card.loc.x - panel.app.loc.x, card.loc.y - panel.app.loc.y);
                 let radius = px(22. * blur.sqrt()).min(w.min(h) / 3);
@@ -513,319 +263,195 @@ impl Scene {
                 let inside =
                     crate::panel::rect(x + radius, y + radius, w - 2 * radius, h - 2 * radius);
                 let strips = Rectangle::subtract_rects_many_in_place(vec![band], [inside]);
-                let screen = (a.pw as f32, a.ph as f32);
-                let half = (w as f32 * 0.5, h as f32 * 0.5);
-                frame.render_texture_from_to(
-                    tex,
-                    Rectangle::from_size(tex.size()).to_f64(),
-                    panel.app,
-                    &strips,
-                    &[],
-                    Transform::Normal,
-                    blur as f32,
-                    Some(&self.card_program),
-                    &[
-                        Uniform::new("screen", screen),
-                        Uniform::new(
-                            "center",
-                            (
-                                (x as f32 + half.0) / screen.0,
-                                (y as f32 + half.1) / screen.1,
-                            ),
-                        ),
-                        Uniform::new("half_size", half),
-                        Uniform::new("radius", radius as f32),
-                    ],
-                )?;
+                self.steps.push(Paint::Mask {
+                    bounds: rect(x, y, w, h),
+                    radius,
+                    strips,
+                    alpha: blur as f32,
+                });
             }
         }
         if layout.cards.selected.is_some() {
-            frame.draw_solid(
-                panel.app,
-                &[Rectangle::from_size(panel.app.size)],
-                Color32F::new(0., 0., 0., 0.38),
-            )?;
+            self.steps.push(Paint::Solid(panel.app, [0., 0., 0., 0.38]));
         }
         for &(src, dst) in layout.cards.sprites.iter().flatten() {
             let alpha = (1. - (layout.progress - 1.).abs() * 3.).clamp(0., 1.) as f32;
-            blit(&mut frame, ui, src, dst, alpha, &card_damage, &[])?;
+            self.sprite(src, dst, alpha, Clip::Work);
         }
-        // The suggestion row is the top of the same sheet as the catalog.
-        // Moving this cached texture keeps the live cards underneath it.
-        if shown > 0 {
-            let src = crate::panel::rect(0, a.top, a.pw, shown);
-            let opaque = crate::panel::rect(0, corner, a.pw, (a.ph - 2 * corner).max(0));
-            blit(&mut frame, ui, src, sheet, 1., &self.damage, &[opaque])?;
-            if raised > 0 {
-                let src = crate::panel::rect(0, px(294.), a.pw, raised);
-                let dst = crate::panel::rect(sheet.loc.x, sheet.loc.y + shown, a.pw, raised);
-                blit(&mut frame, ui, src, dst, 1., &self.damage, &[])?;
-            }
-        }
-        draw_render_elements(&mut frame, panel.pixels_per_logical, &above, &[damage])?;
-        if let Some(opening) = &layout.opening {
-            let crate::layout::Launch {
-                card,
-                alpha,
-                corner,
-                badge,
-            } = *opening;
-            let (w, h) = (card.size.w, card.size.h);
-            frame.render_texture_from_to(
-                &self.samples,
-                Rectangle::from_size(self.samples.size()).to_f64(),
-                card,
-                &[Rectangle::from_size(card.size)],
-                &[],
-                Transform::Normal,
-                alpha,
-                Some(&self.opening_program),
-                &[
-                    Uniform::new("dimensions", (w as f32, h as f32)),
-                    Uniform::new("corner", corner),
-                    Uniform::new("badge", badge),
-                ],
-            )?;
-            let icon = (badge * 1.48).round() as i32;
-            let dst = crate::panel::rect(
-                card.loc.x + (w - icon) / 2,
-                card.loc.y + (h - icon) / 2,
+    }
+
+    fn chrome(&mut self, f: &ShellFrame, edge_to_edge: bool) {
+        let p = self.panel;
+        let a = f.atlas;
+        let px = |dp: f64| (dp * a.scale).round() as i32;
+        if let Some(launch) = f.opening {
+            self.steps.push(Paint::Opening(launch));
+            let card = launch.card;
+            let icon = (launch.badge * 1.48).round() as i32;
+            let dst = rect(
+                card.loc.x + (card.size.w - icon) / 2,
+                card.loc.y + (card.size.h - icon) / 2,
                 icon,
                 icon,
             );
-            let src = crate::panel::rect(px(196.), px(1.), px(42.), px(42.));
-            blit(&mut frame, ui, src, dst, alpha, &self.damage, &[])?;
-        }
-        if self.damage.iter().any(|r| r.overlaps(panel.status)) {
-            frame.draw_solid(
-                panel.status,
-                &[Rectangle::from_size(panel.status.size)],
-                Color32F::new(0.06, 0.10, 0.13, 1.),
-            )?;
-        }
-        let shown = layout.shade.size.h;
-        if shown > 0 {
-            let sample = crate::panel::rect(a.shade_x, a.shade_y, a.pw, shown);
-            let dst = layout.shade;
-            blit(
-                &mut frame,
-                ui,
-                sample,
+            self.sprite(
+                rect(px(196.), px(1.), px(42.), px(42.)),
                 dst,
+                launch.alpha,
+                Clip::Output,
+            );
+        }
+        if !p.status.is_empty() {
+            self.steps
+                .push(Paint::Solid(p.status, [0.06, 0.10, 0.13, 1.]));
+        }
+        let shown = f.shade.size.h;
+        if shown > 0 {
+            self.blit(
+                rect(a.shade_x, a.shade_y, a.pw, shown),
+                f.shade,
                 1.,
-                &self.damage,
-                &[Rectangle::from_size(dst.size)],
-            )?;
+                Clip::Output,
+                Some(Rectangle::from_size(f.shade.size)),
+            );
         }
-        if shown > 0 || layout.preview {
-            let y = layout.shade_light;
-            light_rail(
-                &mut frame,
-                ui,
-                panel.app,
-                y,
-                layout.brightness,
-                (0, if layout.preview { a.ph } else { shown }),
-                &self.damage,
-            )?;
+        if shown > 0 || f.preview {
+            self.light(
+                f,
+                p.app,
+                f.shade_light,
+                (0, if f.preview { a.ph } else { shown }),
+                Clip::Output,
+            );
         }
-        if self
-            .damage
-            .iter()
-            .any(|r| r.overlaps(panel.status) || r.overlaps(panel.camera))
-        {
-            let mut strip = |x: i32, y: i32, w: i32, h: i32, dst: Rect| -> Result<()> {
-                let px = |v: i32| (v as f64 * a.scale).round() as i32;
-                blit(
-                    &mut frame,
-                    ui,
-                    crate::panel::rect(px(x), px(y), px(x + w) - px(x), px(y + h) - px(y)),
+        if !f.immersive {
+            let mut strip = |x: i32, y: i32, w: i32, h: i32, dst: Rect| {
+                let px = |d: i32| (f64::from(d) * a.scale).round() as i32;
+                self.sprite(
+                    rect(px(x), px(y), px(x + w) - px(x), px(y + h) - px(y)),
                     dst,
                     1.,
-                    &self.damage,
-                    &[],
+                    Clip::Output,
                 )
             };
-            if panel.side_status {
-                strip(0, 0, 40, 40, panel.clock)?;
-                strip(90, 0, 40, 64, panel.indicators)?;
+            if p.side_status {
+                strip(0, 0, 40, 40, p.clock);
+                strip(90, 0, 40, 64, p.indicators);
             } else {
-                strip(0, 0, 78, 32, panel.clock)?;
-                strip(90, 0, 102, 32, panel.indicators)?;
+                strip(0, 0, 78, 32, p.clock);
+                strip(90, 0, 102, 32, p.indicators);
             }
-            // The nested output has no physical hole, so show the panel occlusion.
-            strip(0, 64, 32, 32, panel.camera)?;
+            strip(0, 64, 32, 32, p.camera);
         }
-        if !panel.handle.is_empty() && self.damage.iter().any(|r| r.overlaps(panel.handle)) {
-            let adaptive = snapshot
-                .windows
-                .iter()
-                .any(|w| crate::server::edge_to_edge(&w.root))
-                && shown < panel.app.size.h
-                && shelf == 0.
-                && layout.drawer_position == 0.;
-            let handle = panel.handle;
-            if adaptive {
-                frame.with_context(|gl| unsafe {
-                    let mut read_buffer = 0;
-                    let mut framebuffer = 0;
-                    gl.GetIntegerv(ffi::READ_BUFFER, &mut read_buffer);
-                    gl.GetIntegerv(ffi::READ_FRAMEBUFFER_BINDING, &mut framebuffer);
-                    gl.ReadBuffer(if framebuffer == 0 {
-                        ffi::BACK
-                    } else {
-                        ffi::COLOR_ATTACHMENT0
-                    });
-                    let mut previous = 0;
-                    gl.GetIntegerv(ffi::TEXTURE_BINDING_2D, &mut previous);
-                    gl.BindTexture(ffi::TEXTURE_2D, self.samples.tex_id());
-                    gl.CopyTexSubImage2D(
-                        ffi::TEXTURE_2D,
-                        0,
-                        0,
-                        0,
-                        sample.loc.x,
-                        sample.loc.y,
-                        sample.size.w,
-                        sample.size.h,
-                    );
-                    gl.BindTexture(ffi::TEXTURE_2D, previous as u32);
-                    gl.ReadBuffer(read_buffer as u32);
-                })?;
-            }
-            frame.render_texture_from_to(
-                &self.samples,
-                Rectangle::from_size(self.samples.size()).to_f64(),
-                handle,
-                &[Rectangle::from_size(handle.size)],
-                &[],
-                Transform::Normal,
-                1.,
-                Some(&self.program),
-                &[
-                    Uniform::new("dimensions", (width as f32, handle.size.h as f32)),
-                    Uniform::new(
-                        "adaptive",
-                        if !adaptive {
-                            0.
-                        } else if sample.size.w == 1 {
-                            2.
-                        } else {
-                            1.
-                        },
-                    ),
-                ],
-            )?;
+        let bounds = p.handle;
+        if !bounds.is_empty() {
+            let adaptive = edge_to_edge
+                && shown < p.app.size.h
+                && f.workspace == 0.
+                && f.drawer_position == 0.;
+            let sample = adaptive.then(|| {
+                rect(
+                    bounds.loc.x,
+                    bounds.loc.y + bounds.size.h / 2,
+                    bounds.size.w,
+                    1,
+                )
+            });
+            self.steps.push(Paint::Handle { bounds, sample });
         }
-        overlays(&mut frame, ui, layout, &self.damage)?;
-        let sync = frame.finish()?;
-        Ok(sync)
     }
-}
 
-// Slint draws the two ends of the control and the divider once. Moving
-// these three clips requires neither a context switch nor a CPU readback.
-fn light_rail(
-    frame: &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
-    ui: &ShellUi,
-    card: Rect,
-    y: i32,
-    value: f64,
-    clip: (i32, i32),
-    damage: &[Rect],
-) -> Result<()> {
-    let a = ui.atlas;
-    let px = |dp: f64| (dp * a.scale).round() as i32;
-    let (top, bottom) = (y.max(clip.0), (y + px(60.)).min(clip.1));
-    if bottom <= top {
-        return Ok(());
+    /// The two ends and divider are slices of one cached control texture.
+    fn light(&mut self, f: &ShellFrame, card: Rect, y: i32, clip: (i32, i32), layer: Clip) {
+        let a = f.atlas;
+        let value = f.brightness;
+        let px = |dp: f64| (dp * a.scale).round() as i32;
+        let (top, bottom) = (y.max(clip.0), (y + px(60.)).min(clip.1));
+        if bottom <= top {
+            return;
+        }
+        let x = |n: i32| card.loc.x + (n as f64 * card.size.w as f64 / a.pw as f64).round() as i32;
+        let v = |n: i32| card.loc.y + (n as f64 * card.size.h as f64 / a.ph as f64).round() as i32;
+        let mid = px(32.) + ((a.pw - 2 * px(32.)) as f64 * value).round() as i32;
+        let half = px(7.);
+        for (l, r, sx, sy) in [
+            (px(14.), mid - half, 0, 344.),
+            (mid + half, a.pw - px(14.), mid + half - px(14.), 406.),
+            (mid - half, mid + half, a.pw - px(22.), 344.),
+        ] {
+            let src = crate::panel::rect(sx, px(sy) + top - y, r - l, bottom - top);
+            let dst = crate::panel::rect(x(l), v(top), x(r) - x(l), v(bottom) - v(top));
+            self.sprite(src, dst, 1., layer);
+        }
     }
-    let x = |n: i32| card.loc.x + (n as f64 * card.size.w as f64 / a.pw as f64).round() as i32;
-    let v = |n: i32| card.loc.y + (n as f64 * card.size.h as f64 / a.ph as f64).round() as i32;
-    let mid = px(32.) + ((a.pw - 2 * px(32.)) as f64 * value).round() as i32;
-    let half = px(7.);
-    for (l, r, sx, sy) in [
-        (px(14.), mid - half, 0, 344.),
-        (mid + half, a.pw - px(14.), mid + half - px(14.), 406.),
-        (mid - half, mid + half, a.pw - px(22.), 344.),
-    ] {
-        let src = crate::panel::rect(sx, px(sy) + top - y, r - l, bottom - top);
-        let dst = crate::panel::rect(x(l), v(top), x(r) - x(l), v(bottom) - v(top));
-        blit(frame, ui, src, dst, 1., damage, &[])?;
+
+    fn overlays(&mut self, f: &ShellFrame) {
+        let a = f.atlas;
+        let px = |dp: f64| (dp * a.scale).round() as i32;
+        let base = a.pw.max(px(240.));
+        for (x, dst) in [(70., f.banner.map(|(_, r)| r)), (2., f.volume)] {
+            if let Some(dst) = dst {
+                self.sprite(
+                    rect(base + px(x), px(298.), dst.size.w, dst.size.h),
+                    dst,
+                    1.,
+                    Clip::Output,
+                );
+            }
+        }
     }
-    Ok(())
-}
-fn overlays(
-    frame: &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
-    ui: &ShellUi,
-    layout: &crate::layout::ShellFrame,
-    damage: &[Rect],
-) -> Result<()> {
-    let a = ui.atlas;
-    let px = |dp: f64| (dp * a.scale).round() as i32;
-    let base = a.pw.max(px(240.));
-    let rect = crate::panel::rect;
-    if let Some((_, dst)) = layout.banner {
-        let src = rect(base + px(70.), px(298.), dst.size.w, dst.size.h);
-        blit(frame, ui, src, dst, 1., damage, &[])?;
-    }
-    if let Some(dst) = layout.volume {
-        let src = rect(base + px(2.), px(298.), dst.size.w, dst.size.h);
-        blit(frame, ui, src, dst, 1., damage, &[])?;
-    }
-    Ok(())
-}
-fn blit(
-    frame: &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
-    ui: &ShellUi,
-    src: Rect,
-    dst: Rect,
-    alpha: f32,
-    damage: &[Rect],
-    opaque: &[Rect],
-) -> Result<()> {
-    if dst.is_empty() || src.is_empty() {
-        return Ok(());
-    }
-    let local: Vec<_> = damage
-        .iter()
-        .filter_map(|r| {
-            let mut clip = r.intersection(dst)?;
-            clip.loc -= dst.loc;
-            Some(clip)
-        })
-        .collect();
-    if local.is_empty() {
-        return Ok(());
-    }
-    let (texture, local_src) = ui.sample(src);
-    let src = Rectangle::new(
-        (local_src.loc.x as f64, local_src.loc.y as f64).into(),
-        (src.size.w as f64, src.size.h as f64).into(),
-    );
-    Frame::render_texture_from_to(
-        frame,
-        texture,
-        src,
-        dst,
-        &local,
-        opaque,
-        Transform::Flipped180,
-        alpha,
-    )?;
-    Ok(())
 }
 
 #[cfg(test)]
-#[test]
-fn status_repair_follows_buffer_age() {
-    let mut history = StatusHistory::default();
-    assert!(history.repair(1, 0));
-    assert!(!history.repair(1, 1));
-    assert!(history.repair(2, 1));
-    assert!(history.repair(2, 2));
-    assert!(history.repair(2, 3));
-    assert!(!history.repair(2, 3));
-    assert!(history.repair(2, 0));
-    assert!(history.repair(3, 2));
+mod tests {
+    use super::*;
+    use crate::{panel::Rotation, shell_ui::Atlas, state::ShellState};
+
+    #[test]
+    fn cover_has_no_sampling_path_to_the_desktop() {
+        let p = Panel::new((1440, 3120).into(), Rotation::Upright, false);
+        let a = Atlas::new(&p);
+        let mut shell = ShellState::new(true);
+        shell.configure_geometry(&p, a);
+        let f = ShellFrame::new(&shell, p, a, 0, 0, 0);
+        let plan = Plan::desktop::<()>(&f, &[], true);
+        assert!(matches!(plan.steps.as_slice(), [Paint::Sprite(_)]));
+        assert_eq!(
+            plan.sources().collect::<Vec<_>>(),
+            [rect(a.shade_x, a.shade_y, a.pw, a.ph)]
+        );
+        assert!(plan.backdrop.is_none());
+        assert!(matches!(plan.reuse, Reuse::None));
+    }
+
+    #[test]
+    fn shell_layers_draw_in_hit_priority_order() {
+        let p = Panel::new((1440, 3120).into(), Rotation::Upright, false);
+        let a = Atlas::new(&p);
+        let mut shell = ShellState::new(false);
+        shell.configure_geometry(&p, a);
+        shell.shade.position = 0.5;
+        let f = ShellFrame::new(&shell, p, a, 0, 0, 0);
+        let plan = Plan::desktop::<()>(&f, &[], true);
+        let order: Vec<_> = plan
+            .steps
+            .iter()
+            .filter_map(|step| {
+                Some(match step {
+                    Paint::LowerLayers => "below",
+                    Paint::Windows => "windows",
+                    Paint::Sprite(s) if s.dest == f.drawer => "drawer",
+                    Paint::UpperLayers => "above",
+                    Paint::Sprite(s) if s.dest == f.shade => "shade",
+                    Paint::Handle { .. } => "handle",
+                    _ => return None,
+                })
+            })
+            .collect();
+        assert_eq!(
+            order,
+            ["below", "windows", "drawer", "above", "shade", "handle"]
+        );
+        assert!(matches!(plan.reuse, Reuse::None));
+    }
 }

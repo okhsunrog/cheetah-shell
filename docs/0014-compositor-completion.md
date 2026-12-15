@@ -31,7 +31,7 @@ easy to experiment with instead of freezing a complete reference UX.
   cancellation and handoff for client Back, deferred taps, system
   navigation, card dismissal, sheets, paging and sliders. Test conflicts
   and cancellation in addition to the happy paths.
-- [ ] **Frame lifecycle.** Separate scene building from rendering. Audit
+- [x] **Frame lifecycle.** Separate scene building from rendering. Audit
   which committed surfaces a frame uses. Check callbacks, presentation,
   input-only changes, lock frames and delayed or rejected output. Exercise
   hidden commits, viewport and subsurface changes and layout deadlines.
