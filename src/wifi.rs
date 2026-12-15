@@ -1,5 +1,6 @@
 //! NetworkManager operations run outside the compositor thread.
 use anyhow::{Context, Result, bail, ensure};
+use futures_lite::StreamExt as _;
 use std::{
     collections::HashMap,
     sync::mpsc::Receiver,
@@ -294,6 +295,25 @@ fn profile(network: &Network, password: String) -> Result<Profile> {
     Ok(profile)
 }
 
+// Subscribe first so a transition racing the initial read cannot be lost.
+async fn await_activation(connection: &ActiveProxy<'_>) -> Result<()> {
+    let mut changes = connection.inner().receive_signal("StateChanged").await?;
+    let mut state = connection.state().await?;
+    loop {
+        match state {
+            2 => return Ok(()),
+            3 | 4 => bail!("activation failed"),
+            _ => {}
+        }
+        let message = changes
+            .next()
+            .await
+            .context("active connection disappeared")?;
+        let (next, _reason): (u32, u32) = message.body().deserialize()?;
+        state = next;
+    }
+}
+
 async fn connect(bus: &Connection, network: &Network, password: String) -> Result<()> {
     let manager = ManagerProxy::new(bus).await?;
     let (active, new_profile) = if let Some(saved) = &network.saved {
@@ -321,15 +341,9 @@ async fn connect(bus: &Connection, network: &Network, password: String) -> Resul
         .cache_properties(zbus::proxy::CacheProperties::No)
         .build()
         .await?;
-    let start = Instant::now();
-    loop {
-        match connection.state().await? {
-            2 => break,
-            3 | 4 => bail!("activation failed"),
-            _ if start.elapsed() > Duration::from_secs(35) => bail!("activation timed out"),
-            _ => tokio::time::sleep(Duration::from_millis(250)).await,
-        }
-    }
+    tokio::time::timeout(Duration::from_secs(35), await_activation(&connection))
+        .await
+        .context("activation timed out")??;
     if let Some(path) = new_profile {
         SavedProxy::builder(bus)
             .path(path)?
@@ -468,5 +482,62 @@ impl Controller {
         }
         self.connecting = false;
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    struct Activating(tokio::sync::mpsc::UnboundedSender<()>);
+    #[zbus::interface(name = "org.freedesktop.NetworkManager.Connection.Active")]
+    impl Activating {
+        #[zbus(property)]
+        fn state(&self) -> u32 {
+            self.0.send(()).unwrap();
+            1
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    #[ignore = "requires an isolated session and system bus"]
+    async fn private_manager_completes_activation_by_signal_without_polling() -> Result<()> {
+        ensure!(std::env::var("CHEETAH_PRIVATE_TEST_BUS").as_deref() == Ok("1"));
+        ensure!(
+            std::env::var("DBUS_SYSTEM_BUS_ADDRESS")? == std::env::var("DBUS_SESSION_BUS_ADDRESS")?
+        );
+        let (tx, mut reads) = tokio::sync::mpsc::unbounded_channel();
+        let server = zbus::connection::Builder::system()?
+            .name("org.freedesktop.NetworkManager")?
+            .serve_at("/active", Activating(tx))?
+            .build()
+            .await?;
+        let bus = Connection::system().await?;
+        let proxy = ActiveProxy::builder(&bus)
+            .path("/active")?
+            .cache_properties(zbus::proxy::CacheProperties::No)
+            .build()
+            .await?;
+        for next in [2u32, 4] {
+            let emit = async {
+                reads.recv().await.unwrap();
+                server
+                    .emit_signal(
+                        None::<&str>,
+                        "/active",
+                        "org.freedesktop.NetworkManager.Connection.Active",
+                        "StateChanged",
+                        &(next, 0u32),
+                    )
+                    .await
+            };
+            let (result, sent) = tokio::time::timeout(Duration::from_secs(3), async {
+                tokio::join!(await_activation(&proxy), emit)
+            })
+            .await?;
+            sent?;
+            assert_eq!(next == 2, result.is_ok());
+            assert!(reads.try_recv().is_err());
+        }
+        Ok(())
     }
 }

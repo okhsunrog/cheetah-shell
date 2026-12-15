@@ -118,6 +118,7 @@ impl Compositor {
             self.output.native && request && !self.server.lock.held() && !self.shell.covered,
             power,
             self.shell.dark,
+            |op| op.request(&self.services),
         );
         if self.bar.bar.get_sleep_failed() != self.sleep.failed() {
             self.bar.bar.set_sleep_failed(self.sleep.failed());

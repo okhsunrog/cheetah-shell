@@ -100,3 +100,20 @@ missing name once and uses the app initial as a placeholder. One background
 batch at a time resolves theme paths and decodes icons. Only owned RGBA
 pixels cross threads. The compositor builds the Slint images and marks
 the affected tiles dirty. SVGs are rasterized with a 192-pixel long edge.
+
+## Waiting for system transitions
+
+For Wi-Fi activation subscribe to the active connection's
+[StateChanged signal](https://networkmanager.pages.freedesktop.org/NetworkManager/NetworkManager/gdbus-org.freedesktop.NetworkManager.Connection.Active.html)
+before reading its state. Keep the 35-second timeout. The visible network
+list has its own refresh interval. Telemetry on visible Battery pages still
+samples powerd once a second when available.
+
+An explicit Sleep action starts the [manual sleep state machine](../src/sleep.rs).
+Service replies drive the external power check, panel wait and one logind
+request. The service checks panel progress at 40 ms intervals for at most
+three seconds while blanking. The compositor has no polling deadline for
+this. Power cancels a pending check. Recheck both the panel and power after
+opening D-Bus and before `SuspendWithFlags`. Failure restores the panel if
+necessary and is never retried automatically. Tests inject operation
+replies and never suspend the host.

@@ -24,7 +24,7 @@ easy to experiment with instead of freezing a complete reference UX.
   grabs, focus loss and one-shot activation with real clients. Honor
   exclusive zones on each edge and layer keyboard interactivity.
   Run a documented WLCS subset against the production Wayland server.
-- [ ] **Services.** Move interactive preference persistence, pin changes
+- [x] **Services.** Move interactive preference persistence, pin changes
   and application startup off the compositor thread. Preserve ordering,
   report failures and check shutdown. Keep UI objects on their owner thread.
 - [ ] **Gesture arbitration.** Model competing candidates, claims,
