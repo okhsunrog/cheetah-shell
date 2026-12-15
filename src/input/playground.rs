@@ -14,6 +14,8 @@ pub struct Playground {
     pressed: bool,
     title: String,
     parameter: usize,
+    pub rotation: crate::panel::Rotation,
+    pub(super) recorder: super::record::Recorder,
 }
 
 impl Playground {
@@ -28,10 +30,12 @@ impl Playground {
             pressed: false,
             title: String::new(),
             parameter: 0,
+            rotation: crate::panel::Rotation::Upright,
+            recorder: super::record::Recorder::Off,
         }
     }
 
-    fn at(&self, wall: Instant) -> Instant {
+    pub(super) fn at(&self, wall: Instant) -> Instant {
         if self.paused {
             self.motion
         } else {
@@ -44,6 +48,9 @@ impl Playground {
         self.rebase(wall);
         self.paused = paused;
         self.motion += delta;
+        if !delta.is_zero() {
+            self.add(self.motion, cheetah_shell::recording::Event::Tick);
+        }
         self.step_pending = true;
     }
 
@@ -108,6 +115,8 @@ impl ShellState {
         let Some(p) = &mut self.playground else {
             return false;
         };
+        use cheetah_shell::recording::{Event, Scene};
+        let t = p.at(wall);
         match key {
             F10 => p.parameter = (p.parameter + 1) % crate::gesture::Tuning::PARAMETERS.len(),
             F11 | F12 => {
@@ -123,6 +132,7 @@ impl ShellState {
                     F7 => {
                         p.paused = true;
                         p.motion += STEP;
+                        p.add(p.motion, Event::Tick);
                         p.step_pending = true;
                     }
                     _ => {
@@ -132,7 +142,16 @@ impl ShellState {
                 }
             }
             F1 | F2 | F3 | F4 | F5 => {
-                let t = p.at(wall);
+                p.add(
+                    t,
+                    Event::Scene(match key {
+                        F1 => Scene::Home,
+                        F2 => Scene::Drawer,
+                        F3 => Scene::Shade,
+                        F4 => Scene::Overview,
+                        _ => Scene::App,
+                    }),
+                );
                 self.cancel(t);
                 self.shade = Default::default();
                 self.drawer = Default::default();
@@ -147,6 +166,12 @@ impl ShellState {
                 }
             }
             _ => return false,
+        }
+        if matches!(key, F11 | F12) {
+            self.playground
+                .as_mut()
+                .unwrap()
+                .add(t, Event::Tune(self.wm.lift.tuning.values()));
         }
         self.requests.request(Reason::Shell);
         tracing::info!(?key, "playground");

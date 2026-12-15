@@ -3,9 +3,9 @@ pub mod arena;
 mod navigation;
 use arena::Kind;
 use cheetah_look::Spring;
+pub use cheetah_shell::tuning::Tuning;
 #[cfg(test)]
 use navigation::HOLD;
-pub use navigation::Tuning;
 use navigation::{Drag, Grab};
 use std::time::{Duration, Instant};
 

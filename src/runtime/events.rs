@@ -97,6 +97,7 @@ impl Compositor {
                 &mut self.backend,
                 &mut self.output.forced_rotation,
                 &mut self.bar,
+                &self.server,
             );
         }
         if std::mem::take(&mut self.shell.lock_requested)

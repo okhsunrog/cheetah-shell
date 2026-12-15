@@ -17,6 +17,15 @@ pub enum Rotation {
 }
 
 impl Rotation {
+    pub fn degrees(self) -> u16 {
+        match self {
+            Self::Upright => 0,
+            Self::Right => 90,
+            Self::Down => 180,
+            Self::Left => 270,
+        }
+    }
+
     pub fn transform(self) -> smithay::utils::Transform {
         use smithay::utils::Transform;
         match self {

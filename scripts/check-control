@@ -77,6 +77,7 @@ ctl scene app
 ctl advance 1000ms
 ctl tune hold-ms 130 | jq -e '.["hold-ms"] == 130'
 if ctl tune spring-rate NaN 2>/dev/null; then exit 1; fi
+ctl record start
 ctl touch down 0 720 3090
 ctl inspect gesture | jq -e '.state == "possible" and (.active|index("switch")!=null)'
 ctl advance 60ms
@@ -92,6 +93,15 @@ ctl touch up 0
 ctl inspect gesture | jq -e '.state == "completed" and .winner == "overview-hold"'
 ctl advance 1000ms
 ctl inspect | jq -e '.focus.active == null and .lift == 1'
+ctl record stop "$artifacts/overview-input.json"
+jq -e '.version == 1 and .tasks == 2 and .tuning[0] == 130 and .duration_us == 1210000
+    and (any(.samples[]; .us == 60000 and (.event|type) == "object" and .event.move != null))' "$artifacts/overview-input.json"
+ctl replay "$artifacts/overview-input.json" >"$artifacts/replay.json"
+jq -e '.view == "overview" and .lift == 1 and .row == 0 and .focus.contacts == 0' "$artifacts/replay.json"
+ctl inspect gesture | jq -e '.winner == "overview-hold" and .state == "completed"'
+# Validation must reject an unrelated command before replaying any prefix.
+jq '.samples += [{"us": 1210000, "event": "quit"}]' "$artifacts/overview-input.json" >"$artifacts/invalid-input.json"
+if ctl replay "$artifacts/invalid-input.json" 2>/dev/null; then exit 1; fi
 ctl inspect scene >"$artifacts/overview-scene.json"
 jq -e '(.cards | length) >= 1 and (.controls | length) >= 1' "$artifacts/overview-scene.json"
 ctl screenshot "$artifacts/overview.png"

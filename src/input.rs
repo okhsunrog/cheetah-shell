@@ -126,6 +126,7 @@ mod playground;
 pub use playground::Playground;
 
 mod recognition;
+mod record;
 mod release;
 mod target;
 use target::Target;
@@ -625,6 +626,7 @@ impl ShellState {
         if self.dark {
             return;
         }
+        self.record_touch(now, sample);
         if matches!(sample, Touch::Down(..) | Touch::Motion(..) | Touch::Up(_)) {
             self.router.touch_time_us = Some(us);
         }

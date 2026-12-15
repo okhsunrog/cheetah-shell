@@ -11,6 +11,7 @@ A Smithay compositor for the Pixel 7 Pro. The native session drives the DSI pane
 [Layout transactions](docs/0009-layout-transactions.md) coordinate fullscreen, rotation and keyboard insets across client commits.
 [Frame snapshots](docs/0006-frame-snapshots.md) describe how rendering and client input share geometry across display submissions.
 [Gesture ownership](docs/0013-input-routing.md) describes press targets, touch routing and cancellation.
+[Gesture replay](docs/0017-gesture-replay.md) records timed input from a test session or the nested playground.
 [Wayland access](docs/0015-wayland-access.md) lists connection roles and how to configure trusted layer clients.
 [Protocol checks](docs/0016-wayland-conformance.md) cover the WLCS subset and the controlled Wayland fixture.
 [Frame scheduling](docs/0007-frame-scheduler.md) describes how damage, presentation and callback deadlines determine when to submit a frame.

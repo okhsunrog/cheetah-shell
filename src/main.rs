@@ -2,7 +2,6 @@ mod accessibility;
 mod backend;
 mod battery;
 mod capture;
-mod control_path;
 mod display;
 #[cfg(feature = "phone")]
 mod dqe;
@@ -56,6 +55,7 @@ struct Options {
     native: bool,
     test_mode: bool,
     playground: bool,
+    record_input: Option<PathBuf>,
     fullscreen: bool,
     bench: bool,
     capture: Option<Capture>,
@@ -84,6 +84,18 @@ impl Options {
         if playground {
             args.next();
         }
+        let record_input = if args.peek().is_some_and(|s| s == "--record-input") {
+            ensure!(
+                playground && !test_mode,
+                "--record-input requires --playground"
+            );
+            args.next();
+            Some(PathBuf::from(
+                args.next().context("--record-input needs a new file")?,
+            ))
+        } else {
+            None
+        };
         let native = args.peek().is_some_and(|s| s == "--drm");
         ensure!(
             !(native && playground),
@@ -124,6 +136,7 @@ impl Options {
             native,
             test_mode,
             playground,
+            record_input,
             fullscreen,
             bench,
             capture,

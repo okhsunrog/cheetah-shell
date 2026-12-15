@@ -4,6 +4,7 @@ use super::{ClientEvent, KeyState, NamedKey, Reason, ShellState, Touch};
 use crate::wm::{Content, TaskId, View};
 use crate::{backend::Backend, panel::Rotation, server::Server};
 use anyhow::{Context, Result, bail, ensure};
+use cheetah_shell::recording::{Event, Recording, Scene};
 use smithay::{
     reexports::calloop::{LoopHandle, channel},
     utils::{Physical, Size},
@@ -22,6 +23,7 @@ use std::{
 };
 
 enum Reply {
+    Trace(Recording),
     Text(String),
     Pixels(Size<i32, Physical>, Vec<u8>),
 }
@@ -54,6 +56,10 @@ fn serve(stream: &mut UnixStream, tx: &channel::Sender<Request>) -> Result<bool>
     tx.send(Request { command, reply })
         .map_err(|_| anyhow::anyhow!("session ended"))?;
     match rx.recv()? {
+        Reply::Trace(trace) => {
+            serde_json::to_writer(&mut *stream, &trace)?;
+            writeln!(stream)?;
+        }
         Reply::Text(text) => writeln!(stream, "{text}")?,
         Reply::Pixels(size, pixels) => {
             let mut enc = png::Encoder::new(stream, size.w as u32, size.h as u32);
@@ -79,7 +85,7 @@ impl Control {
         start: Instant,
         display: String,
     ) -> Result<Self> {
-        let path = crate::control_path::socket()?;
+        let path = cheetah_shell::control_path::socket()?;
         let listener =
             UnixListener::bind(&path).with_context(|| format!("bind {}", path.display()))?;
         let incoming = Inbox::default();
@@ -125,15 +131,37 @@ impl Control {
         backend: &mut Backend,
         rotation: &mut Option<Rotation>,
         ui: &mut crate::shell_ui::ShellUi,
+        server: &Server,
     ) {
         let Some(req) = self.incoming.take() else {
             return;
         };
         let args: Vec<_> = req.command.split_ascii_whitespace().collect();
+        if args == ["record", "stop"] {
+            if self.pressed || self.fingers.contains(&true) {
+                let _ = req
+                    .reply
+                    .send(Reply::Text("ERR finish the active contact first".into()));
+                return;
+            }
+            let result = input.playground.as_mut().unwrap().stop(Instant::now());
+            let _ = req.reply.send(match result {
+                Ok(trace) => Reply::Trace(trace),
+                Err(e) => Reply::Text(format!("ERR {e}")),
+            });
+            return;
+        }
         match self.apply(&args, input, backend, rotation, ui) {
             Ok(()) => {
-                input.requests.request(Reason::Output);
+                let inspect = args.first() == Some(&"inspect") || args == ["tune"];
                 self.pending = Some(req);
+                if inspect {
+                    // Inspection must not manufacture a frame or alter damage history.
+                    let rotation = input.playground.as_ref().unwrap().rotation;
+                    self.finish(input, server, rotation, None, ui);
+                } else {
+                    input.requests.request(Reason::Output);
+                }
             }
             Err(err) => {
                 let _ = req.reply.send(Reply::Text(format!("ERR {err}")));
@@ -166,6 +194,19 @@ impl Control {
             ]
             | ["screenshot"]
             | ["quit"] => {}
+            ["cancel"] => {
+                self.fingers.fill(false);
+                self.pressed = false;
+                input.cancel(now);
+                input.playground.as_mut().unwrap().add(now, Event::Cancel);
+            }
+            ["record", "start"] => {
+                ensure!(
+                    !self.pressed && !self.fingers.contains(&true),
+                    "release touches first"
+                );
+                input.start_recording(now)?;
+            }
             ["tune"] => {}
             ["tune", "reset"] => input.wm.lift.tuning = Default::default(),
             ["tune", name, value] => input
@@ -201,9 +242,13 @@ impl Control {
             }
             ["pause"] | ["resume"] | ["advance", _] => {
                 let delta = if let ["advance", dt] = args {
-                    let ms = dt.strip_suffix("ms").unwrap_or(dt).parse::<u64>()?;
-                    ensure!(ms <= 60_000, "maximum step is 60000ms");
-                    Duration::from_millis(ms)
+                    let delta = if let Some(us) = dt.strip_suffix("us") {
+                        Duration::from_micros(us.parse()?)
+                    } else {
+                        Duration::from_millis(dt.strip_suffix("ms").unwrap_or(dt).parse()?)
+                    };
+                    ensure!(delta <= Duration::from_secs(60), "maximum step is 60000ms");
+                    delta
                 } else {
                     Duration::ZERO
                 };
@@ -212,6 +257,17 @@ impl Control {
                     .as_mut()
                     .unwrap()
                     .set_time(wall, args[0] != "resume", delta);
+            }
+            ["scene", "overview", index] => {
+                let index = index.parse::<usize>()?;
+                ensure!(index < input.wm.tasks().len(), "unknown overview row");
+                self.fingers.fill(false);
+                self.pressed = false;
+                input.cancel(now);
+                input.shade = Default::default();
+                input.drawer = Default::default();
+                input.cards = Default::default();
+                input.wm.lift.center_card(index, now);
             }
             ["scene", name] => {
                 let key = match *name {
@@ -228,6 +284,11 @@ impl Control {
                 input.playground_key(key, wall);
                 if *name == "settings" {
                     input.show_settings(now);
+                    input
+                        .playground
+                        .as_mut()
+                        .unwrap()
+                        .add(now, Event::Scene(Scene::Settings));
                 }
             }
             ["rotate", angle] => {
@@ -243,6 +304,11 @@ impl Control {
                 self.fingers.fill(false);
                 self.pressed = false;
                 *rotation = Some(r);
+                input
+                    .playground
+                    .as_mut()
+                    .unwrap()
+                    .add(now, Event::Rotate(angle.parse()?));
             }
             ["touch", op, rest @ ..] => {
                 ensure!(!self.pressed, "release pointer first");
@@ -279,21 +345,39 @@ impl Control {
                 match (*op, rest) {
                     ("move", [x, y]) => {
                         let [x, y] = point(x, y)?;
+                        input
+                            .playground
+                            .as_mut()
+                            .unwrap()
+                            .add(now, Event::Pointer([x, y]));
                         input.router.pointer = input.content(x, y);
                         input.motion(input.router.pointer, now);
                     }
                     ("down", []) if !self.pressed => {
                         self.pressed = true;
+                        let [l, t, w, h] = input.viewport;
+                        let [x, y] = input.router.pointer;
+                        input.playground.as_mut().unwrap().add(
+                            now,
+                            Event::Pointer([(x * w + l).clamp(0., 1.), (y * h + t).clamp(0., 1.)]),
+                        );
+                        input.playground.as_mut().unwrap().add(now, Event::Press);
                         input.down(input.router.pointer, now);
                     }
                     ("up", []) if self.pressed => {
                         self.pressed = false;
+                        input.playground.as_mut().unwrap().add(now, Event::Release);
                         input.up(now);
                     }
-                    ("scroll", [dy]) if input.over_app(input.router.pointer) => input
-                        .router
-                        .client_events
-                        .push(ClientEvent::Scroll(dy.parse::<i16>()?)),
+                    ("scroll", [dy]) if input.over_app(input.router.pointer) => {
+                        let amount = dy.parse::<i16>()?;
+                        input
+                            .playground
+                            .as_mut()
+                            .unwrap()
+                            .add(now, Event::Scroll(amount));
+                        input.router.client_events.push(ClientEvent::Scroll(amount));
+                    }
                     _ => bail!("invalid pointer command or target"),
                 }
             }
@@ -305,6 +389,13 @@ impl Control {
                 }
             }
             _ => bail!("unknown command, see cheetahctl --help"),
+        }
+        if matches!(args, ["tune", _, ..]) {
+            input
+                .playground
+                .as_mut()
+                .unwrap()
+                .add(now, Event::Tune(input.wm.lift.tuning.values()));
         }
         Ok(())
     }
@@ -336,6 +427,7 @@ impl Control {
                 "keyboard":server.seat_handle.get_keyboard().unwrap().current_focus().as_ref().and_then(crate::server::app_id),
                 "contacts":self.fingers.iter().filter(|v|**v).count(),
                 "client_contacts":server.client_contacts(),
+                "pointer_down":self.pressed,
             });
             let view = match input.wm.view() {
                 View::Home => "home",
@@ -399,11 +491,12 @@ impl Control {
                 focus
             } else {
                 serde_json::json!({
-                    "width":size.w,"height":size.h,"rotation":match rotation{Rotation::Upright=>0,Rotation::Right=>90,Rotation::Down=>180,Rotation::Left=>270},
+                    "width":size.w,"height":size.h,"rotation":rotation.degrees(),
                     "view":view,"focus":focus,"paused":!input.motion_running(),"tasks":input.wm.tasks().len(),
                     "settings":input.settings_active(),"fullscreen":input.immersive,
                     "lift":input.wm.lift.progress,"row":input.wm.lift.row,"drawer":input.drawer.position,"shade":input.shade.position,
-                    "wayland_display":self.display
+                    "wayland_display":self.display,
+                    "recording":input.playground.as_ref().is_some_and(super::Playground::capturing)
                 })
             };
             Reply::Text(state.to_string())

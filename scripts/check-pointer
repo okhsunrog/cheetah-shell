@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 artifacts=${1:?usage: scripts/check-pointer ARTIFACT_DIRECTORY}
 mkdir -p "$artifacts"
 artifacts=$(realpath "$artifacts")
-cargo build --locked --bin cheetah-shell --example frame-client --example test-pointer --example test-settings
+cargo build --locked --bin cheetah-shell --bin cheetahctl --example frame-client --example test-pointer --example test-settings
 target=$(cargo metadata --no-deps --format-version 1 | jq -r .target_directory)
 runtime=$(mktemp -d "${TMPDIR:-${XDG_RUNTIME_DIR:?}}/cp.XXXXXXXX")
 export XDG_RUNTIME_DIR=$runtime SWAYSOCK=$runtime/ipc
@@ -81,7 +81,11 @@ kill -0 "$audio_pid" || { cat "$artifacts/audio.log" >&2; exit 1; }
 if [[ ${2:-} == system ]]; then
     export CHEETAH_COVER=1 CHEETAH_NOTIFICATIONS=1
 fi
-"$target/debug/cheetah-shell" -- "$target/debug/examples/frame-client" --pair >"$artifacts/shell.log" 2>&1 &
+if [[ ${2:-} == playground ]]; then
+    "$target/debug/cheetah-shell" --playground --record-input "$runtime/trace.json" -- "$target/debug/examples/frame-client" --pair >"$artifacts/shell.log" 2>&1 &
+else
+    "$target/debug/cheetah-shell" -- "$target/debug/examples/frame-client" --pair >"$artifacts/shell.log" 2>&1 &
+fi
 shell_pid=$!
 # Wait for the mapped client, then for each expected transition. Sampling
 # the captured host pixels avoids guessing startup or animation durations.
@@ -119,6 +123,40 @@ await_frame() {
     echo "$name: unexpected output pixel $pixel" >&2
     return 1
 }
+if [[ ${2:-} == playground ]]; then
+    await_frame opened blue 14,96
+    wtype -s 150 -k F10 -s 80 -k F12 -s 100
+    swaymsg -t get_tree | jq -r "..|objects|select(.focused? == true)|.name" >"$artifacts/title.txt"
+    printf '%s\n' '200 787' press '200 514' >&3
+    await_frame raised pill 189,115
+    echo release >&3
+    sleep .15
+    swaymsg '[title="^Cheetah"] kill' >/dev/null
+    for ((i=0;i<200;i++)); do
+        kill -0 "$shell_pid" 2>/dev/null || break
+        sleep .03
+    done
+    if kill -0 "$shell_pid" 2>/dev/null; then echo "playground did not close" >&2; exit 1; fi
+    wait "$shell_pid"
+    shell_pid=
+    cp "$runtime/trace.json" "$artifacts/trace.json"
+    jq -e '.scene == "app" and .tasks == 2 and .tuning[1] > 36
+        and .duration_us >= 110000 and (.samples | length) >= 3' "$artifacts/trace.json"
+    "$target/debug/cheetah-shell" --test-mode -- "$target/debug/examples/frame-client" --pair >"$artifacts/replay.log" 2>&1 &
+    shell_pid=$!
+    ctl() { "$target/debug/cheetahctl" "$@"; }
+    for ((i=0;i<400;i++)); do
+        if [[ -S $runtime/cheetah-test.sock ]] && ctl inspect | jq -e '.tasks==2' >/dev/null; then break; fi
+        sleep .03
+    done
+    ctl replay "$artifacts/trace.json" >"$artifacts/replayed.json"
+    ctl advance 1000ms | jq -e '.view == "overview" and .lift == 1 and .focus.contacts == 0'
+    ctl quit >/dev/null
+    wait "$shell_pid"
+    shell_pid=
+    echo 'Nested finger replayed on an independent headless display.'
+    exit 0
+fi
 if [[ ${2:-} == system ]]; then
     for ((i=0;i<150;i++)); do
         if busctl --user status org.freedesktop.Notifications >/dev/null 2>&1; then break; fi

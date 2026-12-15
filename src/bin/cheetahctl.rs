@@ -1,6 +1,7 @@
 //! One local request per connection. Only the CLI sees screenshot paths.
-#[path = "../control_path.rs"]
-mod control_path;
+use cheetah_shell::control_path;
+#[path = "cheetahctl/replay.rs"]
+mod replay;
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     io::{Read, Write},
@@ -16,9 +17,10 @@ const HELP: &str = "cheetahctl (requires cheetah-shell --test-mode)
   rotate 0|90|180|270
   status HH:MM PERCENT | status system
   tune [reset | NAME NUMBER]
-  touch down|move SLOT X Y | touch up SLOT | touch cancel
+  touch down|move SLOT X Y | touch up SLOT | cancel
   pointer move X Y | pointer down|up | pointer scroll DY
   key EVDEV_CODE                  press and release
+  record start | record stop FILE.json | replay FILE.json
   screenshot FILE.png | quit
 Coordinates are physical pixels in the current orientation.";
 
@@ -32,20 +34,55 @@ fn main() -> Result<()> {
         println!("{HELP}");
         return Ok(());
     }
+    if command == "replay" {
+        let path = args.next().context("missing recording path")?;
+        ensure!(args.next().is_none(), "expected a single recording");
+        let state = replay::play(std::path::Path::new(&path))?;
+        println!("{state}");
+        return Ok(());
+    }
     let mut request = command
         .into_string()
         .map_err(|_| anyhow::anyhow!("invalid command"))?;
-    let output = if request == "screenshot" {
-        let path = args.next().context("missing output file")?;
+    let mut output = None;
+    if request == "record" {
+        let op = args.next().context("expected start or stop")?;
+        ensure!(op == "start" || op == "stop", "expected start or stop");
+        request.push(' ');
+        request.push_str(op.to_str().unwrap());
+        if op == "stop" {
+            output = Some(args.next().context("missing recording path")?);
+        }
+        ensure!(args.next().is_none(), "unexpected record argument");
+    } else if request == "screenshot" {
+        output = Some(args.next().context("missing output file")?);
         ensure!(args.next().is_none(), "expected a single output file");
-        Some(path)
     } else {
         for arg in args {
             request.push(' ');
             request.push_str(arg.to_str().context("invalid argument")?);
         }
-        None
-    };
+    }
+    let response = send(&request)?;
+    if let Some(path) = output {
+        if request == "screenshot" {
+            ensure!(
+                response.starts_with(b"\x89PNG\r\n\x1a\n") && response.ends_with(b"IEND\xaeB`\x82"),
+                "incomplete PNG"
+            );
+        } else {
+            let recording: cheetah_shell::recording::Recording = serde_json::from_slice(&response)?;
+            recording.validate()?;
+        }
+        std::fs::write(path, response)?;
+    } else {
+        ensure!(response.ends_with(b"\n"), "incomplete reply");
+        std::io::stdout().write_all(&response)?;
+    }
+    Ok(())
+}
+
+fn send(request: &str) -> Result<Vec<u8>> {
     ensure!(
         !request.contains(['\n', '\r']) && request.len() < 256,
         "invalid command"
@@ -64,15 +101,5 @@ fn main() -> Result<()> {
     if let Some(error) = response.strip_prefix(b"ERR ") {
         bail!("{}", String::from_utf8_lossy(error))
     }
-    if let Some(path) = output {
-        ensure!(
-            response.starts_with(b"\x89PNG\r\n\x1a\n") && response.ends_with(b"IEND\xaeB`\x82"),
-            "incomplete PNG"
-        );
-        std::fs::write(path, response)?;
-    } else {
-        ensure!(response.ends_with(b"\n"), "incomplete reply");
-        std::io::stdout().write_all(&response)?;
-    }
-    Ok(())
+    Ok(response)
 }

@@ -769,6 +769,7 @@ dependencies = [
  "png",
  "proptest",
  "pulsectl-rs",
+ "serde",
  "serde_json",
  "slint",
  "slint-build",

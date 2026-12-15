@@ -66,6 +66,7 @@ pub struct Compositor {
     frames: presentation::DisplayedScene,
     output: OutputState,
     probes: probes::Probes,
+    record_input: Option<std::path::PathBuf>,
     scene: scene::Scene,
     bar: shell_ui::ShellUi,
     backend: backend::Backend,
@@ -83,6 +84,7 @@ impl Compositor {
             capture,
             command,
             playground,
+            record_input,
             test_mode,
         } = options;
         let attributes = Window::default_attributes()
@@ -234,7 +236,11 @@ impl Compositor {
         let mut shell = ShellState::new(wake_screen);
         shell.frames = Some(frames.clone());
         if playground {
-            shell.playground = Some(input::Playground::new(Instant::now()));
+            let mut session = input::Playground::new(Instant::now());
+            if record_input.is_some() {
+                session.arm();
+            }
+            shell.playground = Some(session);
             tracing::info!(
                 "F1 Home · F2 Drawer · F3 Shade · F4 Overview · F5 App · F6 Pause/resume · F7 Step · F8 Slow/normal · F10 Parameter · F11/F12 −/+"
             );
@@ -276,6 +282,7 @@ impl Compositor {
             scheduler,
             frames,
             output,
+            record_input,
             probes: probes::Probes::new(test_mode, bench, capture),
             scene,
             bar,
@@ -319,6 +326,24 @@ impl Compositor {
             if self.probes.done() {
                 break;
             }
+        }
+        if let Some(path) = self.record_input {
+            use std::os::unix::fs::OpenOptionsExt;
+            let trace = self
+                .shell
+                .playground
+                .as_mut()
+                .unwrap()
+                .stop(Instant::now())?;
+            let file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&path)?;
+            let mut writer = std::io::BufWriter::new(file);
+            serde_json::to_writer(&mut writer, &trace)?;
+            std::io::Write::flush(&mut writer)?;
+            tracing::info!(?path, events = trace.samples.len(), "wrote input recording");
         }
         Ok(())
     }

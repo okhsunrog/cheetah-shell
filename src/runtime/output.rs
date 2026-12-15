@@ -196,6 +196,9 @@ impl Compositor {
         let changed = size != output.size || rotation != output.rotation;
         output.size = size;
         output.rotation = rotation;
+        if let Some(p) = &mut self.shell.playground {
+            p.rotation = rotation;
+        }
         let panel = output.panel(self.session.beside_camera);
         let rescaled =
             output.wayland.current_scale().fractional_scale() != panel.pixels_per_logical;
