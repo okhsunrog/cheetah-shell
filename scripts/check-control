@@ -18,7 +18,7 @@ cleanup(){
 }
 trap cleanup EXIT
 ctl(){ "$target/cheetahctl" "$@"; }
-for i in {1..300}; do
+for _ in {1..300}; do
     kill -0 "$pid" || { tail "$artifacts/session.log"; exit 1; }
     if [[ -S $runtime/cheetah-test.sock ]] && ctl inspect | jq -e '.tasks == 2' >/dev/null; then break; fi
     sleep .05
@@ -130,7 +130,7 @@ settings=$(jq '.tasks[2].id' "$artifacts/before.json")
 ctl activate "$second"
 ctl advance 1000ms | jq -e --argjson id "$second" '.focus.task_id == $id'
 ctl close "$first"
-for i in {1..50}; do
+for _ in {1..50}; do
     ctl inspect tasks >"$artifacts/after.json"
     if jq -e '.tasks | length == 2' "$artifacts/after.json" >/dev/null; then break; fi
 done
@@ -157,7 +157,7 @@ fi
 # traffic and a paused animation clock, the layout timer must wake the loop.
 "$target/cheetah-shell" --test-mode -- "$target/examples/frame-client" --levels --stall-resize >"$artifacts/stall.log" 2>&1 &
 pid=$!
-for i in {1..300}; do
+for _ in {1..300}; do
     kill -0 "$pid" || { tail "$artifacts/stall.log"; exit 1; }
     if [[ -S $runtime/cheetah-test.sock ]] && ctl inspect | jq -e '.fullscreen' >/dev/null; then break; fi
     sleep .05

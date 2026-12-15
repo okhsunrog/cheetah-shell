@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# End-to-end local acceptance. No DRM master, mobile deployment or system service.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+artifacts=${1:?usage: scripts/check-host ARTIFACT_DIRECTORY}
+mkdir -p "$artifacts"
+artifacts=$(realpath "$artifacts")
+summary="$artifacts/summary.log"
+: >"$summary"
+scratch=$(mktemp -d "${TMPDIR:-${XDG_RUNTIME_DIR:?}}/host.XXXXXXXX")
+trap 'rm -rf "$scratch"' EXIT
+export PROPTEST_CASES=${PROPTEST_CASES:-4096}
+export CHEETAH_CHECK_RESTARTS=${CHEETAH_CHECK_RESTARTS:-2}
+export CHEETAH_TEST_OSK=${CHEETAH_TEST_OSK:-$(command -v squeekboard || true)}
+unset CHEETAH_COVER CHEETAH_NOTIFICATIONS CHEETAH_TRACE_FRAMES CHEETAH_UNCACHED_SCROLL
+unset CHEETAH_BACK_KEY WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY SWAYSOCK
+# Make even an uninvolved library fail closed if it tries to auto-connect.
+export DBUS_SYSTEM_BUS_ADDRESS="unix:path=$scratch/unused"
+export DBUS_SESSION_BUS_ADDRESS="$DBUS_SYSTEM_BUS_ADDRESS"
+export PULSE_SERVER="unix:$scratch/unused-pulse"
+export GIO_USE_VFS=local GSETTINGS_BACKEND=memory NO_AT_BRIDGE=1
+export XDG_RUNTIME_DIR="$scratch" XDG_CONFIG_HOME="$scratch/config" XDG_CACHE_HOME="$scratch/cache"
+
+report() { printf '%s\n' "$*" | tee -a "$summary"; }
+check() {
+    local name=$1 started=$SECONDS
+    shift
+    printf '%-25s' "$name"
+    if "$@" >"$artifacts/$name.log" 2>&1; then
+        printf 'ok (%ds)\n' "$((SECONDS-started))"
+        printf '%s ok (%ds)\n' "$name" "$((SECONDS-started))" >>"$summary"
+        grep -E 'test result:|\[  PASSED  \]|verified\.|frame check passed' "$artifacts/$name.log" >>"$summary" || true
+    else
+        local code=$?
+        printf 'failed\n'
+        report "See $artifacts/$name.log"
+        tail -n 40 "$artifacts/$name.log" >&2
+        exit "$code"
+    fi
+}
+private() {
+    # Expand the bus address in the child created by dbus-run-session.
+    # shellcheck disable=SC2016
+    dbus-run-session -- bash -ec '
+        export CHEETAH_PRIVATE_TEST_BUS=1 DBUS_SYSTEM_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS"
+        exec "$@"
+    ' cheetah-private "$@"
+}
+isolated_test() {
+    local name=$1 binary=$2 path=$3
+    check "$name" private cargo test --locked --features phone --bin "$binary" -- --ignored --exact "$path" --nocapture
+    grep -q 'test result: ok. 1 passed' "$artifacts/$name.log" || { report "Test was not run: $path"; exit 1; }
+}
+
+report "Property cases per test $PROPTEST_CASES. Restart checks $CHEETAH_CHECK_RESTARTS."
+check script-lint shellcheck scripts/check-{host,package,pointer,desktop,wlcs,diagnostics,control}
+check format cargo fmt --check
+check lint cargo clippy --locked --all-targets -- -D warnings
+check lint-phone cargo clippy --locked --all-targets --features phone -- -D warnings
+check desktop-tests cargo test --locked --lib --bins
+check phone-tests cargo test --locked --lib --bins --features phone
+check alt-left env CHEETAH_BACK_KEY=Alt+Left cargo test --locked --features phone --bin cheetah-shell server::fixture::popups
+isolated_test service-bus cheetah-shell services::tests::reuse_and_reconnect
+isolated_test service-logind cheetah-shell runtime::locker::tests::private_logind_routes_only_this_sessions_lock
+isolated_test service-network cheetah-shell wifi::tests::private_manager_completes_activation_by_signal_without_polling
+isolated_test service-power cheetah-powerd tests::private_bus_policy_roundtrip
+isolated_test protected-output cheetah-shell render::tests::protected_output_clears_the_entire_previous_image
+if [[ -n $CHEETAH_TEST_OSK ]]; then
+    isolated_test keyboard cheetah-shell server::fixture::access::real_keyboard_binds_private_globals_without_a_display_socket
+else
+    report 'Keyboard skipped. Set CHEETAH_TEST_OSK to a Squeekboard executable.'
+fi
+if [[ -z ${CHEETAH_TEST_RENDER_NODE:-} ]]; then
+    for node in /dev/dri/renderD*; do
+        if [[ -c $node && -r $node ]]; then export CHEETAH_TEST_RENDER_NODE="$node"; break; fi
+    done
+fi
+if [[ -n ${CHEETAH_TEST_RENDER_NODE:-} ]]; then
+    isolated_test render-node cheetah-shell phone::fence::tests::read_exported_sync_file
+else
+    report 'sync_file skipped. No readable local render node.'
+fi
+
+check control private scripts/check-control "$artifacts/control"
+check diagnostics private scripts/check-diagnostics "$artifacts/diagnostics"
+check wlcs private scripts/check-wlcs "$artifacts/wlcs"
+for degrees in 0 90 180 270; do
+    for policy in reserved edge; do
+        stage="weston-$degrees-$policy"
+        check "$stage" private scripts/check-desktop "$artifacts/$stage" "$degrees" "$policy"
+    done
+done
+check pointer scripts/check-pointer "$artifacts/pointer"
+check system scripts/check-pointer "$artifacts/system" system
+check playground scripts/check-pointer "$artifacts/playground" playground
+report "Host acceptance passed. Results in $artifacts"

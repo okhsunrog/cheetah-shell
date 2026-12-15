@@ -18,7 +18,7 @@ cleanup(){
 }
 trap cleanup EXIT
 ctl(){ "$target/cheetahctl" "$@"; }
-for i in {1..300}; do
+for _ in {1..300}; do
     kill -0 "$pid" || { tail "$artifacts/session.log" >&2; exit 1; }
     if [[ -S $runtime/cheetah-test.sock ]] && ctl inspect | jq -e '.tasks == 1' >/dev/null; then break; fi
     sleep .05

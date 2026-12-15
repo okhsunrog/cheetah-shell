@@ -82,7 +82,7 @@ if [[ ${2:-} == system ]]; then
     export CHEETAH_COVER=1 CHEETAH_NOTIFICATIONS=1
 fi
 if [[ ${2:-} == playground ]]; then
-    "$target/debug/cheetah-shell" --playground --record-input "$runtime/trace.json" -- "$target/debug/examples/frame-client" --pair >"$artifacts/shell.log" 2>&1 &
+    CHEETAH_TRACE_FRAMES=1 "$target/debug/cheetah-shell" --playground --record-input "$runtime/trace.json" -- "$target/debug/examples/frame-client" --pair >"$artifacts/shell.log" 2>&1 &
 else
     "$target/debug/cheetah-shell" -- "$target/debug/examples/frame-client" --pair >"$artifacts/shell.log" 2>&1 &
 fi
@@ -150,6 +150,7 @@ if [[ ${2:-} == playground ]]; then
     if kill -0 "$shell_pid" 2>/dev/null; then echo "playground did not close" >&2; exit 1; fi
     wait "$shell_pid"
     shell_pid=
+    "$target/debug/cheetahctl" timeline "$artifacts/frames.html" --log "$artifacts/shell.log"
     cp "$runtime/trace.json" "$artifacts/trace.json"
     jq -e '.scene == "app" and .tasks == 2 and .tuning[1] > 36
         and .duration_us >= 110000 and (.samples | length) >= 3' "$artifacts/trace.json"

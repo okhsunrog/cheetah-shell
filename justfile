@@ -24,3 +24,7 @@ playground:
 test-mode:
     cargo build --locked --example frame-client --bin cheetah-shell --bin cheetahctl
     target_dir=$(cargo metadata --no-deps --format-version 1 | jq -r .target_directory); "$target_dir/debug/cheetah-shell" --test-mode -- "$target_dir/debug/examples/frame-client" --pair
+
+# Local acceptance for the composition, protocol and service layers.
+check-host artifacts:
+    scripts/check-host "{{artifacts}}"

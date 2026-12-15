@@ -20,7 +20,8 @@ export CHEETAH_WLCS_BINARY="$target/debug/cheetah-shell"
 export CHEETAH_WLCS_LOG="$artifacts/servers.log"
 unset WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY
 runner=$(pkg-config --variable=test_runner wlcs)
-cc -std=c11 -shared -fPIC -Wall -Wextra -Werror $(pkg-config --cflags wlcs) scripts/wlcs.c -o "$runtime/cheetah.so"
+read -r -a wlcs_flags <<<"$(pkg-config --cflags wlcs)"
+cc -std=c11 -shared -fPIC -Wall -Wextra -Werror "${wlcs_flags[@]}" scripts/wlcs.c -o "$runtime/cheetah.so"
 set -f
 tests=(
     WlOutputTest.*

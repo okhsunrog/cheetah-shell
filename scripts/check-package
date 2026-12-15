@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Verify installed Nix binaries independently of Cargo's development artifacts.
+set -euo pipefail
+script=$(realpath "$0")
+cd "$(dirname "$script")/.."
+package=$(realpath "${1:?usage: scripts/check-package PACKAGE ARTIFACT_DIRECTORY [AARCH64_MESA]}")
+artifacts=${2:?expected artifact directory}
+mkdir -p "$artifacts"
+artifacts=$(realpath "$artifacts")
+mesa=${3:-}
+if [[ ${CHEETAH_PACKAGE_BUS:-} != isolated ]]; then
+    # shellcheck disable=SC2016
+    exec dbus-run-session -- bash -ec '
+        export CHEETAH_PACKAGE_BUS=isolated DBUS_SYSTEM_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS"
+        exec "$@"
+    ' cheetah-package "$script" "$package" "$artifacts" "$mesa"
+fi
+runtime=$(mktemp -d "${TMPDIR:-${XDG_RUNTIME_DIR:?}}/package.XXXXXXXX")
+pid=
+cleanup() {
+    if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" || true; fi
+    rm -rf "$runtime"
+}
+trap cleanup EXIT
+export XDG_RUNTIME_DIR="$runtime" XDG_CONFIG_HOME="$runtime/config" XDG_CACHE_HOME="$runtime/cache"
+export XDG_DATA_HOME="$runtime/apps" XDG_DATA_DIRS="$runtime/apps"
+export GIO_USE_VFS=local GSETTINGS_BACKEND=memory NO_AT_BRIDGE=1
+export CHEETAH_TRACE_FRAMES=1 PULSE_SERVER="unix:$runtime/no-pulse"
+unset WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY SWAYSOCK LD_LIBRARY_PATH CHEETAH_COVER
+mkdir -p "$runtime/apps"
+bin="$package/bin"
+server=("$bin/cheetah-shell")
+client=("$bin/cheetahctl")
+if [[ -n $mesa ]]; then
+    machine=AArch64
+    vendor="$mesa/share/glvnd/egl_vendor.d/50_mesa.json"
+    [[ -s $vendor ]]
+    # Match the wrapper's target libraries without requiring binfmt_misc.
+    libs=$(nix eval --offline --raw .#devShells.aarch64-linux.default.LD_LIBRARY_PATH)
+    server=(qemu-aarch64 -E "LD_LIBRARY_PATH=$libs" -E "__EGL_VENDOR_LIBRARY_FILENAMES=$vendor"
+        -E "LIBGL_DRIVERS_PATH=$mesa/lib/dri" -E LIBGL_ALWAYS_SOFTWARE=true
+        -E GALLIUM_DRIVER=llvmpipe -E LP_NUM_THREADS=3 -E EGL_PLATFORM=surfaceless
+        "$bin/.cheetah-shell-wrapped")
+    client=(qemu-aarch64 "$bin/cheetahctl")
+else
+    case "$(uname -m)" in
+        x86_64) machine=X86-64 ;;
+        aarch64) machine=AArch64 ;;
+        *) echo "Unsupported native host" >&2; exit 1 ;;
+    esac
+fi
+: >"$artifacts/elf.txt"
+for program in .cheetah-shell-wrapped cheetahctl cheetah-powerd; do
+    LC_ALL=C readelf -h "$bin/$program" >"$artifacts/$program.elf"
+    grep -F "$machine" "$artifacts/$program.elf" >>"$artifacts/elf.txt"
+done
+ctl() { "${client[@]}" "$@"; }
+ctl --help >"$artifacts/help.txt"
+# These flags must conflict in option parsing, before any output is opened.
+if CHEETAH_DRM_DEVICE="$runtime/no-device" timeout 30s "${server[@]}" --test-mode --drm >"$artifacts/incompatible.log" 2>&1; then exit 1; fi
+grep -q 'playground requires the nested backend' "$artifacts/incompatible.log"
+"${server[@]}" --test-mode >"$artifacts/session.log" 2>&1 &
+pid=$!
+for ((i=0;i<6000;i++)); do
+    [[ -S $runtime/cheetah-test.sock ]] && break
+    kill -0 "$pid" || { tail "$artifacts/session.log" >&2; exit 1; }
+    sleep .1
+done
+ctl pause | jq -e '.tasks==0 and .view=="home" and .paused'
+ctl status 09:41 52 >"$artifacts/home.json"
+ctl screenshot "$artifacts/home.png"
+ctl scene settings >/dev/null
+ctl advance 1000ms | jq -e '.settings'
+ctl inspect scene >"$artifacts/scene.json"
+ctl inspect hit 120 700 | jq -e '.target=="settings" and .candidate==null'
+ctl screenshot "$artifacts/settings.png"
+ctl rotate 90 | jq -e '.width==3120'
+ctl screenshot "$artifacts/landscape.png"
+ctl timeline "$artifacts/frames.html"
+ctl quit >/dev/null
+wait "$pid"
+pid=
+[[ $(magick identify -format '%wx%h' "$artifacts/settings.png") == 1440x3120 ]]
+[[ $(magick identify -format '%wx%h' "$artifacts/landscape.png") == 3120x1440 ]]
+if cmp -s "$artifacts/home.png" "$artifacts/settings.png"; then exit 1; fi
+echo "Package, test socket, Settings and rotated output verified for $machine."
