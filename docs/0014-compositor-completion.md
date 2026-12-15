@@ -8,29 +8,41 @@ outputs.
 
 ## Host work
 
-- [ ] **Wayland clients.** Assign access when accepting a connection. Keep
-  the internal editor and keyboard separate from desktop clients. Support
-  restricted connections via security-context-v1. Check advertised globals
-  and listener lifetime with real Wayland clients.
-- [ ] **Protocol and seat.** Separate protocol adapters from window
-  topology, geometry and input delivery. Exercise mapping, transient
-  dialogs, popup grabs, focus loss, activation and the lock boundary with
-  the display server. A stale event must never target a replacement task.
-- [ ] **Frame lifecycle.** Audit which committed surfaces a frame uses.
-  Check callbacks, presentation, input-only changes, lock frames and
-  delayed or rejected output. Exercise hidden commits, viewport and
-  subsurface changes, layout deadlines and display invalidation.
+Use the December 14 review as the scope. The tests protect invariants and
+agreed behavior. Keep the undecided parts of gesture physics and appearance
+easy to experiment with instead of freezing a complete reference UX.
+
+- [ ] **Wayland clients.** Assign capabilities on connection. Only designated
+  private clients can create layers, lock the session or inject keyboard
+  input. Support security-context-v1 with no nesting. Test real registries
+  and listener lifetime.
+- [ ] **Session lock.** Confirm a protected frame only on completion.
+  After locker loss stay protected, revoke input and allow a fresh trusted
+  instance to recover. Keep the optional swipe cover independent.
+- [ ] **Protocol and seat.** Separate protocol adapters from topology,
+  geometry and input delivery. Exercise mapping, transient dialogs, popup
+  grabs, focus loss and one-shot activation with real clients. Honor
+  exclusive zones on each edge and layer keyboard interactivity.
+  Run a documented WLCS subset against the production Wayland server.
 - [ ] **Services.** Move interactive preference persistence, pin changes
   and application startup off the compositor thread. Preserve ordering,
   report failures and check shutdown. Keep UI objects on their owner thread.
-- [ ] **Reproduction and inspection.** Make input and timing regressions
-  reproducible with a standalone test display. Expose useful scheduling
-  and presentation evidence without enabling control on the native session.
-  Prefer assertions about invariants over prescribing animation curves.
+- [ ] **Gesture arbitration.** Model competing candidates, claims,
+  cancellation and handoff for client Back, deferred taps, system
+  navigation, card dismissal, sheets, paging and sliders. Test conflicts
+  and cancellation in addition to the happy paths.
+- [ ] **Frame lifecycle.** Separate scene building from rendering. Audit
+  which committed surfaces a frame uses. Check callbacks, presentation,
+  input-only changes, lock frames and delayed or rejected output. Exercise
+  hidden commits, viewport and subsurface changes and layout deadlines.
+- [ ] **Reproduction and inspection.** Expose surface trees, hit regions,
+  damage and timing evidence. Record and replay timed input in test mode,
+  excluding text, keys and buffers. Support tuning gesture physics in a
+  running test session. Keep test control out of the native session.
 - [ ] **Acceptance.** Provide one host entry point for formatting, lint,
   both feature sets, isolated service tests and graphical checks. Verify
-  the packaged ARM64 binaries, document measurable limits and audit
-  remaining production paths.
+  the packaged ARM64 binaries, document measurable limits and repeat
+  the architecture review against the resulting code.
 
 ## Existing foundations
 
