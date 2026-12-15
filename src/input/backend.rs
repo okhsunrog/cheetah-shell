@@ -1,0 +1,217 @@
+//! Translate libinput and winit events into one shell input path.
+use super::{ButtonState, KeyState, NamedKey, Reason, ShellEvent, ShellState, Touch};
+use crate::focus::KeyboardTarget;
+use smithay::{
+    backend::{
+        input::{
+            AbsolutePositionEvent, Event, InputBackend, InputEvent, KeyboardKeyEvent,
+            PointerButtonEvent, TouchEvent,
+        },
+        winit::WinitEvent,
+    },
+    reexports::winit::keyboard::Key,
+    utils::{Clock, Monotonic},
+};
+use std::time::{Duration, Instant};
+
+// Both Smithay backends timestamp input on CLOCK_MONOTONIC. libinput can
+// deliver a whole batch after rendering a frame. Preserve the finger's timing.
+pub(crate) fn event_instant(time_us: u64) -> Instant {
+    let now = Instant::now();
+    let age = Clock::<Monotonic>::new()
+        .now()
+        .as_micros()
+        .saturating_sub(time_us);
+    now.checked_sub(Duration::from_micros(age)).unwrap_or(now)
+}
+
+impl ShellState {
+    fn touch_input<B: InputBackend>(&mut self, event: InputEvent<B>) {
+        let (sample, us) = match event {
+            InputEvent::TouchDown { event } => (
+                Touch::Down(
+                    event.slot(),
+                    [event.x_transformed(1), event.y_transformed(1)],
+                ),
+                event.time(),
+            ),
+            InputEvent::TouchMotion { event } => (
+                Touch::Motion(
+                    event.slot(),
+                    [event.x_transformed(1), event.y_transformed(1)],
+                ),
+                event.time(),
+            ),
+            InputEvent::TouchUp { event } => (Touch::Up(event.slot()), event.time()),
+            InputEvent::TouchCancel { event } => (Touch::Cancel, event.time()),
+            InputEvent::TouchFrame { .. } => (Touch::Frame, 0),
+            _ => return,
+        };
+        let now = if matches!(sample, Touch::Frame) {
+            Instant::now()
+        } else {
+            event_instant(us)
+        };
+        self.touch(sample, us, self.motion_time(now));
+    }
+    #[cfg(feature = "phone")]
+    pub fn hardware(
+        &mut self,
+        event: InputEvent<smithay::backend::libinput::LibinputInputBackend>,
+    ) {
+        self.router.activity = true;
+        if let InputEvent::Keyboard { event } = event {
+            let code = event.key_code().raw();
+            if (122..=124).contains(&code) {
+                if code == 124 {
+                    if event.state() == KeyState::Pressed {
+                        self.router.volume_key = None;
+                        self.router.power_toggle = !self.router.power_toggle;
+                    }
+                } else {
+                    let step = if code == 122 { -1 } else { 1 };
+                    if event.state() == KeyState::Pressed {
+                        let now = Instant::now();
+                        self.router.events.push(ShellEvent::Volume(step));
+                        // Stop even if a device disappears without a release.
+                        self.router.volume_key = Some((
+                            step,
+                            now + Duration::from_millis(400),
+                            now + Duration::from_secs(3),
+                        ));
+                    } else if self.router.volume_key.is_some_and(|(s, _, _)| s == step) {
+                        self.router.volume_key = None;
+                    }
+                }
+                return;
+            }
+            self.forward_key(event.key_code(), event.state(), event.time_msec());
+        } else {
+            self.touch_input(event);
+        }
+    }
+    pub fn handle(&mut self, event: WinitEvent) {
+        let wall = Instant::now();
+        let now = self.motion_time(wall);
+        self.router.activity |= matches!(event, WinitEvent::Input(_));
+        match event {
+            WinitEvent::CloseRequested => self.close = true,
+            WinitEvent::Focus(false) => self.cancel(now),
+            WinitEvent::Resized { .. } => {
+                self.cancel(now);
+                self.requests.request(Reason::Output);
+            }
+            WinitEvent::Redraw => self.requests.request(Reason::Output),
+            WinitEvent::Input(
+                event @ (InputEvent::TouchDown { .. }
+                | InputEvent::TouchMotion { .. }
+                | InputEvent::TouchUp { .. }
+                | InputEvent::TouchCancel { .. }
+                | InputEvent::TouchFrame { .. }),
+            ) => self.touch_input(event),
+            WinitEvent::Input(InputEvent::Keyboard { event })
+                if self.playground.is_some()
+                    && matches!(
+                        event.logical_key,
+                        Key::Named(
+                            NamedKey::F1
+                                | NamedKey::F2
+                                | NamedKey::F3
+                                | NamedKey::F4
+                                | NamedKey::F5
+                                | NamedKey::F6
+                                | NamedKey::F7
+                                | NamedKey::F8
+                                | NamedKey::F9
+                                | NamedKey::F10
+                                | NamedKey::F11
+                                | NamedKey::F12
+                        )
+                    ) =>
+            {
+                if event.state() == KeyState::Pressed
+                    && let Key::Named(key) = event.logical_key
+                {
+                    self.playground_key(key, wall);
+                }
+            }
+            WinitEvent::Input(InputEvent::PointerMotionAbsolute { event })
+                if self.playground.is_some() =>
+            {
+                self.playground_pointer(
+                    Some([event.x_transformed(1), event.y_transformed(1)]),
+                    event.time(),
+                    None,
+                );
+            }
+            WinitEvent::Input(InputEvent::PointerButton { event })
+                if self.playground.is_some() && event.button_code() == 0x110 =>
+            {
+                self.playground_pointer(
+                    None,
+                    event.time(),
+                    Some(event.state() == ButtonState::Pressed),
+                );
+            }
+            WinitEvent::Input(InputEvent::PointerMotionAbsolute { event })
+                if !self.router.touching() =>
+            {
+                self.router.pointer = self.content(event.x_transformed(1), event.y_transformed(1));
+                self.motion(self.router.pointer, event_instant(event.time()));
+            }
+            WinitEvent::Input(InputEvent::PointerButton { event })
+                if !self.router.touching() && event.button_code() == 0x110 =>
+            {
+                if event.state() == ButtonState::Pressed {
+                    self.down(self.router.pointer, event_instant(event.time()))
+                } else {
+                    self.up(event_instant(event.time()))
+                }
+            }
+            WinitEvent::Input(InputEvent::Keyboard { event })
+                if matches!(
+                    event.logical_key,
+                    Key::Named(NamedKey::AudioVolumeDown | NamedKey::AudioVolumeUp)
+                ) =>
+            {
+                if event.state() == KeyState::Pressed {
+                    let step = if event.logical_key == Key::Named(NamedKey::AudioVolumeUp) {
+                        1
+                    } else {
+                        -1
+                    };
+                    self.router.events.push(ShellEvent::Volume(step));
+                }
+            }
+            WinitEvent::Input(InputEvent::Keyboard { event }) => {
+                if event.state() == KeyState::Released
+                    || self.keyboard_target() != KeyboardTarget::Shell
+                {
+                    self.forward_key(event.key_code(), event.state(), event.time_msec());
+                } else if event.logical_key == Key::Named(NamedKey::Escape) {
+                    self.escape(now);
+                } else if !self.shade.engaged()
+                    && (self.drawer.position >= 0.99 || self.settings_active())
+                {
+                    let special = match event.logical_key {
+                        Key::Named(NamedKey::Backspace) => Some(slint::platform::Key::Backspace),
+                        Key::Named(NamedKey::Delete) => Some(slint::platform::Key::Delete),
+                        Key::Named(NamedKey::ArrowLeft) => Some(slint::platform::Key::LeftArrow),
+                        Key::Named(NamedKey::ArrowRight) => Some(slint::platform::Key::RightArrow),
+                        _ => None,
+                    };
+                    let text = special.map(|k| char::from(k).to_string()).or_else(|| {
+                        event
+                            .text
+                            .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+                    });
+                    if let Some(text) = text {
+                        self.router.events.push(ShellEvent::Key(text));
+                        self.requests.request(Reason::Shell);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}

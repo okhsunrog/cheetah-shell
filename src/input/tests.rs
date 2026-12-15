@@ -1,0 +1,334 @@
+
+use super::*;
+use crate::sheet::Sheet;
+#[test]
+fn fullscreen_top_edge_and_content_have_the_same_owner_for_touch_and_mouse() {
+    for (y, client) in [(0.001, false), (0.025, true)] {
+        let mut input = ShellState::new(false);
+        input.wm.lift.reconcile(1, 0.);
+        input.height_dp = 800.;
+        input.immersive = true;
+        input.viewport = [0., 0.05, 1., 0.95];
+        let now = Instant::now();
+        let p = input.content(0.5, y);
+        input.down(p, now);
+        assert_eq!(
+            matches!(input.router.contact, Some(Contact::Client)),
+            client
+        );
+        input.cancel(now);
+        input.router.client_events.clear();
+        input.touch(Touch::Down(Some(0).into(), [0.5, y]), 1000, now);
+        if client {
+            assert!(matches!(
+                input.router.client_events.as_slice(),
+                [ClientEvent::TouchDown(_, _, 1)]
+            ));
+            assert!(input.router.contact.is_none());
+        } else {
+            assert!(matches!(input.router.contact, Some(Contact::Shade { .. })));
+            assert!(matches!(
+                input.router.client_events.as_slice(),
+                [ClientEvent::Leave]
+            ));
+        }
+    }
+}
+
+#[test]
+fn fullscreen_search_receives_taps_below_the_shade_gesture() {
+    use crate::panel::{Panel, Rotation};
+    let panel = Panel::new((1440, 3120).into(), Rotation::Upright, false);
+    let mut input = ShellState::new(false);
+    input.wm.lift.reconcile(1, 0.);
+    input.height_dp = f64::from(panel.app.size.h) / panel.pixels_per_logical;
+    input.viewport = [
+        0.,
+        f64::from(panel.app.loc.y) / 3120.,
+        1.,
+        f64::from(panel.app.size.h) / 3120.,
+    ];
+    let search = input.content(1048. / 1440., 73. / 3120.);
+    assert!(search[1] < 0.);
+    assert!(input.top_shade_edge(search, None) && !input.over_app(search));
+    input.immersive = true;
+    assert!(input.over_app(search) && !input.top_shade_edge(search, None));
+    assert!(input.top_shade_edge(input.content(0.5, 12. / 3120.), None));
+    input.down(search, Instant::now());
+    assert!(matches!(input.router.contact, Some(Contact::Client)));
+    assert_eq!(input.shade.position, 0.);
+}
+
+#[test]
+fn hidden_side_status_strip_is_part_of_the_fullscreen_client() {
+    for left in [true, false] {
+        let mut input = ShellState::new(false);
+        input.wm.lift.reconcile(1, 0.);
+        input.side_status = true;
+        input.height_dp = 411.;
+        input.viewport = [if left { 0.05 } else { 0. }, 0., 0.95, 1.];
+        let p = input.content(if left { 0.02 } else { 0.98 }, 0.5);
+        assert!(!input.over_app(p));
+        input.immersive = true;
+        assert!(input.over_app(p));
+        input.down(p, Instant::now());
+        assert!(matches!(input.router.contact, Some(Contact::Client)));
+    }
+}
+
+#[test]
+fn home_routes_the_bottom_edge_to_overview_and_the_workspace_to_all_apps() {
+    let t = Instant::now();
+    let mut input = ShellState::new(false);
+    input.height_dp = 850.;
+    input.handle_top = 0.96;
+    input.handle_x = [0.35, 0.65];
+    input.down([0.19, 0.98], t);
+    input.motion([0.20, 0.55], t + Duration::from_millis(320));
+    input.up(t + Duration::from_millis(330));
+    input.wm.lift.animate(t + Duration::from_secs(1));
+    assert!(input.wm.lift.is_empty() && input.wm.lift.in_overview());
+    assert_eq!(input.wm.lift.progress, 1.);
+    assert_eq!(input.drawer.position, 0.);
+
+    input.down([0.5, 0.4], t + Duration::from_secs(1));
+    input.up(t + Duration::from_millis(1050));
+    input.wm.lift.animate(t + Duration::from_secs(2));
+    assert!(input.wm.lift.home_visible());
+    input.down([0.5, 0.78], t + Duration::from_secs(2));
+    input.router.pointer = [0.5, 0.24];
+    input.motion(input.router.pointer, t + Duration::from_millis(2300));
+    input.up(t + Duration::from_millis(2310));
+    input.drawer.tick(t + Duration::from_secs(3));
+    assert_eq!(input.drawer.position, 1.);
+}
+
+#[test]
+fn bottom_strip_returns_from_sheets_to_home_even_over_overview() {
+    for height in [380., 850.] {
+        for shade in [true, false] {
+            for (dx, dy, cancel, home) in [
+                (0., 0., false, false),
+                (0., 20., false, false),
+                (0., 90., true, false),
+                (0.25, 50., false, false),
+                (0., 90., false, true),
+            ] {
+                let mut input = ShellState::new(false);
+                input.height_dp = height;
+                input.handle_top = 1. - 34. / height;
+                input.handle_x = [0.30, 0.70];
+                input.wm.lift.reconcile(2, 0.);
+                let t = Instant::now();
+                input.wm.lift.center_card(0, t);
+                input.drawer.open(t);
+                if shade {
+                    input.shade.open(t);
+                }
+                let t = t + Duration::from_secs(1);
+                input.wm.lift.animate(t);
+                input.drawer.tick(t);
+                input.shade.tick(t);
+                input.down([0.1, 0.98], t);
+                input.router.pointer = [0.1 + dx, 0.98 - dy / height];
+                input.motion(input.router.pointer, t);
+                if cancel {
+                    input.cancel(t);
+                } else {
+                    input.up(t);
+                }
+                let t = t + Duration::from_secs(1);
+                input.wm.lift.animate(t);
+                input.drawer.tick(t);
+                input.shade.tick(t);
+                assert_eq!(input.wm.lift.home_visible(), home);
+                assert_eq!(input.drawer.position, if home { 0. } else { 1. });
+                assert_eq!(input.shade.position, if shade && !home { 1. } else { 0. });
+                assert!(input.router.events.is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn tapping_the_handle_dismisses_only_the_shade() {
+    let t = Instant::now();
+    let mut input = ShellState::new(false);
+    input.height_dp = 850.;
+    input.handle_top = 0.96;
+    input.handle_x = [0.3, 0.7];
+    input.wm.lift.reconcile(1, 0.);
+    input.shade.open(t);
+    let t = t + Duration::from_secs(1);
+    input.shade.tick(t);
+    input.router.pointer = [0.5, 0.98];
+    input.down(input.router.pointer, t);
+    input.up(t);
+    input.shade.tick(t + Duration::from_secs(1));
+    assert_eq!(input.shade.position, 0.);
+    assert_eq!(input.wm.lift.active_index(), Some(0));
+}
+
+#[test]
+fn overview_routes_by_start_point_even_when_the_drag_crosses_the_shelf() {
+    for count in [0, 2] {
+        for height in [380., 850.] {
+            for (offset, travel, home, drawer) in [
+                (10., 110., true, 0.),
+                (32., 20., false, 0.),
+                (40., 260., false, 1.),
+                (height * 0.215, 260., false, 1.),
+            ] {
+                let mut input = ShellState::new(false);
+                input.height_dp = height;
+                input.handle_top = 1. - 34. / height;
+                input.wm.lift.reconcile(count, 0.);
+                let now = Instant::now();
+                input.down([0.5, 0.99], now);
+                input.motion([0.5, 0.7], now + Duration::from_millis(300));
+                input.up(now + Duration::from_millis(350));
+                let t = now + Duration::from_secs(1);
+                input.wm.lift.animate(t);
+                assert!(input.wm.lift.in_overview());
+                input.down([0.2, 1. - offset / height], t);
+                input.router.pointer = [0.2, 1. - (offset + travel) / height];
+                input.motion(input.router.pointer, t + Duration::from_millis(200));
+                if home {
+                    assert!(input.wm.lift.progress > 1.);
+                }
+                input.up(t + Duration::from_millis(210));
+                input.wm.lift.animate(t + Duration::from_secs(1));
+                input.drawer.tick(t + Duration::from_secs(1));
+                assert_eq!(input.wm.lift.home_visible(), home);
+                assert_eq!(input.drawer.position, drawer);
+                assert!(input.wm.lift.close_request.is_none());
+            }
+        }
+    }
+}
+
+#[test]
+fn side_bar_tap_opens_shade_and_an_inward_swipe_sends_back() {
+    let now = Instant::now();
+    for (start, end) in [(-0.02, 0.3), (1.02, 0.7)] {
+        let mut input = ShellState::new(false);
+        input.side_status = true;
+        input.height_dp = 411.;
+        input.wm.lift.reconcile(1, 0.);
+        input.router.pointer = [start, 0.5];
+        input.down(input.router.pointer, now);
+        input.up(now);
+        input.shade.tick(now + Duration::from_secs(1));
+        assert_eq!(input.shade.position, 1.);
+        input.shade = Sheet::default();
+        input.down(input.router.pointer, now);
+        input.router.pointer = [end, 0.51];
+        input.motion(input.router.pointer, now);
+        input.up(now);
+        assert!(matches!(
+            input.router.client_events.as_slice(),
+            [ClientEvent::Back(_)]
+        ));
+    }
+}
+#[test]
+fn a_tap_beside_the_handle_reaches_the_app_but_a_bottom_swipe_does_not() {
+    let now = Instant::now();
+    let mut input = ShellState::new(false);
+    input.wm.lift.reconcile(1, 0.);
+    input.handle_top = 0.96;
+    input.handle_x = [0.35, 0.65];
+    input.router.pointer = [0.91, 0.98];
+    input.down(input.router.pointer, now);
+    input.up(now);
+    assert!(matches!(
+        input.router.client_events.as_slice(),
+        [
+            ClientEvent::Leave,
+            ClientEvent::Motion([0.91, 0.98]),
+            ClientEvent::Button(ButtonState::Pressed),
+            ClientEvent::Button(ButtonState::Released)
+        ]
+    ));
+
+    input.router.client_events.clear();
+    input.down(input.router.pointer, now);
+    input.router.pointer = [0.90, 0.68];
+    input.motion(input.router.pointer, now);
+    input.up(now);
+    assert!(matches!(
+        input.router.client_events.as_slice(),
+        [ClientEvent::Leave]
+    ));
+}
+
+#[test]
+fn pressing_in_content_immediately_delivers_motion_and_button_and_cancel_releases_it() {
+    let now = Instant::now();
+    let mut input = ShellState::new(false);
+    input.wm.lift.reconcile(1, 0.);
+    input.router.pointer = [0.9, 0.8];
+    input.down(input.router.pointer, now);
+    input.motion([0.8, 0.7], now);
+    input.cancel(now);
+    assert!(matches!(
+        input.router.client_events.as_slice(),
+        [
+            ClientEvent::Motion([0.9, 0.8]),
+            ClientEvent::Button(ButtonState::Pressed),
+            ClientEvent::Motion([0.8, 0.7]),
+            ClientEvent::Leave,
+            ClientEvent::Button(ButtonState::Released)
+        ]
+    ));
+}
+
+#[test]
+fn wake_screen_policy_applies_at_start_and_after_power_cycles() {
+    for enabled in [false, true] {
+        let mut input = ShellState::new(enabled);
+        assert_eq!(input.covered, enabled);
+        for next in [enabled, !enabled] {
+            input.covered = false; // Swipe completed.
+            input.wake_screen = next;
+            assert!(!input.covered);
+            input.toggle_screen_power(false);
+            assert!(input.dark && input.covered);
+            input.toggle_screen_power(false);
+            assert!(!input.dark);
+            assert_eq!(input.covered, next);
+        }
+    }
+}
+
+#[test]
+fn power_cannot_unlock_an_external_locker() {
+    let mut input = ShellState::new(false);
+    input.locked = true;
+    input.toggle_screen_power(true);
+    input.toggle_screen_power(true);
+    assert!(input.locked && !input.covered && !input.dark);
+}
+
+#[test]
+fn cover_consumes_taps_and_rejects_short_or_sideways_swipes() {
+    let mut input = ShellState::new(false);
+    input.height_dp = 800.;
+    input.light.width = 400.;
+    input.covered = true;
+    let now = Instant::now();
+    for end in [[0.5, 0.9], [0.5, 0.83], [1., 0.72]] {
+        input.down([0.5, 0.9], now);
+        input.router.pointer = end;
+        input.up(now);
+        assert!(
+            input.covered
+                && input.router.client_events.is_empty()
+                && input.router.events.is_empty()
+        );
+    }
+    input.down([0.5, 0.9], now);
+    input.router.pointer = [0.5, 0.55];
+    input.up(now);
+    assert!(!input.covered);
+}

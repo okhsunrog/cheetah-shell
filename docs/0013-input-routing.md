@@ -1,5 +1,6 @@
 # Gesture ownership and input routing
 
+[Backend adapters](../src/input/backend.rs) translate winit and libinput events.
 The compositor decides ownership on press. Movement can resolve a pending
 gesture but cannot hit-test a different control just because the finger
 crossed a boundary.
