@@ -464,8 +464,11 @@ impl Control {
                 input
                     .shown()
                     .as_ref()
-                    .and_then(|shown| shown.shell.as_ref())
-                    .map(describe_scene)
+                    .and_then(|shown| {
+                        let mut scene = describe_scene(shown.shell.as_ref()?);
+                        scene["single_root"] = shown.scanout_candidate().is_some().into();
+                        Some(scene)
+                    })
                     .unwrap_or_default()
             } else if request
                 .command

@@ -176,3 +176,25 @@ fn outside_press_dismisses_grab_without_clicking_the_parent() {
     assert!(f.client.touch.is_empty(), "{:?}", f.client.touch);
     assert_eq!(f.server.client_contacts(), 0);
 }
+
+#[test]
+fn destroying_only_the_popup_role_does_not_redirect_a_stale_hit() {
+    let mut f = Fixture::new();
+    f.map_fullscreen();
+    let frame = f.submit();
+    assert!(f.server.frames.borrow_mut().complete(frame));
+    let popup = f.popup(None);
+    popup.popup.destroy();
+    f.sync();
+    let point = [100. / 411., 120. / 891.];
+    let slot = Some(0).into();
+    f.send(10, Touch::Down(slot, point));
+    f.send(11, Touch::Up(slot));
+    assert!(f.client.touch.is_empty(), "{:?}", f.client.touch);
+    let next = f.submit();
+    assert!(f.server.frames.borrow_mut().complete(next));
+    f.send(12, Touch::Down(slot, point));
+    assert!(
+        matches!(f.client.touch.first(),Some(wl_touch::Event::Down{surface,..}) if Some(surface)==f.client.surface.as_ref())
+    );
+}

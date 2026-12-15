@@ -246,6 +246,11 @@ impl XdgShellHandler for Server {
         self.layout.remove(top.wl_surface());
         self.requests.request(crate::scheduler::Reason::Layout);
     }
+    fn popup_destroyed(&mut self, popup: PopupSurface) {
+        self.surface_gone(popup.wl_surface());
+        self.popups.cleanup();
+        self.requests.request(crate::scheduler::Reason::Layout);
+    }
     fn new_popup(&mut self, popup: PopupSurface, positioner: PositionerState) {
         let geometry = popup_geometry(&popup, positioner);
         popup.with_pending_state(|s| s.geometry = geometry);

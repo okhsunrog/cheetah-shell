@@ -38,7 +38,10 @@ Automatic refresh requests 120 Hz during interaction, held touches, shell animat
 
 Run the scheduler and snapshot tests with `cargo test --locked --bin cheetah-shell` and repeat with `--features phone`. The Weston check runs `frame-client --callback-only --pair`. The front window requests twelve callbacks while the other task changes buffers off screen. The trace must contain no additional scene submissions during that interval.
 
-The snapshot tracks trees selected by shell policy. It does not compute arbitrary opaque occlusion within a tree or infer that two damaged buffers contain identical pixels. Client content type and cadence matching remain future work.
+The snapshot filters clipped and provably covered content. See the
+[visibility rules](0006-frame-snapshots.md#surface-commits-and-visibility).
+A view or opacity change can expose a hidden commit without a new buffer.
+The compositor does not compare the contents of two damaged buffers. Client content type and cadence matching remain future work.
 
 On the phone, let refresh settle and choose an interval with unchanged indicators. Count all DRM atomic ioctls including TEST_ONLY and vblank waits, and compare deltas of gs-decon flips and frame_start. Expect zero compositor requests. Repeated frame starts with no flips can still come from the panel trigger in the driver. Also check the first flip after idle, rotation, DPMS resume and both transitions between 60 and 120 Hz. Nested checks cannot establish those results.
 

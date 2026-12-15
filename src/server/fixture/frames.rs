@@ -1,0 +1,285 @@
+use super::*;
+use smithay::{
+    reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind,
+    utils::{Clock, Monotonic},
+    wayland::presentation::Refresh,
+};
+use wayland_client::protocol::{
+    wl_region::WlRegion, wl_subcompositor::WlSubcompositor, wl_subsurface::WlSubsurface,
+};
+use wayland_protocols::wp::presentation_time::client::{
+    wp_presentation::WpPresentation, wp_presentation_feedback as feedback,
+};
+
+pub(super) type Manager = WpPresentation;
+delegate_noop!(Client: ignore WpPresentation);
+delegate_noop!(Client: ignore WlSubcompositor);
+delegate_noop!(Client: ignore WlSubsurface);
+delegate_noop!(Client: ignore WlRegion);
+
+impl Dispatch<feedback::WpPresentationFeedback, u32> for Client {
+    fn event(
+        s: &mut Self,
+        _: &feedback::WpPresentationFeedback,
+        ev: feedback::Event,
+        id: &u32,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match ev {
+            feedback::Event::Presented { .. } => s.presented.push((*id, true)),
+            feedback::Event::Discarded => s.presented.push((*id, false)),
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<wl_callback::WlCallback, u32> for Client {
+    fn event(
+        s: &mut Self,
+        _: &wl_callback::WlCallback,
+        _: wl_callback::Event,
+        id: &u32,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        s.callbacks.push(*id);
+    }
+}
+
+impl Fixture {
+    fn ask(&self, surface: &wl_surface::WlSurface, id: u32) {
+        let q = self.queue.handle();
+        self.client
+            .presentation
+            .as_ref()
+            .unwrap()
+            .feedback(surface, &q, id);
+        surface.frame(&q, id);
+    }
+
+    fn show(&mut self) -> Rc<SceneSnapshot> {
+        self.sync();
+        let id = self.submit();
+        assert!(self.server.frames.borrow_mut().complete(id));
+        self.server.frames.borrow().shown().unwrap().clone()
+    }
+
+    fn feedback(&self, frame: &SceneSnapshot) -> crate::presentation::Batch {
+        frame.feedback(self.server.output.as_ref().unwrap(), &[])
+    }
+}
+
+fn present(batch: crate::presentation::Batch) {
+    crate::presentation::presented(
+        batch,
+        Clock::<Monotonic>::new().now(),
+        Refresh::fixed(Duration::from_millis(16)),
+        7,
+        Kind::empty(),
+    );
+}
+
+#[test]
+fn rejected_frame_keeps_feedback_and_a_later_commit_has_its_own_receipt() {
+    let mut f = Fixture::new();
+    f.map_fullscreen();
+    let root = f.client.surface.clone().unwrap();
+    f.ask(&root, 1);
+    root.commit();
+    f.sync();
+    let rejected = f.submit();
+    f.server.frames.borrow_mut().reject(rejected);
+    f.sync();
+    assert!(f.client.presented.is_empty());
+    let first = f.show();
+    let pending = f.feedback(&first);
+    assert_eq!(pending.1.len(), 1);
+    first.send_callbacks(Duration::from_millis(1));
+    f.ask(&root, 2);
+    root.commit();
+    f.sync();
+    assert!(f.feedback(&first).1.is_empty());
+    first.send_callbacks(Duration::from_millis(2));
+    present(pending);
+    f.sync();
+    assert_eq!(f.client.presented, [(1, true)]);
+    assert_eq!(f.client.callbacks, [1]);
+    let second = f.show();
+    assert!(first.same_pixels(&second));
+    assert!(second.skip_frame());
+    second.send_callbacks(Duration::from_millis(3));
+    f.sync();
+    assert_eq!(f.client.presented, [(1, true), (2, false)]);
+    assert_eq!(f.client.callbacks, [1, 2]);
+}
+
+#[test]
+fn superseded_and_unimportable_commits_are_discarded() {
+    let mut f = Fixture::new();
+    f.map_fullscreen();
+    let root = f.client.surface.clone().unwrap();
+    f.ask(&root, 1);
+    root.commit();
+    f.sync();
+    root.commit();
+    let next = f.show();
+    assert_eq!(f.client.presented, [(1, false)]);
+    assert!(f.feedback(&next).1.is_empty());
+    f.ask(&root, 2);
+    root.commit();
+    let frame = f.show();
+    let failed = &frame.windows[0].root;
+    let batch = frame.feedback(
+        f.server.output.as_ref().unwrap(),
+        std::slice::from_ref(failed),
+    );
+    assert!(batch.1.is_empty());
+    f.sync();
+    assert_eq!(f.client.presented, [(1, false), (2, false)]);
+}
+
+#[test]
+fn synchronized_subsurface_keeps_callbacks_until_visible_and_routes_input_independently() {
+    let mut f = Fixture::new();
+    f.map_fullscreen();
+    let root = f.client.surface.clone().unwrap();
+    let (w, h) = f.client.size;
+    f.client
+        .role
+        .as_ref()
+        .unwrap()
+        .set_window_geometry(0, 0, w, h);
+    let initial = f.show();
+    let q = f.queue.handle();
+    let compositor = f.client.compositor.as_ref().unwrap();
+    let child = compositor.create_surface(&q, ());
+    let sub = f
+        .client
+        .subcompositor
+        .as_ref()
+        .unwrap()
+        .get_subsurface(&child, &root, &q, ());
+    let view = f
+        .client
+        .viewporter
+        .as_ref()
+        .unwrap()
+        .get_viewport(&child, &q, ());
+    view.set_destination(60, 40);
+    let opaque = compositor.create_region(&q, ());
+    opaque.add(0, 0, 60, 40);
+    child.set_opaque_region(Some(&opaque));
+    let buffer =
+        f.client
+            .buffers
+            .as_ref()
+            .unwrap()
+            .create_u32_rgba_buffer(0, 0, 0, u32::MAX, &q, ());
+    child.attach(Some(&buffer), 0, 0);
+    sub.set_position(w + 100, 0);
+    f.ask(&child, 7);
+    child.commit();
+    let before = f.show();
+    assert!(initial.same_pixels(&before));
+    root.commit();
+    let hidden = f.show();
+    assert!(initial.same_pixels(&hidden));
+    assert_eq!(hidden.nodes().count(), 1);
+    assert!(f.feedback(&hidden).1.is_empty());
+    hidden.send_callbacks(Duration::ZERO);
+    f.sync();
+    assert!(f.client.callbacks.is_empty());
+    sub.set_position(30, 40);
+    root.commit();
+    let shown = f.show();
+    assert_eq!(shown.nodes().count(), 2);
+    assert!(!initial.same_pixels(&shown));
+    shown.send_callbacks(Duration::from_millis(16));
+    present(f.feedback(&shown));
+    f.sync();
+    assert_eq!(f.client.callbacks, [7]);
+    assert_eq!(f.client.presented, [(7, true)]);
+    let pos = [50. / f64::from(w), 60. / f64::from(h)];
+    let slot = Some(0).into();
+    f.send(17, Touch::Down(slot, pos));
+    assert!(
+        matches!(f.client.touch.first(),Some(wl_touch::Event::Down{surface,..}) if surface==&child)
+    );
+    f.send(20, Touch::Up(slot));
+    let empty = f.client.compositor.as_ref().unwrap().create_region(&q, ());
+    child.set_input_region(Some(&empty));
+    child.commit();
+    root.commit();
+    let transparent = f.show();
+    assert!(transparent.same_pixels(&shown));
+    f.client.touch.clear();
+    f.send(21, Touch::Down(slot, pos));
+    assert!(
+        matches!(f.client.touch.first(),Some(wl_touch::Event::Down{surface,..}) if surface==&root)
+    );
+}
+
+#[test]
+fn opaque_region_changes_without_reattaching_do_not_hide_exposed_content() {
+    let mut f = Fixture::new();
+    f.map_fullscreen();
+    let root = f.client.surface.clone().unwrap();
+    let (w, h) = f.client.size;
+    let q = f.queue.handle();
+    let compositor = f.client.compositor.as_ref().unwrap();
+    let child = compositor.create_surface(&q, ());
+    let _sub = f
+        .client
+        .subcompositor
+        .as_ref()
+        .unwrap()
+        .get_subsurface(&child, &root, &q, ());
+    let view = f
+        .client
+        .viewporter
+        .as_ref()
+        .unwrap()
+        .get_viewport(&child, &q, ());
+    view.set_destination(w, h);
+    // Exercise client-provided opacity on a format with an alpha channel.
+    let buffer =
+        f.client
+            .buffers
+            .as_ref()
+            .unwrap()
+            .create_u32_rgba_buffer(0, 0, 0, 0x7fff_ffff, &q, ());
+    child.attach(Some(&buffer), 0, 0);
+    let partial = compositor.create_region(&q, ());
+    partial.add(-10, 0, w, h);
+    child.set_opaque_region(Some(&partial));
+    child.commit();
+    root.commit();
+    let first = f.show();
+    assert_eq!(
+        first.nodes().count(),
+        2,
+        "clip both edges of an opaque region"
+    );
+    let full = f.client.compositor.as_ref().unwrap().create_region(&q, ());
+    full.add(0, 0, w, h);
+    child.set_opaque_region(Some(&full));
+    child.commit();
+    f.ask(&root, 10);
+    root.commit();
+    let hidden = f.show();
+    assert_eq!(hidden.nodes().count(), 1);
+    hidden.send_callbacks(Duration::ZERO);
+    f.sync();
+    assert!(f.client.callbacks.is_empty());
+    child.set_opaque_region(None);
+    child.commit();
+    root.commit();
+    let exposed = f.show();
+    assert_eq!(exposed.nodes().count(), 2);
+    assert!(!hidden.same_pixels(&exposed));
+    exposed.send_callbacks(Duration::from_millis(32));
+    f.sync();
+    assert_eq!(f.client.callbacks, [10]);
+    assert_eq!(f.client.presented, [(10, false)]);
+}

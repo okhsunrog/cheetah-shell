@@ -56,12 +56,9 @@ impl Server {
         self.inhibitors.retain(|s| s.is_alive());
         let frames = self.frames.borrow();
         let inhibited = !self.lock.held()
-            && frames.shown().is_some_and(|shown| {
-                shown
-                    .windows
-                    .iter()
-                    .any(|w| self.inhibitors.contains(&w.root))
-            });
+            && frames
+                .shown()
+                .is_some_and(|shown| shown.nodes().any(|n| self.inhibitors.contains(&n.surface)));
         self.idle.set_is_inhibited(inhibited);
     }
 }

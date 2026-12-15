@@ -177,6 +177,7 @@ impl Scene {
         target: &mut GlesTarget<'_>,
         snapshot: &crate::snapshot::SceneSnapshot,
         ui: &ShellUi,
+        omitted: &mut Vec<smithay::reexports::wayland_server::protocol::wl_surface::WlSurface>,
     ) -> Result<smithay::backend::renderer::sync::SyncPoint> {
         let layout = snapshot
             .shell
@@ -229,7 +230,7 @@ impl Scene {
             let clip = Rectangle::from_size(placement.clip.to_physical(1));
             for node in &window.nodes {
                 let Some(elem) = node
-                    .element(renderer, crate::snapshot::Coordinates::unscaled())
+                    .element(renderer, crate::snapshot::Coordinates::unscaled(), omitted)
                     .and_then(|e| CropRenderElement::from_element(e, 1., clip))
                 else {
                     continue;
@@ -246,10 +247,10 @@ impl Scene {
         let mut below = Vec::new();
         let mut above = Vec::new();
         for layer in &snapshot.below {
-            below.extend(layer.elements(renderer));
+            below.extend(layer.elements(renderer, omitted));
         }
         for layer in &snapshot.above {
-            above.extend(layer.elements(renderer));
+            above.extend(layer.elements(renderer, omitted));
         }
         // For a stationary application only the status strip can change
         // independently of Smithay's tracked client elements.

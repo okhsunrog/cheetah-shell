@@ -39,6 +39,9 @@ impl CompositorHandler for Server {
             .compositor
     }
     fn new_surface(&mut self, surface: &WlSurface) {
+        smithay::wayland::compositor::add_pre_commit_hook::<Self, _>(surface, |_, _, surface| {
+            crate::presentation::capture(surface)
+        });
         #[cfg(any(feature = "phone", test))]
         if surface.client().as_ref().is_some_and(Role::editor) {
             self.editor_surface = Some(surface.clone());

@@ -1,5 +1,6 @@
 //! One output frame with shell and client geometry. The renderer and input router use
 //! the same front-to-back order, rounded origins, clip and frozen regions.
+mod visibility;
 use crate::{
     panel::{Panel, Rect},
     server::{Dialogs, edge_to_edge, window_geometry, window_stack},
@@ -34,6 +35,10 @@ struct Content {
 
 pub struct Node<S> {
     content: Content,
+    pub version: u64,
+    generation: u64,
+    pub visible: bool,
+    opaque: bool,
     pub surface: S,
     pub bounds: Rectangle<i32, Logical>,
     region: Option<RegionAttributes>,
@@ -43,7 +48,7 @@ impl<S> Node<S> {
     fn accepts(&self, point: LogicalPoint) -> bool {
         self.bounds.to_f64().contains(point)
             && self.region.as_ref().is_none_or(|region| {
-                region.contains((point - self.bounds.loc.to_f64()).to_i32_round())
+                region.contains((point - self.bounds.loc.to_f64()).to_i32_floor())
             })
     }
 }
@@ -76,8 +81,17 @@ fn append_tree(nodes: &mut Vec<Node<WlSurface>>, surface: &WlSurface, origin: Po
                     scale: state.buffer_scale(),
                     transform: state.buffer_transform(),
                 };
+                let opaque = state.opaque_regions().is_some_and(|regions| {
+                    regions
+                        .iter()
+                        .any(|r| r.contains_rect(Rectangle::from_size(v.dst)))
+                });
                 drop(state);
                 nodes.push(Node {
+                    visible: true,
+                    opaque,
+                    version: crate::presentation::version(states),
+                    generation: crate::presentation::generation(states),
                     content,
                     surface: surface.clone(),
                     bounds: Rectangle::new(*parent + v.offset, v.dst),
@@ -99,9 +113,13 @@ impl Node<WlSurface> {
         &self,
         renderer: &mut GlesRenderer,
         coords: Coordinates,
+        omitted: &mut Vec<WlSurface>,
     ) -> Option<WaylandSurfaceRenderElement<GlesRenderer>> {
+        if !self.visible {
+            return None;
+        }
         let location = coords.origin.to_f64() + self.bounds.loc.to_f64().to_physical(coords.scale);
-        smithay::wayland::compositor::with_states(&self.surface, |states| {
+        let element = smithay::wayland::compositor::with_states(&self.surface, |states| {
             match WaylandSurfaceRenderElement::from_surface(
                 renderer,
                 &self.surface,
@@ -116,7 +134,11 @@ impl Node<WlSurface> {
                     None
                 }
             }
-        })
+        });
+        if element.is_none() {
+            omitted.push(self.surface.clone());
+        }
+        element
     }
 }
 
@@ -178,7 +200,7 @@ pub struct Window<S = WlSurface> {
     modal: Option<(S, usize)>,
     pub placement: Placement,
     pub nodes: Vec<Node<S>>,
-    // Roots for Smithay's tree-based callback and presentation APIs.
+    // The top-level and any child roles sharing this task.
     pub trees: Vec<S>,
 }
 
@@ -209,10 +231,11 @@ impl LayerTree<WlSurface> {
     pub fn elements<'a>(
         &'a self,
         renderer: &'a mut GlesRenderer,
+        omitted: &'a mut Vec<WlSurface>,
     ) -> impl Iterator<Item = WaylandSurfaceRenderElement<GlesRenderer>> + 'a {
         self.nodes
             .iter()
-            .filter_map(move |node| node.element(renderer, self.coords))
+            .filter_map(move |node| node.element(renderer, self.coords, omitted))
     }
 }
 
@@ -237,10 +260,13 @@ impl<S: PartialEq> SceneSnapshot<S> {
     /// pixels. Compare rendered nodes in paint order, including layer planes.
     pub fn same_pixels(&self, other: &Self) -> bool {
         let nodes = |a: &[Node<S>], b: &[Node<S>]| {
-            a.len() == b.len()
-                && a.iter().zip(b).all(|(a, b)| {
-                    a.surface == b.surface && a.bounds == b.bounds && a.content == b.content
-                })
+            a.iter()
+                .filter(|n| n.visible)
+                .map(|n| (&n.surface, n.bounds, &n.content))
+                .eq(b
+                    .iter()
+                    .filter(|n| n.visible)
+                    .map(|n| (&n.surface, n.bounds, &n.content)))
         };
         let layers = |a: &[LayerTree<S>], b: &[LayerTree<S>]| {
             a.len() == b.len()
@@ -334,7 +360,6 @@ impl<S: PartialEq> SceneSnapshot<S> {
     }
 
     /// The backend still validates format, opacity, transform and import.
-    #[cfg(any(feature = "phone", test))]
     pub fn scanout_candidate(&self) -> Option<&S> {
         let Access::Desktop(Some(active)) = &self.access else {
             return None;
@@ -346,6 +371,11 @@ impl<S: PartialEq> SceneSnapshot<S> {
             return None;
         };
         (self.above.is_empty()
+            && node.visible
+            && self
+                .shell
+                .as_ref()
+                .is_none_or(|f| window.card == Rectangle::from_size(f.panel.output_size))
             && &window.root == active
             && &node.surface == active
             && window.trees.len() == 1)
@@ -383,7 +413,7 @@ impl SceneSnapshot {
             },
             clip: panel.output_size.to_f64().to_logical(scale).to_i32_ceil(),
         };
-        Self {
+        let mut frame = Self {
             shell: None,
             above: Vec::new(),
             below: Vec::new(),
@@ -396,7 +426,9 @@ impl SceneSnapshot {
                 trees: vec![root.clone()],
             }],
             access: Access::Lock(root.clone()),
-        }
+        };
+        frame.classify(Rectangle::from_size(panel.output_size));
+        frame
     }
 
     fn blocked() -> Self {
@@ -409,29 +441,26 @@ impl SceneSnapshot {
         }
     }
 
-    fn nodes(&self) -> impl Iterator<Item = &Node<WlSurface>> {
+    pub fn nodes(&self) -> impl Iterator<Item = &Node<WlSurface>> {
         self.windows
             .iter()
             .flat_map(|w| &w.nodes)
             .chain(self.above.iter().chain(&self.below).flat_map(|l| &l.nodes))
+            .filter(|node| node.visible)
     }
 
     /// No submission will carry this update. Don't let a later unrelated
     /// flip report its presentation. Frame requests can still make progress.
     pub fn skip_frame(&self) -> bool {
-        use smithay::wayland::presentation::PresentationFeedbackCachedState;
         let mut pending = false;
         for node in self.nodes() {
             smithay::wayland::compositor::with_states(&node.surface, |states| {
-                for feedback in states
-                    .cached_state
-                    .get::<PresentationFeedbackCachedState>()
-                    .current()
-                    .callbacks
-                    .drain(..)
+                if crate::presentation::version(states) != node.version
+                    || crate::presentation::generation(states) != node.generation
                 {
-                    feedback.discarded();
+                    return;
                 }
+                drop(crate::presentation::take(states, node.version));
                 pending |= !states
                     .cached_state
                     .get::<SurfaceAttributes>()
@@ -446,6 +475,11 @@ impl SceneSnapshot {
     pub fn send_callbacks(&self, elapsed: std::time::Duration) {
         for node in self.nodes() {
             smithay::wayland::compositor::with_states(&node.surface, |states| {
+                if crate::presentation::version(states) != node.version
+                    || crate::presentation::generation(states) != node.generation
+                {
+                    return;
+                }
                 for callback in states
                     .cached_state
                     .get::<SurfaceAttributes>()
@@ -459,11 +493,25 @@ impl SceneSnapshot {
         }
     }
 
-    pub fn trees(&self) -> impl Iterator<Item = &WlSurface> {
-        self.windows
-            .iter()
-            .flat_map(|w| &w.trees)
-            .chain(self.above.iter().chain(&self.below).flat_map(|l| &l.trees))
+    /// Called only after output acceptance. A rejected submission leaves
+    /// feedback on its surface, eligible for a retry of the same commit.
+    pub fn feedback(
+        &self,
+        output: &smithay::output::Output,
+        omitted: &[WlSurface],
+    ) -> crate::presentation::Batch {
+        let mut feedback = Vec::new();
+        for node in self.nodes() {
+            if let Some(callback) =
+                smithay::wayland::compositor::with_states(&node.surface, |states| {
+                    crate::presentation::take(states, node.version)
+                })
+                && !omitted.contains(&node.surface)
+            {
+                feedback.push(callback);
+            }
+        }
+        (output.clone(), feedback)
     }
 
     pub fn build(
@@ -554,6 +602,7 @@ impl SceneSnapshot {
                 trees,
             });
         }
+        scene.classify(Rectangle::from_size(panel.output_size));
         scene
     }
 
@@ -566,7 +615,12 @@ impl SceneSnapshot {
         let (coords, hit) = self.target(root, locked, point)?;
         // Check liveness after picking. Never click through a destroyed popup.
         let focus = hit
-            .filter(|node| node.surface.is_alive())
+            .filter(|node| {
+                node.surface.is_alive()
+                    && smithay::wayland::compositor::with_states(&node.surface, |data| {
+                        crate::presentation::generation(data) == node.generation
+                    })
+            })
             .map(|node| (node.surface.clone(), node.bounds.loc.to_f64()));
         Some((coords, focus))
     }

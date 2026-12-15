@@ -38,6 +38,10 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 #[derive(Default)]
 struct Client {
     globals: Vec<String>,
+    presentation: Option<frames::Manager>,
+    subcompositor: Option<wayland_client::protocol::wl_subcompositor::WlSubcompositor>,
+    presented: Vec<(u32, bool)>,
+    callbacks: Vec<u32>,
     dialogs: Option<dialogs::Manager>,
     activation: Option<activation::Manager>,
     token: Option<String>,
@@ -88,6 +92,8 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Client {
         {
             s.globals.push(interface.clone());
             match interface.as_str() {
+                "wp_presentation" => s.presentation = Some(r.bind(name, 1, q, ())),
+                "wl_subcompositor" => s.subcompositor = Some(r.bind(name, 1, q, ())),
                 "xdg_wm_dialog_v1" => s.dialogs = Some(r.bind(name, 1, q, ())),
                 "xdg_activation_v1" => s.activation = Some(r.bind(name, 1, q, ())),
                 "ext_session_lock_manager_v1" => s.lock_manager = Some(r.bind(name, 1, q, ())),
@@ -233,6 +239,10 @@ impl Fixture {
         input.frames = Some(server.frames.clone());
         input.configure_geometry(&panel, Atlas::new(&panel));
         server.enable_session_lock();
+        smithay::wayland::presentation::PresentationState::new::<Server>(
+            &dh,
+            smithay::utils::Clock::<smithay::utils::Monotonic>::new().id() as u32,
+        );
         let conn = Connection::from_socket(role.socket(&mut dh).unwrap()).unwrap();
         let queue = conn.new_event_queue();
         let q = queue.handle();
@@ -705,3 +715,5 @@ mod lifecycle;
 mod dialogs;
 mod layers;
 mod popups;
+
+mod frames;

@@ -8,7 +8,7 @@ The shell owns the desired state. While a frame is in flight, a redraw request k
 
 [Presentation](../src/presentation.rs) holds at most one submitted snapshot and one displayed snapshot. A matching completion publishes the submitted snapshot. Invalidating the output drops its routing metadata and preserves the increasing frame number. This lets a delayed completion carrying an old frame number be ignored.
 
-For example, the screen shows an app with a popup. The app dismisses it while the next frame is pending. A contact over the popup still hits its saved rectangle. If the popup resource has died, the target is rejected. The newly exposed button can receive a new contact once the replacement frame completes.
+For example, the screen shows an app with a popup. The app dismisses it while the next frame is pending. A contact over the popup still hits its saved rectangle. If its role or surface has died, the target is rejected even when the client reuses the same wl_surface. The newly exposed button can receive a new contact once the replacement frame completes.
 
 ## Shell geometry
 
@@ -42,14 +42,31 @@ The current session lock and logical focus can veto a target immediately. The di
 
 The lock owner retains the pending protocol confirmation. Only completion of the specific submitted lock frame can release it. A lock frame can be fully black while the lock client prepares its surface.
 
+## Surface commits and visibility
+
+The [commit hook](../src/presentation.rs) moves presentation requests into
+a Wayland cached state entry on each real surface commit, even if the request
+list is empty. Applying a synchronized child as part of a parent commit
+keeps its version. Superseding a commit discards its pending feedback.
+The submitted batch belongs to the accepted frame until completion. A
+rejected submission can retry and an import failure discards that surface's
+request. Frame callbacks can still unblock the client.
+
+[Visibility](../src/snapshot/visibility.rs) clips each tree against the
+output and, for applications, its window. One opaque rectangle can prove
+complete coverage. Within a tree the comparison uses logical coordinates.
+Between trees it rounds coverage inwards and the tested extent outwards.
+This can conservatively keep a partially covered surface active. Separate
+input regions still allow a click through a transparent input hole.
+
 ## Scope of the guarantee
 
 * Nested mode publishes on successful host submission, which estimates display time. The phone associates the frame number with the accepted [output transaction](0008-output-transactions.md) for composition or direct scanout. DRM events identify a CRTC. Correct attribution still requires the backend to retire the right buffer. A driver that emits the ordinary event on a failed latch needs a separate way to establish success before lock confirmation can be guaranteed.
 * The snapshot describes placement. Rendering still imports the current buffers synchronously before dispatching further Wayland requests. Moving rendering to a different thread would also require immutable buffer versions and synchronization.
-* Slint retains its live widget tree, including scrolling and text editing inside Settings. Gesture arbitration and keyboard focus can revoke access before presentation. [Frame scheduling](0007-frame-scheduler.md) uses the selected nodes for frame callbacks. Full occlusion tracking and commit-specific presentation accounting remain separate work.
+* Slint retains its live widget tree, including scrolling and text editing inside Settings. Gesture arbitration and keyboard focus can revoke access before presentation. [Frame scheduling](0007-frame-scheduler.md) uses the selected nodes for frame callbacks. The coverage test omits unions of smaller occluders, translucent effects and arbitrary opaque subregions. It cannot determine which pixels the panel actually displayed.
 
 ## Checks
 
-Run `cargo test --locked --bin cheetah-shell` in the Nix development shell. [Snapshot tests](../src/snapshot/tests.rs) drive delayed completion and reset explicitly. The [touch test](../src/touch_test.rs) creates a real Wayland connection on a local socket pair and checks cancellation after a frame with two contacts. The [Smithay patch](../patches/smithay-touch-cancel.patch) retains active contacts across frame delivery until up or cancellation.
+Run `cargo test --locked --bin cheetah-shell` in the Nix development shell. [Snapshot tests](../src/snapshot/tests.rs) drive delayed completion and reset explicitly. The [feedback tests](../src/server/fixture/frames.rs) check real callback and presentation resources, synchronized children, viewport clipping and changing opacity with the same buffer. The [touch test](../src/touch_test.rs) creates a real Wayland connection on a local socket pair and checks cancellation after a frame with two contacts. The [Smithay patch](../patches/smithay-touch-cancel.patch) retains active contacts across frame delivery until up or cancellation.
 
 Use `scripts/check-desktop` and `scripts/check-pointer` for nested rendering and interaction checks. These tests do not exercise physical page flips or the hardware session lock.

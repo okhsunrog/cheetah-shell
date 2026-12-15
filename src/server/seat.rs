@@ -31,6 +31,7 @@ pub(super) struct TouchRoute {
 
 impl Server {
     pub(super) fn surface_gone(&mut self, surface: &WlSurface) {
+        crate::presentation::forget(surface);
         self.forget_activation_target(surface);
         if self.active.as_ref() == Some(surface) || self.focus.as_ref() == Some(surface) {
             self.touch_revoked = true;

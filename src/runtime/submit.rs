@@ -16,7 +16,6 @@ use smithay::{
         allocator::Fourcc,
         renderer::{ExportMem, gles::GlesMapping},
     },
-    desktop::utils::{OutputPresentationFeedback, take_presentation_feedback_surface_tree},
     utils::Rectangle,
 };
 use std::time::Instant;
@@ -92,7 +91,7 @@ impl Compositor {
             && self.probes.capture.is_none()
             && let (Some(root), Backend::Phone(phone)) =
                 (snapshot.scanout_candidate(), &mut self.backend)
-            && phone.try_scanout(id, root, output, touch)
+            && phone.try_scanout(id, root, || snapshot.feedback(output, &[]), touch)
         {
             self.scene.invalidate();
             return Ok(Submission::Direct);
@@ -101,6 +100,7 @@ impl Compositor {
         let mode = self.backend.size();
         let full = Rectangle::from_size(mode);
         let (renderer, mut target, age) = self.backend.bind()?;
+        let mut omitted = Vec::new();
         let sync = if locked {
             Lock::draw(
                 snapshot,
@@ -109,11 +109,12 @@ impl Compositor {
                 mode,
                 self.output.transform().invert(),
                 frame.panel.pixels_per_logical,
+                &mut omitted,
             )?
         } else {
             self.scene.age = age;
             self.scene
-                .draw(renderer, &mut target, snapshot, &self.bar)?
+                .draw(renderer, &mut target, snapshot, &self.bar, &mut omitted)?
         };
         let readback = !locked
             && (self.probes.control.as_ref().is_some_and(Control::capture)
@@ -131,17 +132,7 @@ impl Compositor {
             None
         };
         drop(target);
-        let mut feedback = OutputPresentationFeedback::new(output);
-        for tree in snapshot.trees() {
-            take_presentation_feedback_surface_tree(
-                tree,
-                &mut feedback,
-                |_, _| Some(output.clone()),
-                |_, _| {
-                    smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind::empty()
-                },
-            );
-        }
+        let feedback = || snapshot.feedback(output, &omitted);
         let damage = if locked || (self.output.native && self.output.rotation != Rotation::Upright)
         {
             std::slice::from_ref(&full)

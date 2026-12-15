@@ -41,7 +41,6 @@ use std::{
 
 use smithay::reexports::drm::control::Mode as DrmMode;
 use smithay::{
-    desktop::utils::OutputPresentationFeedback,
     reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind,
     utils::{Clock, Monotonic, Time},
     wayland::presentation::Refresh,
@@ -52,7 +51,7 @@ use crate::presentation::{DisplayedScene, FrameId};
 
 struct Feedback {
     id: FrameId,
-    feedback: OutputPresentationFeedback,
+    feedback: crate::presentation::Batch,
     touch_us: Option<u64>,
     fence: Option<OwnedFd>,
 }
@@ -157,7 +156,7 @@ impl Phone {
                     let mut output = submitted.borrow_mut();
                     let Some(Feedback {
                         id,
-                        mut feedback,
+                        feedback,
                         touch_us,
                         fence,
                     }) = output.complete()
@@ -211,7 +210,8 @@ impl Phone {
                             "page flip"
                         );
                     }
-                    feedback.presented(
+                    crate::presentation::presented(
+                        feedback,
                         timestamp,
                         Refresh::fixed(Duration::from_secs_f64(1000. / f64::from(refresh))),
                         u64::from(sequence),
@@ -383,7 +383,7 @@ impl Phone {
         &mut self,
         id: FrameId,
         root: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
-        output: &smithay::output::Output,
+        feedback: impl FnOnce() -> crate::presentation::Batch,
         touch_us: Option<u64>,
     ) -> bool {
         use smithay::backend::{
@@ -459,13 +459,6 @@ impl Phone {
         {
             return false;
         }
-        let mut feedback = OutputPresentationFeedback::new(output);
-        smithay::desktop::utils::take_presentation_feedback_surface_tree(
-            root,
-            &mut feedback,
-            |_, _| Some(output.clone()),
-            |_, _| Kind::ZeroCopy,
-        );
         state.accepted(OutputTransaction {
             changes,
             frame: Some((
@@ -475,7 +468,7 @@ impl Phone {
                 },
                 Feedback {
                     id,
-                    feedback,
+                    feedback: feedback(),
                     touch_us,
                     fence: None,
                 },
@@ -495,7 +488,7 @@ impl Phone {
         &mut self,
         id: FrameId,
         sync: SyncPoint,
-        feedback: OutputPresentationFeedback,
+        feedback: impl FnOnce() -> crate::presentation::Batch,
         touch_us: Option<u64>,
     ) -> Result<bool> {
         let (slot, _dmabuf, mut plane) = self.next.take().context("missing bound buffer")?;
@@ -519,7 +512,7 @@ impl Phone {
                 Scanout::Composed { _slot: slot },
                 Feedback {
                     id,
-                    feedback,
+                    feedback: feedback(),
                     touch_us,
                     fence: plane.fence,
                 },

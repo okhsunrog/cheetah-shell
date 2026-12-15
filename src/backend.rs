@@ -162,7 +162,7 @@ impl Backend {
         id: crate::presentation::FrameId,
         damage: &[Rect],
         sync: SyncPoint,
-        feedback: smithay::desktop::utils::OutputPresentationFeedback,
+        feedback: impl FnOnce() -> crate::presentation::Batch,
         touch_us: Option<u64>,
     ) -> Result<bool> {
         match self {

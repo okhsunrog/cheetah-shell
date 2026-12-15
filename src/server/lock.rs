@@ -80,6 +80,7 @@ impl Lock {
         mode: Size<i32, Physical>,
         transform: Transform,
         scale: f64,
+        omitted: &mut Vec<WlSurface>,
     ) -> anyhow::Result<SyncPoint> {
         let mut elements = Vec::new();
         for window in &snapshot.windows {
@@ -87,7 +88,7 @@ impl Lock {
                 window
                     .nodes
                     .iter()
-                    .filter_map(|node| node.element(renderer, window.placement.coords)),
+                    .filter_map(|node| node.element(renderer, window.placement.coords, omitted)),
             );
         }
         let damage = [Rectangle::from_size(transform.transform_size(mode))];

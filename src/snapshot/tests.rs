@@ -20,12 +20,20 @@ fn window() -> Window<u32> {
         nodes: vec![
             Node {
                 content: Content::default(),
+                version: 1,
+                generation: 0,
+                visible: true,
+                opaque: false,
                 surface: 2,
                 bounds: Rectangle::new((5, 10).into(), (30, 30).into()),
                 region: Some(region),
             },
             Node {
                 content: Content::default(),
+                version: 1,
+                generation: 0,
+                visible: true,
+                opaque: false,
                 surface: 1,
                 bounds: Rectangle::new((-5, -10).into(), (120, 220).into()),
                 region: None,
@@ -137,6 +145,10 @@ fn layer_capture_cannot_redirect_a_contact_or_leak_through_lock() {
         },
         nodes: vec![Node {
             content: Content::default(),
+            version: 1,
+            generation: 0,
+            visible: true,
+            opaque: false,
             surface: 3,
             bounds: Rectangle::from_size((10, 10).into()),
             region: None,
@@ -232,4 +244,38 @@ fn shell_only_motion_cannot_be_published_as_input_only_metadata() {
     );
     assert!(frames.complete(pending));
     assert!(frames.shown().unwrap().shell.as_ref().unwrap().drawer_top() < original);
+}
+
+#[test]
+fn opaque_content_can_hide_pixels_without_claiming_input() {
+    let mut s = scene(Some(1));
+    s.windows[0].placement.coords.scale = 3.491;
+    let child = &mut s.windows[0].nodes[0];
+    child.bounds = Rectangle::from_size((100, 200).into());
+    child.opaque = true;
+    child.region = Some(RegionAttributes::default());
+    let output = Rectangle::from_size((400, 800).into());
+    s.classify(output);
+    assert!(s.windows[0].nodes[0].visible);
+    assert!(!s.windows[0].nodes[1].visible);
+    assert_eq!(
+        s.target(Some(&1), false, (60., 150.).into())
+            .unwrap()
+            .1
+            .unwrap()
+            .surface,
+        1
+    );
+    s.windows[0].nodes[0].bounds.size.w -= 1;
+    s.classify(output);
+    assert!(s.windows[0].nodes[1].visible);
+}
+
+#[test]
+fn subpixel_input_uses_the_pixel_containing_the_point() {
+    let w = window();
+    let node = &w.nodes[0];
+    assert!(node.accepts((14.99, 20.).into()));
+    assert!(!node.accepts((15., 20.).into()));
+    assert!(node.accepts((34.99, 15.).into()));
 }

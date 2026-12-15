@@ -2,6 +2,105 @@
 //! shell until the backend is ready. Never queue a second pre-rendered scene.
 use std::{cell::RefCell, rc::Rc};
 
+use smithay::{
+    output::Output,
+    reexports::wayland_server::{DisplayHandle, protocol::wl_surface::WlSurface},
+    wayland::{
+        compositor::{Cacheable, SurfaceData, with_states},
+        presentation::PresentationFeedbackCachedState as Feedback,
+    },
+};
+
+#[derive(Default)]
+struct Generation(std::cell::Cell<u64>);
+
+pub fn generation(states: &SurfaceData) -> u64 {
+    states
+        .data_map
+        .get::<Generation>()
+        .map_or(0, |generation| generation.0.get())
+}
+
+/// Only a real wl_surface.commit marks the pending slot. Smithay also
+/// applies synchronized children when a parent alone is committed. A
+/// synthetic visit has no marker and cannot replace the child's requests.
+#[derive(Default)]
+struct Commit {
+    version: u64,
+    feedback: Option<Feedback>,
+}
+
+impl Cacheable for Commit {
+    fn commit(&mut self, _: &DisplayHandle) -> Self {
+        Self {
+            version: self.version,
+            feedback: self.feedback.take(),
+        }
+    }
+
+    fn merge_into(self, current: &mut Self, _: &DisplayHandle) {
+        if self.feedback.is_some() {
+            // Feedback::drop discards the superseded commit, even if the
+            // replacement has no presentation request of its own.
+            *current = self;
+        }
+    }
+}
+
+pub fn capture(surface: &WlSurface) {
+    with_states(surface, |states| {
+        let feedback = std::mem::take(states.cached_state.get::<Feedback>().pending());
+        let mut slot = states.cached_state.get::<Commit>();
+        let pending = slot.pending();
+        pending.version = pending.version.wrapping_add(1);
+        pending.feedback = Some(feedback);
+    });
+}
+
+pub fn version(states: &SurfaceData) -> u64 {
+    states.cached_state.get::<Commit>().current().version
+}
+
+pub fn take(states: &SurfaceData, version: u64) -> Option<Feedback> {
+    let mut slot = states.cached_state.get::<Commit>();
+    let current = slot.current();
+    if current.version == version {
+        current.feedback.take().filter(|f| !f.callbacks.is_empty())
+    } else {
+        None
+    }
+}
+
+pub fn forget(surface: &WlSurface) {
+    with_states(surface, |states| {
+        states.cached_state.get::<Commit>().current().feedback = None;
+        let generation = states.data_map.get_or_insert(Generation::default);
+        generation.0.set(generation.0.get().wrapping_add(1));
+    });
+}
+
+pub type Batch = (Output, Vec<Feedback>);
+
+#[cfg(any(feature = "phone", test))]
+pub fn presented(
+    (output, callbacks): Batch,
+    time: smithay::utils::Time<smithay::utils::Monotonic>,
+    refresh: smithay::wayland::presentation::Refresh,
+    seq: u64,
+    flags: smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind,
+) {
+    let clock = smithay::utils::Clock::<smithay::utils::Monotonic>::new().id() as u32;
+    for mut feedback in callbacks {
+        for callback in feedback.callbacks.drain(..) {
+            if callback.clk_id() == clock {
+                callback.presented(&output, time, refresh, seq, flags);
+            } else {
+                callback.discarded();
+            }
+        }
+    }
+}
+
 pub type DisplayedScene = Rc<RefCell<Presentation<Rc<crate::snapshot::SceneSnapshot>>>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
