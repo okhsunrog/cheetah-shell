@@ -38,6 +38,8 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 #[derive(Default)]
 struct Client {
     globals: Vec<String>,
+    activation: Option<activation::Manager>,
+    token: Option<String>,
     seat: Option<wl_seat::WlSeat>,
     popups: Vec<wayland_protocols::xdg::shell::client::xdg_popup::Event>,
     lock_manager: Option<locking::Manager>,
@@ -85,6 +87,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Client {
         {
             s.globals.push(interface.clone());
             match interface.as_str() {
+                "xdg_activation_v1" => s.activation = Some(r.bind(name, 1, q, ())),
                 "ext_session_lock_manager_v1" => s.lock_manager = Some(r.bind(name, 1, q, ())),
                 "wl_output" => s.output = Some(r.bind(name, 2, q, ())),
                 "wp_security_context_manager_v1" => s.contexts = Some(r.bind(name, 1, q, ())),
@@ -693,6 +696,7 @@ fn rotation_waits_for_keyboard_and_application_commits() {
 }
 
 mod access;
+mod activation;
 mod locking;
 
 mod lifecycle;

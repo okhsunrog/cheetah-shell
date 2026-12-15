@@ -104,6 +104,7 @@ impl Server {
         }
     }
     pub(super) fn unmap(&mut self, surface: &WlSurface) {
+        self.surface_gone(surface);
         if self.windows.ids.remove(surface).is_some() {
             self.layout.remove(surface);
             self.windows.dirty = true;

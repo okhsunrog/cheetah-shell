@@ -103,8 +103,6 @@ impl Server {
             phase: Phase::Sealed,
             ..Lock::default()
         };
-        self.activation_target = None;
-        self.activation.retain_tokens(|_, _| false);
         self.clear_focus();
         self.requests.request(Reason::Output);
     }

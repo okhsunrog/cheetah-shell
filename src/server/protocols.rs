@@ -5,9 +5,6 @@ use smithay::{
         idle_inhibit::IdleInhibitHandler,
         idle_notify::{IdleNotifierHandler, IdleNotifierState},
         selection::primary_selection::{PrimarySelectionHandler, PrimarySelectionState},
-        xdg_activation::{
-            XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData,
-        },
     },
 };
 
@@ -33,29 +30,6 @@ impl IdleNotifierHandler for Server {
         &mut self.idle
     }
 }
-impl XdgActivationHandler for Server {
-    fn activation_state(&mut self) -> &mut XdgActivationState {
-        &mut self.activation
-    }
-    fn token_created(&mut self, _: XdgActivationToken, data: XdgActivationTokenData) -> bool {
-        self.active
-            .as_ref()
-            .and_then(Resource::client)
-            .is_some_and(|c| Some(c.id()) == data.client_id)
-    }
-    fn request_activation(
-        &mut self,
-        token: XdgActivationToken,
-        data: XdgActivationTokenData,
-        surface: WlSurface,
-    ) {
-        self.activation.remove_token(&token);
-        if !self.lock.held() && data.timestamp.elapsed().as_secs() < 10 {
-            self.activation_target = Some(surface);
-            self.requests.request(crate::scheduler::Reason::Layout);
-        }
-    }
-}
 impl smithay::wayland::tablet_manager::TabletSeatHandler for Server {}
 
 smithay::delegate_cursor_shape!(Server);
@@ -63,7 +37,6 @@ smithay::delegate_single_pixel_buffer!(Server);
 smithay::delegate_primary_selection!(Server);
 smithay::delegate_idle_notify!(Server);
 smithay::delegate_idle_inhibit!(Server);
-smithay::delegate_xdg_activation!(Server);
 
 impl smithay::wayland::xdg_foreign::XdgForeignHandler for Server {
     fn xdg_foreign_state(&mut self) -> &mut smithay::wayland::xdg_foreign::XdgForeignState {

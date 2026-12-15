@@ -191,9 +191,7 @@ impl Compositor {
         let updates = std::mem::take(&mut self.shell.updates);
         if let Some(status) = updates.status {
             self.output.hour = display::current_hour();
-            self.server
-                .activation
-                .retain_tokens(|_, t| t.timestamp.elapsed().as_secs() < 10);
+            self.server.expire_tokens();
             if self.bar.refresh_status(status) {
                 self.scheduler.request(Reason::Layout);
             }
@@ -287,6 +285,9 @@ impl Compositor {
     pub(super) fn dispatch_clients(&mut self) -> Result<()> {
         self.server.accept(&self.listener)?;
         self.display.dispatch_clients(&mut self.server)?;
+        if std::mem::take(&mut self.server.touch_revoked) {
+            self.shell.router.forget_client_touch();
+        }
         let lost = self.server.reap_locker();
         self.sync_lock(lost);
         if let Some(locker) = &mut self.locker {

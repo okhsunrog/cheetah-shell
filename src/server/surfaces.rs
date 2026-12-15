@@ -53,7 +53,6 @@ impl CompositorHandler for Server {
         if self.editor_surface.as_ref() == Some(surface) {
             self.editor_surface = None;
         }
-        self.surface_gone(surface);
         self.layout.remove(surface);
         self.requests.request(crate::scheduler::Reason::Layout);
     }

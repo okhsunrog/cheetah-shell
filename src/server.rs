@@ -1,5 +1,6 @@
 //! Smithay protocol state for one display. The outer runtime owns the
 //! event loops. Only the seat adapter applies keyboard and selection focus.
+mod activation;
 mod buffers;
 mod clients;
 pub(crate) mod layers;
@@ -56,7 +57,8 @@ pub struct Server {
     inhibitors: Vec<WlSurface>,
     primary: smithay::wayland::selection::primary_selection::PrimarySelectionState,
     pub activation: smithay::wayland::xdg_activation::XdgActivationState,
-    pub activation_target: Option<WlSurface>,
+    policy: activation::Policy,
+    pub touch_revoked: bool,
     pub panel: Option<Panel>,
     frames: crate::presentation::DisplayedScene,
     touch_route: Option<seat::TouchRoute>,
@@ -126,7 +128,8 @@ impl Server {
                 Self,
             >(dh),
             activation: smithay::wayland::xdg_activation::XdgActivationState::new::<Self>(dh),
-            activation_target: None,
+            policy: Default::default(),
+            touch_revoked: false,
             panel: None,
             frames,
             touch_route: None,

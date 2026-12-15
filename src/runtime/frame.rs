@@ -82,16 +82,11 @@ impl Compositor {
             .opening
             .as_ref()
             .is_some_and(launcher::Opening::expanding);
-        if !expanding && let Some(surface) = self.server.activation_target.as_ref() {
-            if let Some(id) = self.shell.wm.find_window(|s| s == surface) {
-                self.shell
-                    .wm
-                    .activate(id, self.shell.motion_time(Instant::now()));
-                self.shell.drawer = Default::default();
-                self.server.activation_target = None;
-            } else if !smithay::reexports::wayland_server::Resource::is_alive(surface) {
-                self.server.activation_target = None;
-            }
+        if !expanding && let Some(id) = self.server.take_activation(&self.shell.wm) {
+            self.shell
+                .wm
+                .activate(id, self.shell.motion_time(Instant::now()));
+            self.shell.drawer = Default::default();
         }
         if self
             .session

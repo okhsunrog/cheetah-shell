@@ -72,3 +72,20 @@ starts at 250 ms and doubles up to fifteen seconds. A broken or missing
 locker can therefore leave the session black indefinitely. Verify the
 helper and authentication on a development session before enabling this
 option. The supervisor cannot recover a live but unresponsive owner.
+
+## Focus, grabs and activation
+
+[The seat](../src/server/seat.rs) records the serial of the latest
+delivered touch, pointer button or keyboard press. A popup grab must
+match the seat, client, focus and a recent press. The
+[activation policy](../src/server/activation.rs) allows one client-issued
+token per such press with a ten-second lifetime. A target can be waiting
+for its initial map. Dialogs activate their root task. Unmapping the
+target cancels pending activation, including when the same wl_surface
+will be reused. Unknown and consumed tokens have no effect.
+
+Tokens created by the shell for application startup can survive a
+normal focus change. Clearing the seat at display blank or lock entry
+also invalidates those tokens. Tests in
+[the Wayland fixture](../src/server/fixture/activation.rs) issue and
+redeem tokens over the actual protocol.

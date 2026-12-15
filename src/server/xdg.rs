@@ -1,5 +1,6 @@
 //! XDG configure policy and popup grabs.
 use super::{Server, app_id, surfaces::send_scale, window_geometry, windows::EdgeToEdge};
+use smithay::reexports::wayland_server::Resource;
 use smithay::wayland::compositor::with_states;
 use smithay::{
     input::Seat,
@@ -259,6 +260,9 @@ impl XdgShellHandler for Server {
         };
         if self.lock.held()
             || self.focus.as_ref() != Some(&root)
+            || root
+                .client()
+                .is_none_or(|client| !self.recent_press(serial, &client.id()))
             || Seat::from_resource(&seat).as_ref() != Some(&self.seat_handle)
         {
             let _ = PopupManager::dismiss_popup(&root, &popup);

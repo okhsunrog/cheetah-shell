@@ -31,11 +31,18 @@ pub(super) struct TouchRoute {
 
 impl Server {
     pub(super) fn surface_gone(&mut self, surface: &WlSurface) {
+        self.forget_activation_target(surface);
+        if self.active.as_ref() == Some(surface) || self.focus.as_ref() == Some(surface) {
+            self.touch_revoked = true;
+            self.clear_focus();
+            return;
+        }
         if self
             .touch_route
             .as_ref()
             .is_some_and(|route| &route.focus.0 == surface)
         {
+            self.touch_revoked = true;
             self.cancel_touch();
         }
     }
@@ -45,6 +52,7 @@ impl Server {
         }
     }
     pub fn clear_focus(&mut self) {
+        self.revoke_activation(true);
         self.dismiss_popups();
         let serial = SERIAL_COUNTER.next_serial();
         let keyboard = self.seat_handle.get_keyboard().unwrap();
@@ -108,14 +116,13 @@ impl Server {
         time: u32,
     ) {
         let keyboard = self.seat_handle.get_keyboard().unwrap();
-        keyboard.input::<(), _>(
-            self,
-            code,
-            state,
-            SERIAL_COUNTER.next_serial(),
-            time,
-            |_, _, _| smithay::input::keyboard::FilterResult::Forward,
-        );
+        let serial = SERIAL_COUNTER.next_serial();
+        if state == smithay::backend::input::KeyState::Pressed {
+            self.note_press(serial, keyboard.current_focus().as_ref());
+        }
+        keyboard.input::<(), _>(self, code, state, serial, time, |_, _, _| {
+            smithay::input::keyboard::FilterResult::Forward
+        });
     }
     pub fn client_event(&mut self, event: ClientEvent, time: u32) {
         let pointer = self.pointer.clone();
@@ -148,6 +155,7 @@ impl Server {
                         }
                     }
                     let Some(focus) = focus else { return };
+                    self.note_press(serial, Some(&focus.0));
                     let route = self.touch_route.get_or_insert_with(|| TouchRoute {
                         coords,
                         focus: focus.clone(),
@@ -267,6 +275,9 @@ impl Server {
                 );
             }
             ClientEvent::Button(state) => {
+                if state == smithay::backend::input::ButtonState::Pressed {
+                    self.note_press(serial, pointer.current_focus().as_ref());
+                }
                 pointer.button(
                     self,
                     &ButtonEvent {
@@ -286,6 +297,7 @@ impl Server {
         if self.lock.held() || (self.active.as_ref() == active && self.focus == focus) {
             return false;
         }
+        self.revoke_activation(false);
         self.dismiss_popups();
         self.client_event(ClientEvent::Leave, time);
         self.cancel_touch();
