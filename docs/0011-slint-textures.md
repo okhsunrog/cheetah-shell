@@ -76,3 +76,19 @@ Run `scripts/check-control ARTIFACT_DIRECTORY` for the status change,
 deferred shade paint and Settings release. Use `scripts/check-pointer`
 for interaction, translation and scrolling, and add `system` as its
 second argument for the cover and notifications.
+
+## Whole-output clears on nested GLES
+
+On the Intel Arc MTL development host, a fresh Settings session occasionally
+showed clear-color triangles through the clock, header and list. The edges
+matched the diagonal of the full-screen clear quad and the diagonals of
+later subrectangles. The status and Settings textures are separate. A
+full repaint now clears the bound target directly with `glClear` under
+Smithay's full-output scissor. Partial damage and the drawer's preserved
+area still use clipped rectangles. This adds no blocking GPU wait.
+
+Use `CHEETAH_CHECK_RESTARTS=12 scripts/check-pointer "$TMPDIR/restarts"`
+to repeat the final language restore in fresh compositor processes.
+The check compares each settled heading with the live translated version
+in the first session. This tests the symptom on that rendering path and
+does not identify a specific driver fault.

@@ -370,14 +370,23 @@ impl Scene {
             self.transform.invert().transform_size(size),
             self.transform,
         )?;
-        frame.clear(
-            Color32F::new(13. / 255., 23. / 255., 31. / 255., 1.),
-            &if drawer_only {
-                Rectangle::subtract_rects_many_in_place(self.damage.clone(), [panel.app])
-            } else {
-                self.damage.clone()
-            },
-        )?;
+        let clear = Color32F::new(13. / 255., 23. / 255., 31. / 255., 1.);
+        if !drawer_only && self.damage.as_slice() == [damage] {
+            // A full repaint needs no geometry or transformed damage.
+            // Smithay has bound the output and set a full-target scissor.
+            frame.with_context(|gl| unsafe {
+                gl.ClearColor(clear.r(), clear.g(), clear.b(), clear.a());
+                gl.Clear(ffi::COLOR_BUFFER_BIT);
+                gl.ClearColor(0., 0., 0., 0.);
+            })?;
+        } else if drawer_only {
+            frame.clear(
+                clear,
+                &Rectangle::subtract_rects_many_in_place(self.damage.clone(), [panel.app]),
+            )?;
+        } else {
+            frame.clear(clear, &self.damage)?;
+        }
         // Slint clips the drawer to rounded corners. Retain the wallpaper in
         // both corner bands, even when the drawer reaches its upper detent.
         let mut background_damage = self.damage.clone();
