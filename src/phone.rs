@@ -1,6 +1,6 @@
 mod fence;
 use crate::{
-    dqe::{Color, ProfileId},
+    dqe::{Color, ProfileId, Profiles},
     kms::{Buffers, Kms, Plane},
     state::ShellState,
     transaction::{ModeChange, Output, OutputTransaction, Retry},
@@ -80,6 +80,7 @@ pub struct Phone {
     modes: Vec<smithay::reexports::drm::control::Mode>,
     reported: DrmMode,
     kms: Kms,
+    reloading: Option<std::sync::mpsc::Receiver<Option<Profiles>>>,
     buffers: Buffers,
     output: Rc<RefCell<Display>>,
     resumed: Rc<Cell<bool>>,
@@ -133,8 +134,10 @@ impl Phone {
             .into_iter()
             .find_map(|crtc| Some((crtc, drm.planes(&crtc).ok()?.primary.into_iter().next()?)))
             .context("no primary plane for DSI")?;
-        let kms = Kms::new(fd.clone(), connector.handle(), crtc, plane, mode)?;
-        if !kms.color_supported() {
+        let mut kms = Kms::new(fd.clone(), connector.handle(), crtc, plane, mode)?;
+        if kms.color_supported() {
+            kms.profiles = Profiles::load();
+        } else {
             tracing::warn!("incomplete gs-decon DQE properties, disabling calibration");
         }
         let gbm = GbmDevice::new(fd)?;
@@ -281,6 +284,7 @@ impl Phone {
             renderer,
             reported: mode,
             kms,
+            reloading: None,
             buffers,
             output,
             session,
@@ -299,11 +303,33 @@ impl Phone {
         self.reported.into()
     }
 
-    pub fn configure(&mut self, p: &crate::shell_ui::ScreenPrefs, hz: i32, hour: u32) {
+    pub fn configure(
+        &mut self,
+        p: &crate::shell_ui::ScreenPrefs,
+        hz: i32,
+        hour: u32,
+        services: &crate::services::Services,
+    ) {
         if self.resumed.replace(false) {
             self.light_key = None;
             self.buffers.reset();
-            self.kms.profiles = Default::default();
+            if self.kms.color_supported() {
+                self.reloading =
+                    Some(services.request(|_| async {
+                        tokio::task::spawn_blocking(Profiles::load).await.ok()
+                    }));
+            }
+        }
+        if let Some(rx) = &self.reloading {
+            use std::sync::mpsc::TryRecvError;
+            match rx.try_recv() {
+                Ok(Some(profiles)) => {
+                    self.kms.profiles = profiles;
+                    self.reloading = None;
+                }
+                Ok(None) | Err(TryRecvError::Disconnected) => self.reloading = None,
+                Err(TryRecvError::Empty) => {}
+            }
         }
         let mut output = self.output.borrow_mut();
         if let Some(mode) = output.mode {
@@ -383,7 +409,6 @@ impl Phone {
         self.presentation.borrow_mut().invalidate();
         self.buffers.reset();
         self.light_key = None;
-        self.kms.profiles = Default::default();
         true
     }
 

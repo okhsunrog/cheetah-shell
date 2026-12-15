@@ -402,7 +402,7 @@ pub fn render_bar(
             bar,
             gl,
             status,
-            status_frozen: false,
+            observed_status: None,
             atlas,
             framebuffer,
             stencil,
@@ -488,7 +488,7 @@ pub struct ShellUi {
     pub bar: GestureBar,
     gl: glow::Context,
     status: crate::status::Status,
-    status_frozen: bool,
+    observed_status: Option<crate::status::Status>,
 }
 use crate::services::preferences::{PinChange, Pins, config_file, read_pins};
 fn apply_status(bar: &GestureBar, status: &crate::status::Status) {
@@ -546,20 +546,27 @@ impl ShellUi {
         true
     }
     pub fn refresh_status(&mut self, status: crate::status::Status) -> bool {
-        !self.status_frozen && self.update_status(status)
+        if let Some(observed) = &mut self.observed_status {
+            *observed = status;
+            false
+        } else {
+            self.update_status(status)
+        }
     }
     /// Only the standalone test socket can supply a simulated reading.
     pub fn test_status(&mut self, value: Option<(String, i32)>) {
-        self.status_frozen = value.is_some();
-        let status = value.map_or_else(crate::status::Status::read, |(clock, battery)| {
-            crate::status::Status {
+        if let Some((clock, battery)) = value {
+            self.observed_status
+                .get_or_insert_with(|| self.status.clone());
+            self.update_status(crate::status::Status {
                 clock,
                 battery,
                 charging: self.status.charging,
                 wifi: self.status.wifi,
-            }
-        });
-        self.update_status(status);
+            });
+        } else if let Some(latest) = self.observed_status.take() {
+            self.update_status(latest);
+        }
     }
     fn update_status(&mut self, status: crate::status::Status) -> bool {
         if self.status == status {

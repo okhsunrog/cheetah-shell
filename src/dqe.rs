@@ -11,6 +11,7 @@ type Matrix = [u64; 9];
 const POINTS: usize = 17 * 17 * 17;
 
 struct Profile {
+    checksum: u32,
     input: Option<Lut<65>>,
     output: Lut<65>,
     cube: Box<Lut<POINTS>>,
@@ -56,6 +57,7 @@ impl Profile {
             .try_into()
             .unwrap();
         Ok(Self {
+            checksum,
             input: natural.then_some(input),
             output,
             cube,
@@ -162,6 +164,7 @@ pub enum ProfileId {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Color {
     pub profile: ProfileId,
+    checksum: Option<u32>,
     transform: Option<Matrix>,
 }
 
@@ -174,14 +177,16 @@ impl Color {
                 2 => ProfileId::Native,
                 _ => ProfileId::Natural,
             },
+            checksum: None,
             transform: matrix(p, warmth),
         }
     }
 
-    fn tables(self) -> (ProfileId, bool) {
+    fn tables(self) -> (ProfileId, bool, Option<u32>) {
         (
             self.profile,
             self.profile != ProfileId::Natural && self.transform.is_some(),
+            self.checksum,
         )
     }
 }
@@ -242,24 +247,44 @@ fn linear_grid(cube: &Lut<POINTS>) -> Box<Lut<POINTS>> {
 
 #[derive(Default)]
 pub struct Profiles {
-    natural: std::cell::OnceCell<Option<Profile>>,
-    adaptive: std::cell::OnceCell<Option<Profile>>,
-    adjusted: std::cell::OnceCell<Box<Lut<POINTS>>>,
+    natural: Option<Profile>,
+    adaptive: Option<Profile>,
+    adjusted: Option<Box<Lut<POINTS>>>,
 }
 
 impl Profiles {
-    pub fn resolve(&self, mut color: Color) -> Color {
-        let slot = match color.profile {
-            ProfileId::Natural => &self.natural,
-            ProfileId::Adaptive => &self.adaptive,
-            ProfileId::Native => return color,
-        };
-        let profile = slot.get_or_init(|| {
-            Profile::load(color.profile == ProfileId::Natural)
-                .map_err(|e| tracing::warn!(%e, "no valid calibration, using panel native"))
+    /// Read and validate factory exports together during device acquisition.
+    /// On seat reacquisition run this on a worker and keep using the old
+    /// immutable tables until the new set arrives.
+    pub fn load() -> Self {
+        let load = |natural| {
+            Profile::load(natural)
+                .map_err(|error| tracing::warn!(%error,natural,"missing or invalid calibration"))
                 .ok()
-        });
-        if profile.is_none() {
+        };
+        Self::prepare(load(true), load(false))
+    }
+
+    fn prepare(natural: Option<Profile>, adaptive: Option<Profile>) -> Self {
+        let adjusted = adaptive.as_ref().map(|p| linear_grid(&p.cube));
+        Self {
+            natural,
+            adaptive,
+            adjusted,
+        }
+    }
+
+    fn profile(&self, id: ProfileId) -> Option<&Profile> {
+        match id {
+            ProfileId::Natural => self.natural.as_ref(),
+            ProfileId::Adaptive => self.adaptive.as_ref(),
+            ProfileId::Native => None,
+        }
+    }
+
+    pub fn resolve(&self, mut color: Color) -> Color {
+        color.checksum = self.profile(color.profile).map(|p| p.checksum);
+        if color.checksum.is_none() {
             color.profile = ProfileId::Native;
         }
         color
@@ -273,17 +298,13 @@ impl Profiles {
         mut add: impl FnMut(&str, property::Value<'static>) -> Result<()>,
     ) -> Result<()> {
         if previous.map(Color::tables) != Some(color.tables()) {
-            let profile = match color.profile {
-                ProfileId::Natural => self.natural.get().and_then(Option::as_ref),
-                ProfileId::Adaptive => self.adaptive.get().and_then(Option::as_ref),
-                ProfileId::Native => None,
-            };
+            let profile = self.profile(color.profile);
             let linear = color.tables().1;
             let input = linear.then(|| curve(decode));
             let output = (linear && profile.is_none()).then(|| curve(encode));
             let cube = profile.map(|p| {
                 if linear {
-                    self.adjusted.get_or_init(|| linear_grid(&p.cube)).as_ref()
+                    self.adjusted.as_deref().expect("prepared adaptive grid")
                 } else {
                     p.cube.as_ref()
                 }
@@ -330,12 +351,12 @@ mod tests {
         ] {
             let mut p = display::parse(&format!("profile={profile}"));
             let base = Color::new(&p, 12);
-            assert_eq!(base.tables(), (id, false));
+            assert_eq!(base.tables(), (id, false, None));
             assert_eq!(base.transform, None);
             p.night = 1;
             let night = Color::new(&p, 12);
             assert!(night.transform.is_some());
-            assert_eq!(night.tables(), (id, id != ProfileId::Natural));
+            assert_eq!(night.tables(), (id, id != ProfileId::Natural, None));
             p.warmth = 10;
             assert_eq!(Color::new(&p, 12).tables(), night.tables());
         }
@@ -364,6 +385,32 @@ mod tests {
         assert_eq!(input[0], [0; 4]);
         assert_eq!(input[64], [65535, 65535, 65535, 0]);
         assert!(input.windows(2).all(|p| p[0][0] < p[1][0]));
+    }
+
+    #[test]
+    fn replacement_calibration_has_a_distinct_transaction_key() {
+        let prefs = display::parse("profile=0");
+        let requested = Color::new(&prefs, 12);
+        assert_eq!(
+            Profiles::default().resolve(requested).profile,
+            ProfileId::Native
+        );
+        let prepare = |value: u8| {
+            let mut data = vec![0; 8 + 2 * (65 + 195 + POINTS * 3)];
+            data[..7].copy_from_slice(b"GS201v1");
+            data[10] = value;
+            let checksum = data.iter().fold(2166136261u32, |h, &v| {
+                (h ^ u32::from(v)).wrapping_mul(16777619)
+            });
+            data.extend(checksum.to_le_bytes());
+            let set = Profiles::prepare(None, Some(Profile::decode(&data, false).unwrap()));
+            assert!(set.adjusted.is_some());
+            set.resolve(requested)
+        };
+        let old = prepare(1);
+        assert_eq!(old.profile, ProfileId::Adaptive);
+        assert_eq!(old, prepare(1));
+        assert_ne!(old.tables(), prepare(2).tables());
     }
 
     #[test]

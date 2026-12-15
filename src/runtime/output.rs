@@ -134,7 +134,7 @@ impl Compositor {
                 self.output.screen.hz,
                 _activity || self.shell.router.touching() || self.shell.animating(&self.bar),
             );
-            phone.configure(&self.output.screen, hz, self.output.hour);
+            phone.configure(&self.output.screen, hz, self.output.hour, &self.services);
             // Only publish the confirmed refresh. A rate-only completion
             // leaves both the displayed snapshot and the framebuffer intact.
             let mode = phone.mode();

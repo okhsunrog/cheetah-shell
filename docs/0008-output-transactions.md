@@ -64,7 +64,7 @@ the actual refresh rate.
 
 The [DQE code](../src/dqe.rs) stages properties into the same request. The exported v1 profiles contain no gamma matrix. GS_GAMMA_MATRIX is cleared on full upload. The user matrix uses CTM. Natural supplies its own degamma, B-fast CGC and regamma tables. Unadjusted Adaptive keeps the original export with degamma bypassed.
 
-For adjustments on encoded SDR input the shell assumes sRGB. Native pairs a 65-point decode curve with an encode curve. Adjusted Adaptive uses the decode curve and resamples its exported cube on a linear 17³ grid using tetrahedral interpolation, retaining the per-unit regamma table. This approximation can affect shadows and needs optical validation. Switching back restores the original profile. Profiles and the adjusted grid are cached in memory. Brightness and the HBM lease remain with the backlight worker.
+For adjustments on encoded SDR input the shell assumes sRGB. Native pairs a 65-point decode curve with an encode curve. Adjusted Adaptive uses the decode curve and resamples its exported cube on a linear 17³ grid using tetrahedral interpolation, retaining the per-unit regamma table. This approximation can affect shadows and needs optical validation. Switching back restores the original profile. During device acquisition both profiles and the adjusted Adaptive grid are loaded into memory. After seat reacquisition a worker reloads them while the last set remains available. A changed export checksum requests new tables even if the profile name did not change. Brightness and the HBM lease remain with the backlight worker.
 
 ## Checks
 
