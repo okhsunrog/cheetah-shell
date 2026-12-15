@@ -15,7 +15,7 @@ Use Rust modules or crates to separate responsibilities as the shell grows.
   IPC reply or a fresh client buffer to advance the animation.
 * Home, the drawer, status bar, shade and [Settings](0004-system-settings.md)
   use the embedded Slint UI. Settings remains a task with its own card.
-  Existing layer-shell support stays available to Wayland clients.
+  [Layer shell](0015-wayland-access.md) is reserved for configured session helpers.
 * Keep blocking I/O off the frame loop. Use asynchronous service calls
   or workers. Isolate individual high-risk workloads such as media
   decoding in helper processes when warranted.

@@ -1,5 +1,5 @@
 //! Run the production Wayland server without EGL, a compositor socket or a seat device.
-use super::{ClientState, Server};
+use super::{Role, Server};
 use crate::{
     input::Touch,
     panel::{Panel, Rotation},
@@ -13,9 +13,7 @@ use smithay::{
     reexports::{calloop::EventLoop, wayland_server::Display},
 };
 use std::{
-    os::unix::net::UnixStream,
     rc::Rc,
-    sync::Arc,
     time::{Duration, Instant},
 };
 use wayland_client::{
@@ -39,6 +37,8 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 
 #[derive(Default)]
 struct Client {
+    globals: Vec<String>,
+    contexts: Option<access::Manager>,
     compositor: Option<wl_compositor::WlCompositor>,
     layers: Option<layer_shell::ZwlrLayerShellV1>,
     layer_configures: Vec<(u32, i32, i32)>,
@@ -76,7 +76,9 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Client {
             name, interface, ..
         } = e
         {
+            s.globals.push(interface.clone());
             match interface.as_str() {
+                "wp_security_context_manager_v1" => s.contexts = Some(r.bind(name, 1, q, ())),
                 "wl_compositor" => {
                     let compositor = r.bind::<wl_compositor::WlCompositor, _, _>(name, 1, q, ());
                     s.surface = Some(compositor.create_surface(q, ()));
@@ -173,6 +175,10 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
+        Self::with_role(Role::Desktop)
+    }
+
+    fn with_role(role: Role) -> Self {
         let display = Display::new().unwrap();
         let mut dh = display.handle();
         let events = EventLoop::try_new().unwrap();
@@ -196,15 +202,14 @@ impl Fixture {
             Some(Scale::Fractional(panel.pixels_per_logical)),
             None,
         );
+        output.create_global::<Server>(&dh);
         server.output = Some(output);
         server.configure_work_area(&panel);
         let mut input = ShellState::new(false);
         input.frames = Some(server.frames.clone());
         input.configure_geometry(&panel, Atlas::new(&panel));
-        let (a, b) = UnixStream::pair().unwrap();
-        dh.insert_client(a, Arc::new(ClientState::default()))
-            .unwrap();
-        let conn = Connection::from_socket(b).unwrap();
+        server.enable_session_lock();
+        let conn = Connection::from_socket(role.socket(&mut dh).unwrap()).unwrap();
         let queue = conn.new_event_queue();
         let q = queue.handle();
         conn.display().get_registry(&q, ());
@@ -599,7 +604,7 @@ fn fullscreen_reversal_waits_for_the_latest_committed_serial() {
 
 #[test]
 fn rotation_waits_for_keyboard_and_application_commits() {
-    let mut f = Fixture::new();
+    let mut f = Fixture::with_role(Role::Keyboard);
     f.map_fullscreen();
     let frame = f.submit();
     assert!(f.server.frames.borrow_mut().complete(frame));
@@ -667,3 +672,5 @@ fn rotation_waits_for_keyboard_and_application_commits() {
     crate::layers::layout(&output, &mut landscape, &mut f.server.layout);
     assert!(f.layout_ready(50));
 }
+
+mod access;

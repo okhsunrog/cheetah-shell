@@ -254,7 +254,7 @@ impl Compositor {
         }
     }
     pub(super) fn dispatch_clients(&mut self) -> Result<()> {
-        self.server.accept(&self.listener, &mut self.dh)?;
+        self.server.accept(&self.listener)?;
         self.display.dispatch_clients(&mut self.server)?;
         if self.shell.locked != self.server.lock.held() {
             self.bar.reset_settings();

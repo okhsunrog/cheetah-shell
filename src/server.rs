@@ -1,3 +1,5 @@
+mod clients;
+use clients::{ClientState, Role};
 use crate::wm::{WindowId,WindowManager};
 use crate::{input::ClientEvent, snapshot::Coordinates};
 use smithay::{
@@ -16,8 +18,7 @@ use smithay::{
     reexports::{
         wayland_protocols::xdg::shell::server::xdg_toplevel,
         wayland_server::{
-            Client, DisplayHandle, ListeningSocket, Resource,
-            backend::ClientData,
+            Client, DisplayHandle, Resource,
             protocol::{wl_buffer::WlBuffer, wl_seat::WlSeat, wl_surface::WlSurface},
         },
     },
@@ -48,7 +49,7 @@ use smithay::wayland::{
 use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode;
 use smithay::utils::{Logical, Rectangle, Size, Transform};
 use crate::panel::Panel;
-use std::{os::unix::fs::MetadataExt, sync::Arc};
+use std::os::unix::fs::MetadataExt;
 #[derive(Default)]
 struct EdgeToEdge(std::cell::Cell<bool>);
 pub fn edge_to_edge(surface: &WlSurface) -> bool {
@@ -118,7 +119,7 @@ pub struct Server {
     pub output: Option<smithay::output::Output>,
     pub layers: smithay::wayland::shell::wlr_layer::WlrLayerShellState,
     pub popups: smithay::desktop::PopupManager,
-    pub keyboard_pid: Option<i32>,
+    protocol_loop: smithay::reexports::calloop::LoopHandle<'static, Self>,
     edge_apps: std::collections::HashSet<String>,
     compositor: CompositorState,
     shm: ShmState,
@@ -166,15 +167,11 @@ impl Server {
     ) -> anyhow::Result<Self> {
         let mut seat = SeatState::new();
         let mut seat_handle = seat.new_wl_seat(dh, "seat0");
-        let trusted_keyboard =
-            |client: &Client| client.get_data::<ClientState>().is_some_and(|s| s.keyboard);
-        smithay::wayland::input_method::InputMethodManagerState::new::<Self, _>(
-            dh,
-            trusted_keyboard,
-        );
+        smithay::wayland::security_context::SecurityContextState::new::<Self, _>(dh, Role::desktop);
+        smithay::wayland::input_method::InputMethodManagerState::new::<Self, _>(dh, Role::keyboard);
         smithay::wayland::virtual_keyboard::VirtualKeyboardManagerState::new::<Self, _>(
             dh,
-            trusted_keyboard,
+            Role::keyboard,
         );
         smithay::wayland::text_input::TextInputManagerState::new::<Self>(dh);
         smithay::wayland::cursor_shape::CursorShapeManagerState::new::<Self>(dh);
@@ -215,9 +212,12 @@ impl Server {
             }
         }
         Ok(Self {
-            keyboard_pid: None,
+            protocol_loop: timers.clone(),
             output: None,
-            layers: smithay::wayland::shell::wlr_layer::WlrLayerShellState::new::<Self>(dh),
+            layers: smithay::wayland::shell::wlr_layer::WlrLayerShellState::new_with_filter::<
+                Self,
+                _,
+            >(dh, Role::layers),
             popups: Default::default(),
             compositor: CompositorState::new_v6::<Self>(dh),
             shm: ShmState::new::<Self>(dh, vec![]),
@@ -268,35 +268,6 @@ impl Server {
                 }
             }
         }
-    }
-    #[cfg(feature = "phone")]
-    pub fn editor_socket(
-        &self,
-        dh: &mut DisplayHandle,
-    ) -> anyhow::Result<std::os::unix::net::UnixStream> {
-        let (server, client) = std::os::unix::net::UnixStream::pair()?;
-        dh.insert_client(
-            server,
-            Arc::new(ClientState {
-                editor: true,
-                ..Default::default()
-            }),
-        )?;
-        Ok(client)
-    }
-    pub fn accept(&self, listener: &ListeningSocket, dh: &mut DisplayHandle) -> anyhow::Result<()> {
-        while let Some(stream) = listener.accept()? {
-            let peer = smithay::reexports::rustix::net::sockopt::socket_peercred(&stream)?;
-            dh.insert_client(
-                stream,
-                Arc::new(ClientState {
-                    compositor: Default::default(),
-                    editor: false,
-                    keyboard: self.keyboard_pid == Some(peer.pid.as_raw_nonzero().get()),
-                }),
-            )?;
-        }
-        Ok(())
     }
     fn dismiss_popups(&mut self) {
         if let Some(mut grab) = self.popup_grab.take() {
@@ -813,13 +784,6 @@ impl Server {
         wm.sync(roots)
     }
 }
-#[derive(Default)]
-struct ClientState {
-    editor: bool,
-    compositor: CompositorClientState,
-    keyboard: bool,
-}
-impl ClientData for ClientState {}
 impl CompositorHandler for Server {
     fn compositor_state(&mut self) -> &mut CompositorState {
         &mut self.compositor
@@ -831,10 +795,8 @@ impl CompositorHandler for Server {
             .compositor
     }
     fn new_surface(&mut self, surface: &WlSurface) {
-        if surface.client().is_some_and(|c| {
-            c.get_data::<ClientState>()
-                .is_some_and(|state| state.editor)
-        }) {
+        #[cfg(any(feature = "phone", test))]
+        if surface.client().as_ref().is_some_and(Role::editor) {
             self.editor_surface = Some(surface.clone());
             self.requests.request(crate::scheduler::Reason::Layout);
         }

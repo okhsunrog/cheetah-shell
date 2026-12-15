@@ -1,0 +1,138 @@
+//! Access belongs to the connection. No application name, PID or sandbox
+//! metadata can opt an ordinary connection into a private role.
+use super::Server;
+use smithay::{
+    reexports::wayland_server::{Client, DisplayHandle, ListeningSocket, backend::ClientData},
+    wayland::{
+        compositor::CompositorClientState,
+        security_context::{
+            SecurityContext, SecurityContextHandler, SecurityContextListenerSource,
+        },
+        session_lock::SessionLockManagerState,
+    },
+};
+use std::{
+    ffi::OsStr,
+    io,
+    os::{fd::OwnedFd, unix::net::UnixStream},
+    process::{Child, Command, Stdio},
+    sync::Arc,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Role {
+    Desktop,
+    Restricted,
+    Keyboard,
+    Layer,
+    Locker,
+    #[cfg(any(feature = "phone", test))]
+    Editor,
+}
+
+pub(super) struct ClientState {
+    role: Role,
+    pub compositor: CompositorClientState,
+}
+
+impl ClientData for ClientState {}
+
+impl Role {
+    fn of(client: &Client) -> Option<Self> {
+        client.get_data::<ClientState>().map(|s| s.role)
+    }
+
+    pub(super) fn keyboard(client: &Client) -> bool {
+        Self::of(client) == Some(Self::Keyboard)
+    }
+
+    pub(super) fn desktop(client: &Client) -> bool {
+        Self::of(client) == Some(Self::Desktop)
+    }
+
+    pub(super) fn layers(client: &Client) -> bool {
+        matches!(Self::of(client), Some(Self::Keyboard | Self::Layer))
+    }
+
+    #[cfg(any(feature = "phone", test))]
+    pub(super) fn editor(client: &Client) -> bool {
+        Self::of(client) == Some(Self::Editor)
+    }
+
+    pub(super) fn insert(self, dh: &mut DisplayHandle, socket: UnixStream) -> io::Result<()> {
+        dh.insert_client(
+            socket,
+            Arc::new(ClientState {
+                role: self,
+                compositor: Default::default(),
+            }),
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn socket(self, dh: &mut DisplayHandle) -> io::Result<UnixStream> {
+        let (server, client) = UnixStream::pair()?;
+        self.insert(dh, server)?;
+        Ok(client)
+    }
+}
+
+impl Server {
+    pub fn accept(&mut self, listener: &ListeningSocket) -> io::Result<()> {
+        while let Some(stream) = listener.accept()? {
+            Role::Desktop.insert(&mut self.dh, stream)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "phone")]
+    pub fn editor_socket(&mut self) -> io::Result<UnixStream> {
+        Role::Editor.socket(&mut self.dh)
+    }
+
+    pub fn spawn_keyboard(&mut self, program: &OsStr, display: &OsStr) -> io::Result<Child> {
+        self.spawn_helper(Role::Keyboard, program, display)
+    }
+
+    pub fn spawn_layer(&mut self, program: &OsStr, display: &OsStr) -> io::Result<Child> {
+        self.spawn_helper(Role::Layer, program, display)
+    }
+
+    fn spawn_helper(&mut self, role: Role, program: &OsStr, display: &OsStr) -> io::Result<Child> {
+        let socket = role.socket(&mut self.dh)?;
+        // Squeekboard uses the GDK connection for all three globals. Pass
+        // the socket as stdin in this child only. A second connection via
+        // WAYLAND_DISPLAY always has the ordinary desktop role.
+        Command::new(program)
+            .stdin(Stdio::from(OwnedFd::from(socket)))
+            .env("WAYLAND_SOCKET", "0")
+            .env("WAYLAND_DISPLAY", display)
+            .spawn()
+    }
+
+    pub fn enable_session_lock(&mut self) {
+        self.lock_manager = Some(SessionLockManagerState::new::<Self, _>(
+            &self.dh,
+            |client| Role::of(client) == Some(Role::Locker),
+        ));
+    }
+}
+
+impl SecurityContextHandler for Server {
+    fn context_created(&mut self, source: SecurityContextListenerSource, _: SecurityContext) {
+        // Smithay unregisters both descriptors on closure of the lifetime
+        // FD. Existing clients retain their restricted role until disconnect.
+        if let Err(e) = self
+            .protocol_loop
+            .insert_source(source, |socket, _, server| {
+                if let Err(e) = Role::Restricted.insert(&mut server.dh, socket) {
+                    tracing::warn!(%e, "accept restricted client");
+                }
+            })
+        {
+            tracing::warn!(%e, "register security context listener");
+        }
+    }
+}
+
+smithay::delegate_security_context!(Server);

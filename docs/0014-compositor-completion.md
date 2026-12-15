@@ -12,7 +12,7 @@ Use the December 14 review as the scope. The tests protect invariants and
 agreed behavior. Keep the undecided parts of gesture physics and appearance
 easy to experiment with instead of freezing a complete reference UX.
 
-- [ ] **Wayland clients.** Assign capabilities on connection. Only designated
+- [x] **Wayland clients.** Assign capabilities on connection. Only designated
   private clients can create layers, lock the session or inject keyboard
   input. Support security-context-v1 with no nesting. Test real registries
   and listener lifetime.

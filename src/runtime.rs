@@ -44,6 +44,7 @@ pub struct Compositor {
     // Drop children before their Wayland server, and GL resources before the backend.
     _child: Spawned,
     _keyboard: Spawned,
+    _layers: Vec<Spawned>,
     protocol_events: EventLoop<'static, Server>,
     listener: ListeningSocket,
     socket: OsString,
@@ -162,16 +163,10 @@ impl Compositor {
         }
         #[cfg(feature = "phone")]
         if native {
-            bar.editor()
-                .connect(server.editor_socket(&mut display.handle())?, &handle)?;
+            bar.editor().connect(server.editor_socket()?, &handle)?;
         }
         if native {
-            server.lock_manager = Some(
-                smithay::wayland::session_lock::SessionLockManagerState::new::<Server, _>(
-                    &dh,
-                    |_| true,
-                ),
-            );
+            server.enable_session_lock();
             smithay::wayland::presentation::PresentationState::new::<Server>(
                 &dh,
                 smithay::utils::Clock::<smithay::utils::Monotonic>::new().id() as u32,
@@ -188,15 +183,8 @@ impl Compositor {
         output.wayland.create_global::<Server>(&dh);
         server.output = Some(output.wayland.clone());
         let _keyboard = Spawned(if native {
-            match Command::new("squeekboard")
-                .env("WAYLAND_DISPLAY", &socket)
-                .env_remove("WAYLAND_SOCKET")
-                .spawn()
-            {
-                Ok(child) => {
-                    server.keyboard_pid = Some(child.id() as i32);
-                    Some(child)
-                }
+            match server.spawn_keyboard("squeekboard".as_ref(), &socket) {
+                Ok(child) => Some(child),
                 Err(e) => {
                     tracing::warn!(%e, "start on-screen keyboard");
                     None
@@ -205,6 +193,19 @@ impl Compositor {
         } else {
             None
         });
+        let mut layers = Vec::new();
+        if native && let Some(paths) = std::env::var_os("CHEETAH_LAYER_CLIENTS") {
+            for path in std::env::split_paths(&paths) {
+                if !path.is_absolute() {
+                    tracing::warn!(?path, "layer executable must be an absolute path");
+                    continue;
+                }
+                match server.spawn_layer(path.as_os_str(), &socket) {
+                    Ok(child) => layers.push(Spawned(Some(child))),
+                    Err(e) => tracing::warn!(%e, ?path, "start layer client"),
+                }
+            }
+        }
         let _child = Spawned(if let Some((program, args)) = command.split_first() {
             Some(
                 Command::new(program)
@@ -250,6 +251,7 @@ impl Compositor {
         Ok(Self {
             _child,
             _keyboard,
+            _layers: layers,
             events,
             services,
             protocol_events,
