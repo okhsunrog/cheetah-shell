@@ -1,4 +1,5 @@
 use crate::focus::KeyboardTarget;
+use crate::gesture::arena::{Arena, Kind};
 use crate::scheduler::Reason;
 use crate::state::ShellState;
 use smithay::backend::{
@@ -92,7 +93,10 @@ enum Contact {
         modal: bool,
     },
     Settings,
-    SettingsEdge([f64; 2]),
+    SettingsEdge {
+        start: [f64; 2],
+        down: Instant,
+    },
     SideBar([f64; 2]),
     Navigation {
         tap_at: Option<[f64; 2]>,
@@ -158,7 +162,8 @@ impl ShellState {
     pub fn tasks_changed(&mut self, now: Instant) {
         // Header coordinates point into a compact atlas. Never replay a tap
         // against the replacement header when its sprite slot is reused.
-        if matches!(self.router.contact, Some(Contact::Card { .. })) && !self.router.movement.moved
+        if matches!(self.router.contact, Some(Contact::Card { .. }))
+            && self.gesture().accepts(Kind::Tap)
         {
             self.cancel(now);
         }
@@ -298,6 +303,9 @@ impl ShellState {
 
     fn begin_contact(&mut self, target: Target, p: [f64; 2], now: Instant) {
         if matches!(target, Target::Blocked) {
+            if self.router.contact.is_none() {
+                self.router.arena = Arena::default();
+            }
             return;
         }
         if !matches!(target, Target::Audio { .. }) && self.volume_until.take().is_some() {
@@ -309,8 +317,7 @@ impl ShellState {
         ) {
             self.opening = None;
         }
-        self.router.movement = Default::default();
-        self.router.contact = Some(match target {
+        let contact = match target {
             Target::Blocked => return,
             Target::DismissOpening => {
                 self.requests.request(Reason::Shell);
@@ -374,7 +381,10 @@ impl ShellState {
                     top,
                 }
             }
-            Target::SettingsEdge => Contact::SettingsEdge(p),
+            Target::SettingsEdge => Contact::SettingsEdge {
+                start: p,
+                down: now,
+            },
             Target::Settings => {
                 self.router
                     .events
@@ -398,11 +408,18 @@ impl ShellState {
                     tap_at: tap.then_some(p),
                 }
             }
-        });
+        };
+        self.router.arena = Arena::for_contact(&contact);
+        self.router.contact = Some(contact);
+    }
+    pub fn gesture(&self) -> Arena {
+        self.wm.lift.arena().unwrap_or(self.router.arena)
     }
     fn motion(&mut self, p: [f64; 2], now: Instant) {
-        if let Some(contact) = &self.router.contact {
-            self.router.movement.observe(contact, p);
+        if let Some(contact) = &self.router.contact
+            && self.wm.lift.arena().is_none()
+        {
+            self.router.arena.observe(contact, p);
         }
         match self.router.contact {
             Some(Contact::Cover(start)) => {
@@ -437,12 +454,21 @@ impl ShellState {
                     .events
                     .push(ShellEvent::SettingsTouch(p, TouchPhase::Moved, now));
             }
-            Some(Contact::SettingsEdge(_) | Contact::SideBar(_)) => {}
+            Some(Contact::SettingsEdge { start, down })
+                if self.router.arena.winner() == Some(Kind::Settings) =>
+            {
+                self.router.contact = Some(Contact::Settings);
+                self.router.events.extend([
+                    ShellEvent::SettingsTouch(start, TouchPhase::Started, down),
+                    ShellEvent::SettingsTouch(p, TouchPhase::Moved, now),
+                ]);
+            }
+            Some(Contact::SettingsEdge { .. } | Contact::SideBar(_)) => {}
             Some(Contact::Shade { .. }) => {
                 self.shade.motion(p[1]);
             }
             Some(Contact::Launcher { .. }) => {
-                if self.router.movement.axis == recognition::Axis::Vertical {
+                if self.router.arena.winner() == Some(Kind::Drawer) {
                     self.drawer
                         .motion(-p[1] / (1. - self.wm.lift.sheet_fraction()));
                 }
@@ -472,7 +498,13 @@ impl ShellState {
     }
     fn finish_contact(&mut self, now: Instant, touch: Option<(TouchSlot, u32, u32)>) {
         if let Some(contact) = self.router.contact.take() {
+            // The final sample itself may cross the hold deadline.
+            if self.wm.lift.arena().is_some() {
+                self.wm.lift.animate(now);
+            }
+            self.router.arena = self.gesture();
             let finish = self.release(contact, now);
+            self.router.arena.complete(Kind::Tap);
             self.apply_finish(finish, now, touch);
         }
     }
@@ -516,8 +548,8 @@ impl ShellState {
             Action::CloseShade => self.shade.close(now),
             Action::OpenShade => self.shade.open(now),
             Action::Shell(event) => self.router.events.push(event),
-            Action::SettingsTap(start) => self.router.events.extend([
-                ShellEvent::SettingsTouch(start, TouchPhase::Started, now),
+            Action::SettingsTap(start, down) => self.router.events.extend([
+                ShellEvent::SettingsTouch(start, TouchPhase::Started, down),
                 ShellEvent::SettingsTouch(p, TouchPhase::Ended, now),
             ]),
             Action::ClientBack => self.router.client_events.push(ClientEvent::Back(
@@ -551,6 +583,8 @@ impl ShellState {
 
     pub fn cancel(&mut self, now: Instant) {
         self.reset_pointer();
+        self.router.arena = self.gesture();
+        self.router.arena.cancel();
         self.pull = 0.;
         self.router.client_events.push(ClientEvent::Leave);
         if let Some(contact) = self.router.contact.take() {
@@ -616,8 +650,12 @@ impl ShellState {
                 self.begin_contact(target, p, now);
             }
             Dispatch::Motion(p) => {
-                self.router.pointer = p;
-                self.motion(p, now);
+                // A stale or blocked press has no recipient. Its motion
+                // must never become a synthetic mouse hover on new content.
+                if self.router.contact.is_some() {
+                    self.router.pointer = p;
+                    self.motion(p, now);
+                }
             }
             Dispatch::Up(slot, down) => {
                 self.finish_contact(now, Some((slot, down, (us / 1000) as u32)));
@@ -726,6 +764,9 @@ impl ShellState {
                                 | NamedKey::F6
                                 | NamedKey::F7
                                 | NamedKey::F8
+                                | NamedKey::F10
+                                | NamedKey::F11
+                                | NamedKey::F12
                         )
                     ) =>
             {

@@ -66,3 +66,42 @@ contacts, cancellation, rotation and window changes. It checks slot
 ownership and geometry without specifying a preferred final page.
 Use the control and pointer checks in the [README](../README.md) to
 exercise the rendered scene and Wayland clients.
+
+## Competition and handoff
+
+The [gesture arena](../src/gesture/arena.rs) holds the eligible set for
+a sequence. A claim retires competitors. Cancellation and completion
+are terminal. The explicit navigation handoffs are lift to Overview hold
+and hold to carousel. The latter resets velocity history at the hold
+point so a preceding flick cannot act as a horizontal fling.
+
+| Start | Candidates and arbitration |
+| --- | --- |
+| Client edge | Deliver immediately. A vertical scroll or extra finger rules out Back. A winning Back sends one cancel, then consumes remaining contacts until release. |
+| Bottom beside handle | Defer a possible app tap while navigation considers lift or switch. |
+| Overview card | An upward drag can dismiss the pressed card. A horizontal drag claims the carousel. Removing the card revokes its pending tap. |
+| Launcher | Vertical movement opens the drawer. Horizontal movement competes with a tap before paging. |
+| Settings edge | A vertical scroll replays the original press and time to the list. An inward horizontal motion claims Back. |
+| Brightness and volume | Capture immediately. Crossing a sheet or app never transfers that drag. |
+
+[Navigation](../src/gesture/navigation.rs) turns samples, hold timing and
+release velocity into motion and a destination. The [deck](../src/gesture.rs)
+applies transforms and springs. A closing sheet stops claiming input once
+its remaining height rounds to zero pixels.
+
+Use `cheetahctl inspect gesture` to see the current or last decision. It
+reports the state, winner, active candidates and retired candidates. Use
+`cheetahctl tune` to read test-session parameters and `cheetahctl tune reset`
+to restore defaults. Nothing is persisted.
+
+| Name | Default | Range |
+| --- | ---: | ---: |
+| `hold-ms` | 110 | 20–1000 |
+| `travel-dp` | 36 | 4–180 |
+| `fling-dp-s` | 1100 | 100–8000 |
+| `switch-bias` | 1.2 | 0.25–4 |
+| `spring-rate` | 22 | 2–80 |
+
+Navigation snapshots recognition thresholds at press time. The spring
+rate affects the next simulation step. Tune from the nested playground
+with F10 to select a parameter and F11 or F12 to decrease or increase it.

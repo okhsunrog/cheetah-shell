@@ -1,6 +1,6 @@
 //! Decide how to finish an interaction without mutating the scene. Complete
 //! or roll back the drag before delivering the action it produced.
-use super::{Contact, Layer, ShellEvent, ShellState, TouchPhase, recognition};
+use super::{Contact, Kind, Layer, ShellEvent, ShellState, TouchPhase};
 use std::time::{Duration, Instant};
 
 pub(super) enum Motion {
@@ -25,7 +25,7 @@ pub(super) enum Action {
     OpenShade,
     CloseShade,
     Shell(ShellEvent),
-    SettingsTap([f64; 2]),
+    SettingsTap([f64; 2], Instant),
     ClientBack,
     ClientTap([f64; 2]),
     ReleaseButton,
@@ -61,7 +61,7 @@ impl Finish {
             Contact::Audio(_)
             | Contact::Light { .. }
             | Contact::Banner(..)
-            | Contact::SettingsEdge(_)
+            | Contact::SettingsEdge { .. }
             | Contact::SideBar(_) => Self::new(Motion::None, Action::None),
         }
     }
@@ -70,7 +70,7 @@ impl Finish {
 impl ShellState {
     pub(super) fn release(&self, contact: Contact, now: Instant) -> Finish {
         let p = self.router.pointer;
-        let moved = self.router.movement.moved;
+        let moved = !self.gesture().accepts(Kind::Tap);
         let action = match contact {
             Contact::Cover(start) => {
                 let up = (start[1] - p[1]) * self.height_dp;
@@ -138,11 +138,11 @@ impl ShellState {
             Contact::Settings => {
                 Action::Shell(ShellEvent::SettingsTouch(p, TouchPhase::Ended, now))
             }
-            Contact::SettingsEdge(start) => {
-                if recognition::inward(start, p) && (p[1] - start[1]).abs() < 0.1 {
+            Contact::SettingsEdge { start, down } => {
+                if self.router.arena.winner() == Some(Kind::Back) {
                     Action::Shell(ShellEvent::SettingsBack)
                 } else if !moved {
-                    Action::SettingsTap(start)
+                    Action::SettingsTap(start, down)
                 } else {
                     Action::None
                 }
@@ -157,7 +157,7 @@ impl ShellState {
                 return Finish::new(Motion::FinishShade(p[1]), action);
             }
             Contact::Launcher { start, down, top } => {
-                if self.router.movement.axis == recognition::Axis::Vertical {
+                if self.router.arena.winner() == Some(Kind::Drawer) {
                     let travel = 1. - self.wm.lift.sheet_fraction();
                     return Finish::new(Motion::FinishDrawer(-p[1] / travel), Action::None);
                 }
@@ -178,14 +178,14 @@ impl ShellState {
     }
 
     fn side_action(&self, start: [f64; 2], p: [f64; 2]) -> Action {
-        if !self.router.movement.moved {
+        if self.gesture().accepts(Kind::Tap) {
             return if self.shade.position > 0. {
                 Action::CloseShade
             } else {
                 Action::OpenShade
             };
         }
-        if !recognition::inward(start, p) || self.shade.engaged() {
+        if self.router.arena.winner() != Some(Kind::Back) || self.shade.engaged() {
             return Action::None;
         }
         if self.settings_active() {
@@ -201,7 +201,7 @@ impl ShellState {
     }
 
     fn launcher_action(&self, start: [f64; 2], p: [f64; 2], top: f64, elapsed: Duration) -> Action {
-        if self.router.movement.moved {
+        if !self.gesture().accepts(Kind::Tap) {
             return if top < 0.01 && (p[0] - start[0]).abs() > 0.12 {
                 Action::Shell(ShellEvent::Page(if p[0] < start[0] { 1 } else { -1 }))
             } else {
@@ -280,12 +280,10 @@ mod tests {
             down: now,
             top: 0.,
         };
-        input.router.movement.observe(&contact, [0.5, 0.4]);
+        input.router.arena = super::super::Arena::for_contact(&contact);
+        input.router.arena.observe(&contact, [0.5, 0.4]);
         input.router.pointer = [0.1, 0.5];
-        input
-            .router
-            .movement
-            .observe(&contact, input.router.pointer);
+        input.router.arena.observe(&contact, input.router.pointer);
         let result = input.release(contact, now);
         assert!(matches!(result.motion, Motion::FinishDrawer(_)));
         assert!(matches!(result.action, Action::None));

@@ -160,9 +160,20 @@ impl Control {
         };
         match args {
             ["inspect"]
-            | ["inspect", "focus" | "tasks" | "scene" | "textures"]
+            | [
+                "inspect",
+                "focus" | "tasks" | "scene" | "textures" | "gesture",
+            ]
             | ["screenshot"]
             | ["quit"] => {}
+            ["tune"] => {}
+            ["tune", "reset"] => input.wm.lift.tuning = Default::default(),
+            ["tune", name, value] => input
+                .wm
+                .lift
+                .tuning
+                .set(name, value.parse()?)
+                .map_err(anyhow::Error::msg)?,
             ["status", "system"] => ui.test_status(None),
             ["status", clock, battery] => {
                 let time = chrono::NaiveTime::parse_from_str(clock, "%H:%M")?;
@@ -332,7 +343,22 @@ impl Control {
                 View::Overview => "overview",
                 View::Transition => "transition",
             };
-            let state = if request
+            let state = if request.command.split_ascii_whitespace().next() == Some("tune") {
+                let tuning = input.wm.lift.tuning;
+                serde_json::Value::Object(
+                    crate::gesture::Tuning::PARAMETERS
+                        .into_iter()
+                        .map(|name| (name.to_owned(), serde_json::json!(tuning.value(name))))
+                        .collect(),
+                )
+            } else if request
+                .command
+                .split_ascii_whitespace()
+                .eq(["inspect", "gesture"])
+            {
+                let gesture = input.gesture();
+                serde_json::json!({"state":gesture.phase(),"winner":gesture.winner().map(|g|g.name()),"active":gesture.candidates(false).collect::<Vec<_>>(), "retired":gesture.candidates(true).collect::<Vec<_>>()})
+            } else if request
                 .command
                 .split_ascii_whitespace()
                 .eq(["inspect", "textures"])

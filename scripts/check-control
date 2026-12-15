@@ -75,11 +75,21 @@ ctl advance 1000ms | jq -e '.shade == 0 and .focus.keyboard == "org.cheetah.Fram
 
 ctl scene app
 ctl advance 1000ms
+ctl tune hold-ms 130 | jq -e '.["hold-ms"] == 130'
+if ctl tune spring-rate NaN 2>/dev/null; then exit 1; fi
 ctl touch down 0 720 3090
+ctl inspect gesture | jq -e '.state == "possible" and (.active|index("switch")!=null)'
 ctl advance 60ms
 ctl touch move 0 720 1950
-ctl advance 150ms
+ctl inspect gesture | jq -e '.state == "claimed" and .winner == "lift"'
+ctl tune reset | jq -e '.["hold-ms"] == 110'
+# This press captured 130 ms. Reset only affects the next press.
+ctl advance 120ms
+ctl inspect gesture | jq -e '.winner == "lift"'
+ctl advance 30ms
+ctl inspect gesture | jq -e '.winner == "overview-hold"'
 ctl touch up 0
+ctl inspect gesture | jq -e '.state == "completed" and .winner == "overview-hold"'
 ctl advance 1000ms
 ctl inspect | jq -e '.focus.active == null and .lift == 1'
 ctl inspect scene >"$artifacts/overview-scene.json"

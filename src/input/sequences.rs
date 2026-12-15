@@ -114,3 +114,23 @@ fn check_sequence(ops: Vec<Op>) -> Result<(), TestCaseError> {
     }
     Ok(())
 }
+
+#[test]
+fn a_blocked_press_cannot_turn_into_hover_when_a_frame_becomes_available() {
+    let mut shell = ShellState::new(false);
+    shell.wm.lift.reconcile(1, 0.);
+    shell.frames = Some(Default::default());
+    let t = Instant::now();
+    let slot = Some(0).into();
+    shell.touch(Touch::Down(slot, [0.5, 0.5]), 0, t);
+    assert!(shell.router.contact.is_none());
+    shell.frames = None;
+    shell.touch(
+        Touch::Motion(slot, [0.6, 0.6]),
+        1000,
+        t + Duration::from_millis(1),
+    );
+    assert!(shell.router.client_events.is_empty());
+    shell.touch(Touch::Up(slot), 2000, t + Duration::from_millis(2));
+    assert!(!shell.router.touching());
+}

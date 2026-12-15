@@ -27,7 +27,7 @@ easy to experiment with instead of freezing a complete reference UX.
 - [x] **Services.** Move interactive preference persistence, pin changes
   and application startup off the compositor thread. Preserve ordering,
   report failures and check shutdown. Keep UI objects on their owner thread.
-- [ ] **Gesture arbitration.** Model competing candidates, claims,
+- [x] **Gesture arbitration.** Model competing candidates, claims,
   cancellation and handoff for client Back, deferred taps, system
   navigation, card dismissal, sheets, paging and sliders. Test conflicts
   and cancellation in addition to the happy paths.

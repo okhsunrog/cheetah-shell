@@ -9,12 +9,13 @@ use std::{
 };
 
 const HELP: &str = "cheetahctl (requires cheetah-shell --test-mode)
-  inspect [focus|tasks|scene|textures]           JSON state
+  inspect [focus|tasks|scene|textures|gesture]           JSON state
   activate TASK_ID | close TASK_ID
   scene home|drawer|shade|overview|app|settings
   pause | resume | advance 100ms
   rotate 0|90|180|270
   status HH:MM PERCENT | status system
+  tune [reset | NAME NUMBER]
   touch down|move SLOT X Y | touch up SLOT | touch cancel
   pointer move X Y | pointer down|up | pointer scroll DY
   key EVDEV_CODE                  press and release

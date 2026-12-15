@@ -1,63 +1,16 @@
+//! Deck animation and card transforms. Gesture decisions are in navigation.
+pub mod arena;
+mod navigation;
+use arena::Kind;
 use cheetah_look::Spring;
-use std::{
-    collections::VecDeque,
-    time::{Duration, Instant},
-};
+#[cfg(test)]
+use navigation::HOLD;
+pub use navigation::Tuning;
+use navigation::{Drag, Grab};
+use std::time::{Duration, Instant};
 
 const CARD: f64 = 0.70;
 pub const NAVIGATION_HEIGHT_DP: f64 = 34.;
-const OVERVIEW_TRAVEL_DP: f64 = 36.;
-const OVERVIEW_CANCEL_DP: f64 = 27.;
-const HOME_FLING_DP_PER_SECOND: f64 = 1100.;
-const VELOCITY_WINDOW: Duration = Duration::from_millis(60);
-const HOLD: Duration = Duration::from_millis(110);
-
-#[derive(Clone, Copy, PartialEq)]
-enum Axis {
-    Pending,
-    Vertical,
-    Horizontal,
-    Dismiss,
-}
-
-struct Grab {
-    origin: [f64; 2],
-    height_dp: f64,
-    last: [f64; 2],
-    anchor: [f64; 2],
-    still: Instant,
-    samples: VecDeque<(Instant, [f64; 2])>,
-    open: f64,
-    row: f64,
-    card: Option<usize>,
-    overview_edge: bool,
-    axis: Axis,
-    overview_armed: bool,
-    held: bool,
-}
-
-impl Grab {
-    fn record(&mut self, now: Instant, point: [f64; 2]) {
-        self.last = point;
-        self.samples.push_back((now, point));
-        // Keep the sample spanning the start of the window, including on sparse input.
-        while self
-            .samples
-            .get(1)
-            .is_some_and(|(t, _)| now.saturating_duration_since(*t) >= VELOCITY_WINDOW)
-        {
-            self.samples.pop_front();
-        }
-    }
-
-    fn release_velocity(&mut self, now: Instant) -> [f64; 2] {
-        // Touch-up carries no coordinates. Time since the last motion is part of the stop.
-        self.record(now, self.last);
-        let &(t, point) = self.samples.front().unwrap();
-        let dt = now.saturating_duration_since(t).as_secs_f64().max(0.008);
-        std::array::from_fn(|i| (self.last[i] - point[i]) / dt)
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Destination {
@@ -84,6 +37,7 @@ struct Dismissal {
 /// Positions are measured in app work-area widths and heights. Open goes from
 /// fullscreen (0) through overview (1) to the home screen (2).
 pub struct Lift {
+    pub tuning: Tuning,
     pub progress: f64,
     pub row: f64,
     count: usize,
@@ -102,6 +56,7 @@ pub struct Lift {
 impl Default for Lift {
     fn default() -> Self {
         Self {
+            tuning: Default::default(),
             mode: Destination::Home,
             progress: Destination::Home.progress(),
             row: 0.,
@@ -126,6 +81,7 @@ impl Lift {
     pub fn remap(&mut self, count: usize, shift: f64, locate: impl Fn(usize) -> Option<usize>) {
         if self.count != count && (count == 0 || self.count == 0) {
             *self = Self {
+                tuning: self.tuning,
                 shelf: self.shelf,
                 rise: self.rise,
                 ..Self::default()
@@ -151,7 +107,7 @@ impl Lift {
         {
             g.card = locate(card);
             // Do not turn a tap on a disappearing card into a tap on its replacement.
-            if g.card.is_none() && g.axis == Axis::Pending {
+            if g.card.is_none() && g.arena.pending() {
                 self.grab = None;
             }
         }
@@ -262,79 +218,39 @@ impl Lift {
         }
         self.tick = None;
         let overview_edge = self.in_overview() && y >= 1. - NAVIGATION_HEIGHT_DP / height_dp;
-        self.grab = Some(Grab {
-            origin: [x, y],
-            height_dp,
-            last: [x, y],
-            anchor: [x, y],
-            still: now,
-            samples: VecDeque::from([(now, [x, y])]),
-            open: self.progress,
-            row: self.row,
-            overview_edge,
-            card: if self.in_overview() && !overview_edge {
-                self.card_at(x, y)
-            } else {
-                None
-            },
-            axis: Axis::Pending,
-            overview_armed: false,
-            held: false,
-        });
+        let card = if self.in_overview() && !overview_edge {
+            self.card_at(x, y)
+        } else {
+            None
+        };
+        self.grab = Some(Grab::new(self, [x, y], height_dp, now, overview_edge, card));
     }
-    /// The grab must follow the card that was visible at press time, even
-    /// if the next frame already moved the carousel under the finger.
+    /// Only the card seen at press time is eligible to win a dismissal.
     pub fn bind_displayed_card(&mut self, index: Option<usize>) {
-        if let Some(grab) = &mut self.grab
-            && !grab.overview_edge
-        {
-            grab.card = index;
+        if let Some(grab) = &mut self.grab {
+            grab.bind(index);
         }
+    }
+    pub fn arena(&self) -> Option<arena::Arena> {
+        self.grab.as_ref().map(|g| g.arena)
     }
     pub fn motion(&mut self, x: f64, y: f64, now: Instant) {
         let stride = self.stride();
         let travel = self.travel();
-        let Some(g) = &mut self.grab else { return };
-        let dx = x - g.origin[0];
-        let dy = y - g.origin[1];
-        if g.held && g.axis == Axis::Vertical && dx.abs() > 0.012 && dx.abs() > dy.abs() {
-            g.axis = Axis::Horizontal;
-            g.row = self.row;
-        }
-        if g.axis == Axis::Pending && dx.abs().max(dy.abs()) > 0.012 {
-            g.axis = if dx.abs() > dy.abs() * 1.2 {
-                Axis::Horizontal
-            } else if dy < 0.
-                && let Some(index) = g.card
-            {
-                self.dismissal = Some(Dismissal {
-                    index,
-                    offset: 0.,
-                    spring: Spring::default(),
-                });
-                Axis::Dismiss
-            } else {
-                Axis::Vertical
-            };
-        }
-        g.record(now, [x, y]);
-        if (x - g.anchor[0]).abs().max((y - g.anchor[1]).abs()) > 0.008 {
-            g.still = now;
-            g.anchor = [x, y];
-        }
-        match g.axis {
-            Axis::Dismiss => {
-                if let Some(d) = &mut self.dismissal {
-                    d.offset = dy.clamp(-1., 0.);
-                }
+        let Some(g) = &mut self.grab else {
+            return;
+        };
+        match g.motion([x, y], self.row, now) {
+            Drag::Dismiss(index, offset) => {
+                self.dismissal
+                    .get_or_insert_with(|| Dismissal {
+                        index,
+                        offset,
+                        spring: Spring::default(),
+                    })
+                    .offset = offset;
             }
-            Axis::Vertical if !g.held => {
-                let threshold = if g.overview_armed {
-                    OVERVIEW_CANCEL_DP
-                } else {
-                    OVERVIEW_TRAVEL_DP
-                };
-                g.overview_armed = -dy * g.height_dp >= threshold;
+            Drag::Lift(dy) => {
                 self.progress = if self.mode == Destination::Home && g.open >= 1. {
                     (g.open + dy / travel).clamp(1., 2.)
                 } else if g.overview_edge {
@@ -343,104 +259,28 @@ impl Lift {
                     (g.open - dy / travel).clamp(0., 1.)
                 };
             }
-            Axis::Horizontal => {
+            Drag::Carousel(dx) => {
                 let position = g.row - dx / stride;
                 let edge = position.clamp(0., self.count.saturating_sub(1) as f64);
                 let past = position - edge;
                 self.row = edge + past / (2. + past.abs() * 6.);
             }
-            _ => {}
+            Drag::Pending => {}
         }
     }
     pub fn up(&mut self, now: Instant) {
         self.animate(now);
-        let Some(mut g) = self.grab.take() else {
+        let Some(g) = self.grab.take() else {
             return;
         };
-        let speed = g.release_velocity(now);
-        let vx = if g.axis == Axis::Horizontal {
-            speed[0]
-        } else {
-            0.
-        };
-        let vy = if g.axis == Axis::Vertical && !g.held {
-            speed[1]
-        } else {
-            0.
-        };
-        let mut row = self.row.round();
-        let mode = match g.axis {
-            Axis::Pending if self.mode == Destination::Overview => {
-                if let Some(index) = g.card {
-                    row = index as f64;
-                    Destination::App
-                } else {
-                    Destination::Home
-                }
-            }
-            Axis::Horizontal => {
-                let distance = self.row - g.row;
-                let rate = (-vx / self.stride()).clamp(-8., 8.);
-                row = (self.row + 0.24 * rate).round();
-                if self.mode == Destination::App {
-                    row = g.row.round()
-                        + if distance.abs() > 0.2 || rate.abs() > 0.9 {
-                            if rate.abs() > 0.9 {
-                                rate.signum()
-                            } else {
-                                distance.signum()
-                            }
-                        } else {
-                            0.
-                        };
-                }
-                self.mode
-            }
-            Axis::Dismiss => {
-                if let Some(d) = &mut self.dismissal {
-                    let close = d.offset < -0.18 || (d.offset < -0.045 && speed[1] < -0.85);
-                    d.spring.target = if close { -1. } else { 0. };
-                    d.spring.velocity = speed[1].clamp(-5., 5.);
-                }
-                Destination::Overview
-            }
-            Axis::Vertical if g.held => Destination::Overview,
-            Axis::Vertical if self.mode == Destination::Overview => {
-                if g.overview_armed && g.overview_edge {
-                    Destination::Home
-                } else if g.last[1] - g.origin[1] > 0.05 {
-                    if self.is_empty() {
-                        Destination::Home
-                    } else {
-                        Destination::App
-                    }
-                } else {
-                    Destination::Overview
-                }
-            }
-            Axis::Vertical
-                if g.overview_armed
-                    && self.mode == Destination::App
-                    && vy * g.height_dp < -HOME_FLING_DP_PER_SECOND =>
-            {
-                Destination::Home
-            }
-            Axis::Vertical if g.overview_armed => Destination::Overview,
-            _ => self.mode,
-        };
-        self.settle(
-            mode,
-            row,
-            [
-                -vx / self.stride(),
-                if self.mode == Destination::Home {
-                    vy / self.travel()
-                } else {
-                    -vy / self.travel()
-                },
-            ],
-            now,
-        );
+        let decision = g.release(self, now);
+        if let Some((close, speed)) = decision.dismissal
+            && let Some(d) = &mut self.dismissal
+        {
+            d.spring.target = if close { -1. } else { 0. };
+            d.spring.velocity = speed;
+        }
+        self.settle(decision.destination, decision.row, decision.velocity, now);
     }
     fn settle(&mut self, mode: Destination, row: f64, velocity: [f64; 2], now: Instant) {
         self.mode = mode;
@@ -460,15 +300,7 @@ impl Lift {
         self.tick = Some(now);
     }
     pub fn animate(&mut self, now: Instant) -> bool {
-        if let Some(g) = &mut self.grab
-            && g.axis == Axis::Vertical
-            && !g.held
-            && self.mode != Destination::Overview
-            && g.overview_armed
-            && now.duration_since(g.still) >= HOLD
-        {
-            g.held = true;
-            g.origin = g.last;
+        if self.mode != Destination::Overview && self.grab.as_mut().is_some_and(|g| g.hold(now)) {
             self.mode = Destination::Overview;
             self.settle_hold(now);
             return true;
@@ -477,15 +309,22 @@ impl Lift {
             return false;
         };
         let dt = now.duration_since(previous).as_secs_f64();
-        let open = self.open_spring.step(&mut self.progress, dt);
+        let open = self
+            .open_spring
+            .step_with_rate(&mut self.progress, dt, self.tuning.spring_rate);
         let row_held = self
             .grab
             .as_ref()
-            .is_some_and(|g| g.axis == Axis::Horizontal);
-        let row = !row_held && self.row_spring.step(&mut self.row, dt);
+            .is_some_and(|g| g.arena.winner() == Some(Kind::Switch));
+        let row = !row_held
+            && self
+                .row_spring
+                .step_with_rate(&mut self.row, dt, self.tuning.spring_rate);
         self.progress = self.progress.clamp(0., 2.);
         let dismiss = if let Some(d) = &mut self.dismissal {
-            let moving = d.spring.step(&mut d.offset, dt);
+            let moving = d
+                .spring
+                .step_with_rate(&mut d.offset, dt, self.tuning.spring_rate);
             if d.spring.target < 0. && d.offset <= -0.8 {
                 self.close_request = Some(d.index);
                 // The application can defer or refuse close, e.g. for unsaved work.
@@ -518,12 +357,10 @@ impl Lift {
         self.tick.is_some()
     }
     pub fn hold_timeout(&self, now: Instant) -> Option<Duration> {
-        let g = self.grab.as_ref()?;
-        (self.mode != Destination::Overview
-            && g.axis == Axis::Vertical
-            && !g.held
-            && g.overview_armed)
-            .then(|| (g.still + HOLD).saturating_duration_since(now))
+        if self.mode == Destination::Overview {
+            return None;
+        }
+        self.grab.as_ref()?.hold_timeout(now)
     }
     pub fn cancel(&mut self, now: Instant) {
         if let Some(g) = self.grab.take() {

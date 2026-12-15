@@ -1,83 +1,102 @@
-//! Geometry only. Recognizers never send input, change focus or start animations.
+//! Candidate selection only. This module never sends protocol events or
+//! mutates the deck. A claim stays in force until release or cancellation.
+use super::Contact;
+use crate::gesture::arena::{Arena, Kind};
+
 pub(super) fn at_edge(p: [f64; 2]) -> bool {
     !(0.045..=0.955).contains(&p[0])
 }
-
 pub(super) fn inward(start: [f64; 2], p: [f64; 2]) -> bool {
     (p[0] - start[0]) * if start[0] < 0.5 { 1. } else { -1. } > 0.15
 }
 
-pub(super) struct Back([f64; 2]);
-impl Back {
-    pub fn begin(p: [f64; 2], suppress_back: bool) -> Option<Self> {
-        (!suppress_back && at_edge(p)).then_some(Self(p))
+impl Arena {
+    pub(super) fn for_client(start: [f64; 2], suppress_back: bool) -> Self {
+        if !suppress_back && at_edge(start) {
+            Self::new(&[Kind::Client, Kind::Back])
+        } else {
+            Self::exclusive(Kind::Client)
+        }
     }
-
-    /// A vertical scroll permanently gives the sequence to the client.
-    pub fn claim(candidate: &mut Option<Self>, p: [f64; 2]) -> bool {
-        let Some(Self(start)) = *candidate else {
-            return false;
-        };
+    pub(super) fn intercept_back(&mut self, start: [f64; 2], p: [f64; 2]) -> bool {
         if (p[1] - start[1]).abs() > 0.04 {
-            *candidate = None;
+            self.claim(Kind::Client);
             return false;
         }
-        inward(start, p)
+        inward(start, p) && self.claim(Kind::Back)
     }
-}
 
-#[derive(Default, PartialEq, Debug)]
-pub(super) enum Axis {
-    #[default]
-    Pending,
-    Horizontal,
-    Vertical,
-}
+    pub(super) fn for_contact(contact: &Contact) -> Self {
+        use Contact::*;
+        match contact {
+            Client => Self::exclusive(Kind::Client),
+            Cover(_) => Self::exclusive(Kind::Cover),
+            Audio(_) => Self::exclusive(Kind::Volume),
+            Banner(..) => Self::exclusive(Kind::Banner),
+            Light { .. } => Self::exclusive(Kind::Brightness),
+            Settings => Self::exclusive(Kind::Settings),
+            SettingsEdge { .. } => Self::new(&[Kind::Tap, Kind::Back, Kind::Settings]),
+            SideBar(_) => Self::new(&[Kind::Tap, Kind::Back]),
+            Shade { .. } => Self::new(&[Kind::Tap, Kind::Shade]),
+            HomeEdge { .. } => Self::new(&[Kind::Tap, Kind::HomeEdge]),
+            Launcher { .. } => Self::new(&[Kind::Tap, Kind::Drawer, Kind::Page]),
+            // The deck supplies its own candidates when it accepted the
+            // press. The fallback covers menus and non-interactive cards.
+            Card { .. } | Navigation { .. } => Self::new(&[Kind::Tap]),
+        }
+    }
 
-#[derive(Default)]
-pub(super) struct Movement {
-    pub moved: bool,
-    pub axis: Axis,
-}
-
-impl Movement {
-    pub fn observe(&mut self, contact: &super::Contact, p: [f64; 2]) {
-        use super::Contact::*;
-        match *contact {
+    pub(super) fn observe(&mut self, contact: &Contact, p: [f64; 2]) {
+        if !self.pending() {
+            return;
+        }
+        use Contact::*;
+        let start = match *contact {
             Card { start, .. }
             | Navigation {
                 tap_at: Some(start),
-            } => self.track(start, p, true),
-            SideBar(start)
-            | SettingsEdge(start)
+            }
             | Launcher { start, .. }
             | Shade { start, .. }
-            | HomeEdge { start, .. } => self.track(start, p, false),
-            Cover(_)
-            | Audio(_)
-            | Banner(..)
-            | Light { .. }
-            | Settings
-            | Client
-            | Navigation { tap_at: None } => {}
-        }
-    }
-
-    fn track(&mut self, start: [f64; 2], p: [f64; 2], precise: bool) {
+            | HomeEdge { start, .. }
+            | SettingsEdge { start, .. }
+            | SideBar(start) => start,
+            _ => return,
+        };
         let dx = (p[0] - start[0]).abs();
         let dy = (p[1] - start[1]).abs();
-        if self.axis == Axis::Pending && dx.max(dy) > 0.012 {
-            self.axis = if dy > dx {
-                Axis::Vertical
-            } else {
-                Axis::Horizontal
-            };
+        let decisive = dx.max(dy) > 0.012;
+        let drag = dx > 0.025 || dy > 0.016;
+        match contact {
+            Launcher { .. } if decisive => {
+                if dy > dx && self.claim(Kind::Drawer) {
+                    return;
+                }
+                // Tiny horizontal drift can still end as a tap. It rules
+                // out a late jump to vertical scrolling on the next sample.
+                self.reject(Kind::Drawer);
+                if drag {
+                    self.claim(Kind::Page);
+                }
+            }
+            SettingsEdge { .. } if dy > 0.04 && dy > dx => {
+                self.claim(Kind::Settings);
+            }
+            SettingsEdge { .. } | SideBar(_) if drag => {
+                self.reject(Kind::Tap);
+                if inward(start, p) && dy < 0.10 {
+                    self.claim(Kind::Back);
+                }
+            }
+            Shade { .. } if drag => {
+                self.claim(Kind::Shade);
+            }
+            HomeEdge { .. } if drag => {
+                self.claim(Kind::HomeEdge);
+            }
+            Card { .. } | Navigation { .. } if decisive => self.reject(Kind::Tap),
+            _ => {}
         }
-        self.moved |= if precise {
-            self.axis != Axis::Pending
-        } else {
-            dx > 0.025 || dy > 0.016
-        };
     }
 }
 
@@ -87,21 +106,123 @@ mod tests {
     #[test]
     fn scroll_rejects_back_even_after_returning_to_the_edge() {
         for x in [0.01, 0.99] {
-            let mut back = Back::begin([x, 0.5], false);
-            assert!(!Back::claim(&mut back, [0.5, 0.6]));
-            assert!(!Back::claim(&mut back, [0.5, 0.5]));
-            assert!(Back::claim(&mut Back::begin([x, 0.5], false), [0.5, 0.5]));
-            assert!(Back::begin([x, 0.5], true).is_none());
+            let start = [x, 0.5];
+            let mut race = Arena::for_client(start, false);
+            assert!(!race.intercept_back(start, [0.5, 0.6]));
+            assert!(!race.intercept_back(start, [0.5, 0.5]));
+            assert_eq!(race.winner(), Some(Kind::Client));
+            assert!(Arena::for_client(start, false).intercept_back(start, [0.5, 0.5]));
+            assert!(!Arena::for_client(start, true).accepts(Kind::Back));
         }
     }
 
     #[test]
     fn launcher_axis_and_tap_rejection_are_sticky() {
-        let mut movement = Movement::default();
+        let c = Contact::Launcher {
+            start: [0.5, 0.5],
+            top: 0.,
+            down: std::time::Instant::now(),
+        };
+        let mut race = Arena::for_contact(&c);
+        race.observe(&c, [0.485, 0.5]);
+        assert!(race.accepts(Kind::Tap));
+        assert!(!race.accepts(Kind::Drawer));
         for p in [[0.4, 0.5], [0.5, 0.1], [0.5, 0.5]] {
-            movement.track([0.5, 0.5], p, false);
-            assert_eq!(movement.axis, Axis::Horizontal);
-            assert!(movement.moved);
+            race.observe(&c, p);
+            assert_eq!(race.winner(), Some(Kind::Page));
+            assert!(!race.accepts(Kind::Tap));
         }
+    }
+}
+
+#[cfg(test)]
+mod sequences {
+    use super::*;
+    use crate::{
+        input::{ShellEvent, Touch, TouchPhase},
+        state::ShellState,
+    };
+    use std::time::{Duration, Instant};
+
+    fn settings(t: Instant) -> ShellState {
+        let mut s = ShellState::new(false);
+        s.show_settings(t);
+        s.wm.lift.animate(t + Duration::from_secs(2));
+        s.height_dp = 800.;
+        s.light.width = 400.;
+        s
+    }
+
+    #[test]
+    fn a_settings_scroll_from_the_edge_replays_the_press_and_never_navigates_back() {
+        let t = Instant::now();
+        let mut s = settings(t);
+        let slot = Some(0).into();
+        let start = t + Duration::from_secs(3);
+        s.touch(Touch::Down(slot, [0.01, 0.6]), 0, start);
+        assert!(s.gesture().accepts(Kind::Back) && s.gesture().accepts(Kind::Settings));
+        assert!(s.router.events.is_empty());
+        s.touch(
+            Touch::Motion(slot, [0.02, 0.5]),
+            10000,
+            start + Duration::from_millis(10),
+        );
+        assert_eq!(s.gesture().winner(), Some(Kind::Settings));
+        s.touch(
+            Touch::Motion(slot, [0.5, 0.6]),
+            20000,
+            start + Duration::from_millis(20),
+        );
+        s.touch(Touch::Up(slot), 30000, start + Duration::from_millis(30));
+        assert!(matches!(s.router.events.as_slice(), [
+            ShellEvent::SettingsTouch([0.01,0.6],TouchPhase::Started,when),
+            ShellEvent::SettingsTouch(_,TouchPhase::Moved,_),
+            ShellEvent::SettingsTouch(_,TouchPhase::Moved,_),
+            ShellEvent::SettingsTouch(_,TouchPhase::Ended,_),
+        ] if *when==start));
+        assert_eq!(s.gesture().phase(), "completed");
+    }
+
+    #[test]
+    fn a_slider_excludes_the_shade_until_cancelled() {
+        let t = Instant::now();
+        let mut s = settings(t);
+        s.shade.open(t);
+        s.shade.tick(t + Duration::from_secs(1));
+        s.down([0.5, 0.16], t);
+        assert_eq!(s.gesture().winner(), Some(Kind::Brightness));
+        s.motion([0.9, 0.45], t);
+        assert_eq!(s.shade.position, 1.);
+        assert!(s.light.value > 0.9);
+        s.cancel(t);
+        assert_eq!(s.gesture().phase(), "cancelled");
+        assert!(!s.sliding());
+    }
+
+    #[test]
+    fn back_claim_consumes_remaining_fingers_and_cancels_the_client_once() {
+        use crate::input::ClientEvent::*;
+        let t = Instant::now();
+        let mut s = ShellState::new(false);
+        s.wm.lift.reconcile(1, 0.);
+        let first = Some(0).into();
+        let second = Some(1).into();
+        for event in [
+            Touch::Down(first, [0.01, 0.5]),
+            Touch::Motion(first, [0.3, 0.5]),
+            Touch::Down(second, [0.4, 0.4]),
+            Touch::Up(first),
+            Touch::Motion(second, [0.8, 0.9]),
+            Touch::Up(second),
+        ] {
+            s.touch(event, 0, t);
+        }
+        assert!(matches!(
+            s.router.client_events.as_slice(),
+            [TouchDown(..), TouchCancel, Back(_)]
+        ));
+        assert!(!s.router.touching());
+        assert_eq!(s.gesture().winner(), Some(Kind::Back));
+        assert_eq!(s.gesture().phase(), "completed");
     }
 }

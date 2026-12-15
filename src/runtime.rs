@@ -236,7 +236,7 @@ impl Compositor {
         if playground {
             shell.playground = Some(input::Playground::new(Instant::now()));
             tracing::info!(
-                "F1 Home · F2 Drawer · F3 Shade · F4 Overview · F5 App · F6 Pause/resume · F7 Step · F8 Slow/normal"
+                "F1 Home · F2 Drawer · F3 Shade · F4 Overview · F5 App · F6 Pause/resume · F7 Step · F8 Slow/normal · F10 Parameter · F11/F12 −/+"
             );
         }
         bar.bar

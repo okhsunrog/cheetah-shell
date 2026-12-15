@@ -106,6 +106,10 @@ drawer and shade positions. Lift travels from 0 (application) through 1
 | F6 | Pause or resume navigation and sheet animations |
 | F7 | Pause and advance by one 120 Hz interval |
 | F8 | Switch between quarter speed and normal playback, resuming motion |
+| F10 | Cycle the gesture parameter shown in the title |
+| F11 / F12 | Decrease or increase the selected parameter |
+
+In standalone test mode, use `cheetahctl tune hold-ms 150`, `cheetahctl inspect gesture` and `cheetahctl tune reset`. See [arbitration and tuning](docs/0013-input-routing.md#competition-and-handoff).
 
 Try F6, F3, then several F7 presses to inspect the top panel as it opens.
 The motion clock affects gestures and settling. Client frames, Slint timers,

@@ -13,6 +13,7 @@ pub struct Playground {
     pointer: [f64; 2],
     pressed: bool,
     title: String,
+    parameter: usize,
 }
 
 impl Playground {
@@ -26,6 +27,7 @@ impl Playground {
             pointer: [0.; 2],
             pressed: false,
             title: String::new(),
+            parameter: 0,
         }
     }
 
@@ -89,8 +91,10 @@ impl ShellState {
         } else {
             "1×"
         };
+        let name = crate::gesture::Tuning::PARAMETERS[p.parameter];
+        let value = self.wm.lift.tuning.value(name).unwrap();
         let title = format!(
-            "Cheetah {speed} · lift {:.2} · row {:.2} · drawer {:.2} · shade {:.2}",
+            "Cheetah {speed} · {name} {value:.2} · lift {:.2} · row {:.2} · drawer {:.2} · shade {:.2}",
             self.wm.lift.progress, self.wm.lift.row, self.drawer.position, self.shade.position
         );
         if title != p.title {
@@ -105,6 +109,13 @@ impl ShellState {
             return false;
         };
         match key {
+            F10 => p.parameter = (p.parameter + 1) % crate::gesture::Tuning::PARAMETERS.len(),
+            F11 | F12 => {
+                let name = crate::gesture::Tuning::PARAMETERS[p.parameter];
+                let tuning = &mut self.wm.lift.tuning;
+                let value = tuning.value(name).unwrap();
+                let _ = tuning.set(name, if key == F11 { value / 1.1 } else { value * 1.1 });
+            }
             F6 | F7 | F8 => {
                 p.rebase(wall);
                 match key {

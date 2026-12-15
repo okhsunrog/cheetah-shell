@@ -19,11 +19,15 @@ pub struct Spring {
 impl Spring {
     // Exact critically damped step. Finger velocity is in axis units per second.
     pub fn step(&mut self, value: &mut f64, dt: f64) -> bool {
+        self.step_with_rate(value,dt,22.)
+    }
+    /// Exact step for a positive angular frequency in radians per second.
+    pub fn step_with_rate(&mut self, value: &mut f64, dt: f64, omega:f64) -> bool {
         let delta = *value - self.target;
-        let rate = self.velocity + 22. * delta;
-        let decay = (-22. * dt).exp();
+        let rate = self.velocity + omega * delta;
+        let decay = (-omega * dt).exp();
         *value = self.target + (delta + rate * dt) * decay;
-        self.velocity = (self.velocity - 22. * rate * dt) * decay;
+        self.velocity = (self.velocity - omega * rate * dt) * decay;
         if (*value - self.target).abs() < 0.0005 && self.velocity.abs() < 0.01 {
             *value = self.target;
             self.velocity = 0.;
