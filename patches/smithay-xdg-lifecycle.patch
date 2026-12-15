@@ -1,0 +1,294 @@
+--- a/src/wayland/compositor/handlers.rs
++++ b/src/wayland/compositor/handlers.rs
+@@ -175,4 +175,7 @@
+         match request {
+             wl_surface::Request::Attach { buffer, x, y } => {
++                if buffer.is_some() && !crate::wayland::shell::xdg::can_attach(surface) {
++                    return;
++                }
+                 let offset: Point<i32, Client> = (x, y).into();
+                 let offset = (x != 0 || y != 0).then_some(offset);
+--- a/src/wayland/shell/xdg/mod.rs
++++ b/src/wayland/shell/xdg/mod.rs
+@@ -147,4 +147,31 @@
+ pub use handlers::{XdgPositionerUserData, XdgShellSurfaceUserData, XdgSurfaceUserData, XdgWmBaseUserData};
+
++// xdg_surface exists before a role is assigned. A weak link lets the
++// wl_surface.attach handler reject buffers even during that interval.
++#[derive(Default)]
++struct Binding(Mutex<Option<wayland_server::Weak<xdg_surface::XdgSurface>>>);
++
++pub(crate) fn can_attach(surface: &wl_surface::WlSurface) -> bool {
++    let invalid = compositor::with_states(surface, |states| {
++        let binding = states.data_map.get::<Binding>()?;
++        let configured = match states.role {
++            Some(XDG_TOPLEVEL_ROLE) => states.data_map.get::<XdgToplevelSurfaceData>()
++                .is_some_and(|s| s.lock().unwrap().configured),
++            Some(XDG_POPUP_ROLE) => states.data_map.get::<XdgPopupSurfaceData>()
++                .is_some_and(|s| s.lock().unwrap().configured),
++            _ => false,
++        };
++        if configured {
++            return None;
++        }
++        binding.0.lock().unwrap().as_ref()?.upgrade().ok()
++    });
++    if let Some(xdg) = invalid {
++        xdg.post_error(xdg_surface::Error::UnconfiguredBuffer, "Buffer before ack_configure");
++        return false;
++    }
++    true
++}
++
+ /// The role of an XDG toplevel surface.
+ pub const XDG_TOPLEVEL_ROLE: &str = "xdg_toplevel";
+@@ -1492,5 +1519,5 @@
+         let shell_surface_data = self.shell_surface.data::<XdgShellSurfaceUserData>();
+         let decoration =
+-            shell_surface_data.and_then(|data| data.decoration.lock().unwrap().as_ref().cloned());
++            shell_surface_data.and_then(|data| data.decoration.lock().unwrap().as_ref().map(|(d, _)| d.clone()));
+         let (configure, decoration_mode_changed, bounds_changed, capabilities_changed) =
+             compositor::with_states(&self.wl_surface, |states| {
+@@ -1518,8 +1545,6 @@
+                 let bounds_changed = !attributes.initial_configure_sent || (pending.bounds != current.bounds);
+
+-                // test if we should send a capabilities event, either because the
+-                // capabilities changed or we never sent one
+-                let capabilities_changed =
+-                    !attributes.initial_configure_sent || (pending.capabilities != current.capabilities);
++                // The initial capabilities were advertised on role creation.
++                let capabilities_changed = pending.capabilities != current.capabilities;
+
+                 let configure = ToplevelConfigure {
+@@ -1611,7 +1636,10 @@
+         surface: &wl_surface::WlSurface,
+     ) {
+-        let has_buffer = crate::backend::renderer::utils::with_renderer_surface_state(surface, |state| {
++        let has_buffer = compositor::with_states(surface, |states| {
++            states.cached_state.get::<compositor::SurfaceAttributes>().current()
++                .buffer.as_ref().map(|b| matches!(b, compositor::BufferAssignment::NewBuffer(_)))
++        }).or_else(|| crate::backend::renderer::utils::with_renderer_surface_state(surface, |state| {
+             state.buffer().is_some()
+-        });
++        }));
+
+         compositor::with_states(surface, |states| {
+@@ -1630,4 +1658,9 @@
+                     guard.initial_configure_sent = false;
+                     guard.initial_decoration_configure_sent = false;
++                    guard.configured = false;
++                    guard.pending_configures.clear();
++                    guard.last_acked = None;
++                    guard.configure_serial = None;
++                    guard.current_serial = None;
+                 }
+
+--- a/src/wayland/shell/xdg/handlers/wm_base.rs
++++ b/src/wayland/shell/xdg/handlers/wm_base.rs
+@@ -70,9 +70,34 @@
+                     XdgSurfaceUserData {
+                         known_surfaces: data.known_surfaces.clone(),
+-                        wl_surface: surface,
++                        wl_surface: surface.clone(),
+                         wm_base: wm_base.clone(),
+                         has_active_role: AtomicBool::new(false),
+                     },
+                 );
++                use crate::wayland::compositor::{self, BufferAssignment, SurfaceAttributes};
++                use crate::wayland::shell::xdg::{Binding, XDG_POPUP_ROLE, XDG_TOPLEVEL_ROLE};
++                let mapped = crate::backend::renderer::utils::with_renderer_surface_state(&surface, |s| {
++                    s.buffer().is_some()
++                }).unwrap_or(false);
++                let error = compositor::with_states(&surface, |states| {
++                    let mut link = states.data_map.get_or_insert_threadsafe(Binding::default).0.lock().unwrap();
++                    if !matches!(states.role, None | Some(XDG_TOPLEVEL_ROLE | XDG_POPUP_ROLE))
++                        || link.as_ref().is_some_and(|w| w.is_alive())
++                    {
++                        return Some(xdg_wm_base::Error::Role);
++                    }
++                    let mut attrs = states.cached_state.get::<SurfaceAttributes>();
++                    if mapped || matches!(attrs.pending().buffer, Some(BufferAssignment::NewBuffer(_)))
++                        || matches!(attrs.current().buffer, Some(BufferAssignment::NewBuffer(_)))
++                    {
++                        return Some(xdg_wm_base::Error::InvalidSurfaceState);
++                    }
++                    *link = Some(xdg_surface.downgrade());
++                    None
++                });
++                if let Some(error) = error {
++                    wm_base.post_error(error, "Expected an unused surface without a buffer");
++                    return;
++                }
+                 data.known_surfaces
+                     .lock()
+--- a/src/wayland/shell/xdg/handlers/surface.rs
++++ b/src/wayland/shell/xdg/handlers/surface.rs
+@@ -145,4 +145,11 @@
+                     .push(make_toplevel_handle(&toplevel));
+
++                // Advertise the default capabilities on creation without
++                // sending an initial configure before the first commit.
++                if toplevel.version() >= wayland_protocols::xdg::shell::server::xdg_toplevel::EVT_WM_CAPABILITIES_SINCE {
++                    let caps = state.xdg_shell_state().default_capabilities.capabilities()
++                        .flat_map(|cap| (*cap as u32).to_ne_bytes()).collect();
++                    toplevel.wm_capabilities(caps);
++                }
+                 let handle = make_toplevel_handle(&toplevel);
+
+@@ -339,5 +346,8 @@
+     pub(crate) wm_base: xdg_wm_base::XdgWmBase,
+     pub(crate) xdg_surface: xdg_surface::XdgSurface,
+-    pub(crate) decoration: Mutex<Option<zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1>>,
++    pub(crate) decoration: Mutex<Option<(
++        zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1,
++        Weak<wayland_protocols::xdg::decoration::zv1::server::zxdg_decoration_manager_v1::ZxdgDecorationManagerV1>,
++    )>>,
+     pub(crate) dialog: Mutex<Option<xdg_dialog_v1::XdgDialogV1>>,
+
+--- a/src/wayland/shell/xdg/handlers/positioner.rs
++++ b/src/wayland/shell/xdg/handlers/positioner.rs
+@@ -47,5 +47,5 @@
+             }
+             xdg_positioner::Request::SetAnchorRect { x, y, width, height } => {
+-                if width < 1 || height < 1 {
++                if width < 0 || height < 0 {
+                     positioner.post_error(
+                         xdg_positioner::Error::InvalidInput,
+--- a/src/wayland/shell/xdg/decoration.rs
++++ b/src/wayland/shell/xdg/decoration.rs
+@@ -255,8 +255,13 @@
+                 let toplevel_decoration = data_init.init(id, toplevel.clone());
+
+-                *decoration_guard = Some(toplevel_decoration);
++                *decoration_guard = Some((toplevel_decoration.clone(), resource.downgrade()));
+                 drop(decoration_guard);
+
+-                state.new_decoration(toplevel);
++                state.new_decoration(toplevel.clone());
++                if !toplevel.is_initial_configure_sent() {
++                    if let Some(mode) = toplevel.with_pending_state(|s| s.decoration_mode) {
++                        send_decoration_configure(&toplevel_decoration, mode);
++                    }
++                }
+             }
+
+--- a/src/wayland/shell/xdg/handlers/surface/toplevel.rs
++++ b/src/wayland/shell/xdg/handlers/surface/toplevel.rs
+@@ -37,4 +37,14 @@
+         match request {
+             xdg_toplevel::Request::Destroy => {
++                if let Some((decoration, owner)) = data.decoration.lock().unwrap().as_ref() {
++                    use wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Error;
++                    let message = "Destroy the decoration before its toplevel";
++                    if let Ok(manager) = owner.upgrade() {
++                        manager.post_error(Error::Orphaned, message);
++                    } else {
++                        decoration.post_error(Error::Orphaned, message);
++                    }
++                    return;
++                }
+                 if let Some(surface_data) = data.xdg_surface.data::<XdgSurfaceUserData>() {
+                     surface_data.has_active_role.store(false, Ordering::Release);
+--- a/src/wayland/fractional_scale/mod.rs
++++ b/src/wayland/fractional_scale/mod.rs
+@@ -131,5 +131,5 @@
+         state: &mut D,
+         _client: &wayland_server::Client,
+-        _resource: &wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
++        resource: &wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
+         request: <wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1 as Resource>::Request,
+         _data: &(),
+@@ -151,5 +151,5 @@
+
+                 if already_has_fractional_scale {
+-                    surface.post_error(
++                    resource.post_error(
+                         wp_fractional_scale_manager_v1::Error::FractionalScaleExists as u32,
+                         "the surface already has a fractional_scale object associated".to_string(),
+--- a/src/wayland/viewporter/mod.rs
++++ b/src/wayland/viewporter/mod.rs
+@@ -124,5 +124,5 @@
+         _state: &mut D,
+         _client: &wayland_server::Client,
+-        _resource: &wp_viewporter::WpViewporter,
++        resource: &wp_viewporter::WpViewporter,
+         request: <wp_viewporter::WpViewporter as wayland_server::Resource>::Request,
+         _data: &(),
+@@ -141,5 +141,5 @@
+
+                 if already_has_viewport {
+-                    surface.post_error(
++                    resource.post_error(
+                         wp_viewporter::Error::ViewportExists as u32,
+                         "the surface already has a viewport object associated".to_string(),
+@@ -340,8 +340,26 @@
+             {
+                 if let Ok(viewport) = viewport.0.upgrade() {
+-                    viewport.post_error(
+-                        wp_viewport::Error::BadSize as u32,
+-                        "destination size is not integer".to_string(),
+-                    );
++                    // An out-of-bounds crop takes precedence over a fractional
++                    // destination. A scale-only commit reuses the old buffer.
++                    use crate::backend::renderer::{buffer_dimensions, utils::RendererSurfaceStateUserData};
++                    use compositor::{BufferAssignment, SurfaceAttributes};
++                    let mut attrs = states.cached_state.get::<SurfaceAttributes>();
++                    let attrs = attrs.pending();
++                    let size = match &attrs.buffer {
++                        Some(BufferAssignment::NewBuffer(b)) => buffer_dimensions(b),
++                        Some(BufferAssignment::Removed) => None,
++                        None => states.data_map.get::<RendererSurfaceStateUserData>().and_then(|state| {
++                            state.lock().unwrap().buffer().and_then(|b| buffer_dimensions(b))
++                        }),
++                    };
++                    let outside = size.is_some_and(|size| {
++                        let logical = size.to_logical(attrs.buffer_scale, attrs.buffer_transform.into());
++                        !Rectangle::from_size(logical.to_f64()).contains_rect(viewport_state.src.unwrap())
++                    });
++                    if outside {
++                        viewport.post_error(wp_viewport::Error::OutOfBuffer, "Source outside the buffer");
++                    } else {
++                        viewport.post_error(wp_viewport::Error::BadSize, "Destination size is not integer");
++                    }
+                 }
+             }
+@@ -355,13 +373,9 @@
+ /// is returned.
+ pub fn ensure_viewport_valid(states: &SurfaceData, buffer_size: Size<i32, Logical>) -> bool {
+-    states
+-        .data_map
+-        .insert_if_missing_threadsafe::<ViewporterSurfaceState, _>(|| Mutex::new(None));
+-    let viewport = states
+-        .data_map
+-        .get::<ViewporterSurfaceState>()
+-        .unwrap()
+-        .lock()
+-        .unwrap();
++    // Only get_viewport installs the marker and corresponding commit hook.
++    let Some(marker) = states.data_map.get::<ViewporterSurfaceState>() else {
++        return true;
++    };
++    let viewport = marker.lock().unwrap();
+
+     if let Some(viewport) = &*viewport {
+--- a/src/backend/renderer/utils/wayland.rs
++++ b/src/backend/renderer/utils/wayland.rs
+@@ -163,6 +163,4 @@
+                 }
+                 self.buffer_has_alpha = buffer_has_alpha(&buffer);
+-                self.buffer_scale = attrs.buffer_scale;
+-                self.buffer_transform = attrs.buffer_transform.into();
+
+                 if !self.buffer.as_ref().is_some_and(|b| b == buffer) {
+@@ -192,4 +190,11 @@
+         };
+
++        // Scale and transform apply even on commits reusing the current buffer.
++        let transform = attrs.buffer_transform.into();
++        if self.buffer_scale != attrs.buffer_scale || self.buffer_transform != transform {
++            self.buffer_scale = attrs.buffer_scale;
++            self.buffer_transform = transform;
++            self.damage.add([Rectangle::from_size(buffer_dimensions)]);
++        }
+         let surface_size = buffer_dimensions.to_logical(self.buffer_scale, self.buffer_transform);
+         let surface_view = SurfaceView::from_states(states, surface_size, attrs.client_scale);

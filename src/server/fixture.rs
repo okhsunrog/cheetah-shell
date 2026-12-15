@@ -38,6 +38,8 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 #[derive(Default)]
 struct Client {
     globals: Vec<String>,
+    seat: Option<wl_seat::WlSeat>,
+    popups: Vec<wayland_protocols::xdg::shell::client::xdg_popup::Event>,
     lock_manager: Option<locking::Manager>,
     locked: bool,
     lock_configures: usize,
@@ -49,6 +51,7 @@ struct Client {
     synced: bool,
     serials: Vec<u32>,
     size: (i32, i32),
+    maximized: bool,
     touch: Vec<wl_touch::Event>,
     keys: Vec<wl_keyboard::Event>,
     surface: Option<wl_surface::WlSurface>,
@@ -95,8 +98,9 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Client {
                     let seat = r.bind::<wl_seat::WlSeat, _, _>(name, 1, q, ());
                     seat.get_touch(q, ());
                     seat.get_keyboard(q, ());
+                    s.seat = Some(seat);
                 }
-                "xdg_wm_base" => s.wm = Some(r.bind(name, 1, q, ())),
+                "xdg_wm_base" => s.wm = Some(r.bind(name, 6, q, ())),
                 "wp_viewporter" => s.viewporter = Some(r.bind(name, 1, q, ())),
                 "wp_single_pixel_buffer_manager_v1" => s.buffers = Some(r.bind(name, 1, q, ())),
                 _ => {}
@@ -163,7 +167,16 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ()> for Client {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let xdg_toplevel::Event::Configure { width, height, .. } = e {
+        if let xdg_toplevel::Event::Configure {
+            width,
+            height,
+            states,
+        } = e
+        {
+            s.maximized = states
+                .as_chunks::<4>()
+                .0
+                .contains(&(xdg_toplevel::State::Maximized as u32).to_ne_bytes());
             s.size = (width, height);
         }
     }
@@ -681,3 +694,7 @@ fn rotation_waits_for_keyboard_and_application_commits() {
 
 mod access;
 mod locking;
+
+mod lifecycle;
+
+mod popups;

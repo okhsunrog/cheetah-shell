@@ -221,7 +221,13 @@ impl Server {
             popups: Default::default(),
             compositor: CompositorState::new_v6::<Self>(dh),
             shm: ShmState::new::<Self>(dh, vec![]),
-            xdg: XdgShellState::new::<Self>(dh),
+            xdg: XdgShellState::new_with_capabilities::<Self>(
+                dh,
+                [
+                    xdg_toplevel::WmCapabilities::Fullscreen,
+                    xdg_toplevel::WmCapabilities::Maximize,
+                ],
+            ),
             foreign: smithay::wayland::xdg_foreign::XdgForeignState::new::<Self>(dh),
             seat,
             seat_handle,
@@ -598,6 +604,22 @@ impl Server {
             self.configure_windows();
         }
     }
+    // The phone tiles ordinary windows to the work area. Maximization
+    // remains an independent client request, including before first commit.
+    fn set_maximized(&self, top: &ToplevelSurface, enabled: bool) {
+        let maximize = enabled && top.parent().is_none();
+        top.with_pending_state(|s| {
+            if maximize {
+                s.states.set(xdg_toplevel::State::Maximized);
+            } else {
+                s.states.unset(xdg_toplevel::State::Maximized);
+            }
+        });
+        if top.is_initial_configure_sent() {
+            top.send_configure();
+        }
+    }
+
     fn set_fullscreen(&mut self, top: &ToplevelSurface, enabled: bool) {
         let changed = self.layout.requested(top.wl_surface()) != enabled;
         self.layout.request_fullscreen(top.wl_surface(), enabled);
@@ -710,7 +732,6 @@ impl Server {
             s.bounds = Some(bounds);
             s.size = (!dialog).then_some(bounds);
             for flag in [
-                xdg_toplevel::State::Maximized,
                 xdg_toplevel::State::TiledLeft,
                 xdg_toplevel::State::TiledRight,
                 xdg_toplevel::State::TiledTop,
@@ -841,15 +862,30 @@ impl CompositorHandler for Server {
                     .and_then(|state| state.lock().ok()?.current_serial)
             });
             self.layout.committed(surface, serial);
+            let attached =
+                smithay::backend::renderer::utils::with_renderer_surface_state(surface, |state| {
+                    state.buffer().is_some()
+                })
+                .unwrap_or(false);
+            if !attached && self.mapped.contains_key(surface) {
+                // A null commit ends this mapping. Only a subsequent
+                // bufferless commit starts the next configure sequence.
+                top.with_pending_state(|s| {
+                    s.states.unset(xdg_toplevel::State::Activated);
+                    s.states.unset(xdg_toplevel::State::Fullscreen);
+                    s.states.unset(xdg_toplevel::State::Maximized);
+                });
+                self.unmap(surface);
+                self.requests.request(crate::scheduler::Reason::Layout);
+                return;
+            }
             self.configure_window(top);
             if let Some(serial) = top.send_pending_configure()
                 && self.mapped.contains_key(surface)
             {
                 self.layout.configure(surface, serial);
             }
-            if window_geometry(surface).is_empty() {
-                self.unmap(surface);
-            } else if !self.mapped.contains_key(surface) {
+            if attached && !self.mapped.contains_key(surface) {
                 self.mapped
                     .insert(surface.clone(), WindowId(self.next_window));
                 self.next_window += 1;
@@ -955,6 +991,12 @@ impl XdgShellHandler for Server {
         // Initial configure is a reply to the first bufferless commit. Requests
         // before that (including fullscreen) only update pending state.
     }
+    fn maximize_request(&mut self, top: ToplevelSurface) {
+        self.set_maximized(&top, true);
+    }
+    fn unmaximize_request(&mut self, top: ToplevelSurface) {
+        self.set_maximized(&top, false);
+    }
     fn fullscreen_request(
         &mut self,
         surface: ToplevelSurface,
@@ -1046,8 +1088,8 @@ impl XdgShellHandler for Server {
             s.geometry = geometry;
             s.positioner = positioner;
         });
+        // Smithay sends repositioned, popup.configure and xdg_surface.configure together.
         popup.send_repositioned(token);
-        let _ = popup.send_configure();
     }
 }
 delegate_compositor!(Server);

@@ -12,6 +12,7 @@ A Smithay compositor for the Pixel 7 Pro. The native session drives the DSI pane
 [Frame snapshots](docs/0006-frame-snapshots.md) describe how rendering and client input share geometry across display submissions.
 [Gesture ownership](docs/0013-input-routing.md) describes press targets, touch routing and cancellation.
 [Wayland access](docs/0015-wayland-access.md) lists connection roles and how to configure trusted layer clients.
+[Protocol checks](docs/0016-wayland-conformance.md) cover the WLCS subset and the controlled Wayland fixture.
 [Frame scheduling](docs/0007-frame-scheduler.md) describes how damage, presentation and callback deadlines determine when to submit a frame.
 [Output transactions](docs/0008-output-transactions.md) describe the Pixel atomic DRM path, buffer lifetime and DQE updates.
 [Pixel output measurements](docs/pixel-output-bench.md) cover idle submissions, direct scanout, sleep transitions and an optical shadow test.

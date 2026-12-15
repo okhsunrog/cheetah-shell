@@ -34,6 +34,7 @@
             ./patches/smithay-winit-touch-coordinates.patch
             ./patches/smithay-touch-cancel.patch
             ./patches/smithay-session-lock-guard.patch
+            ./patches/smithay-xdg-lifecycle.patch
             ./patches/smithay-build-warnings.patch
           ];
         };
@@ -69,7 +70,7 @@
           meta.mainProgram = "cheetah-shell";
         };
         shell = pkgs.mkShell {
-          packages = with pkgs; [ cargo rustc rustfmt clippy pkg-config jq just weston sway grim imagemagick wtype dbus pulseaudio ] ++ graphics;
+          packages = with pkgs; [ cargo rustc rustfmt clippy pkg-config jq just weston sway wlcs grim imagemagick wtype dbus pulseaudio ] ++ graphics;
           LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath graphics;
           shellHook = ''
             if [ -f Cargo.toml ] && [ -f patches/slint-femtovg-framebuffer.patch ]; then
