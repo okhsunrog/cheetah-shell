@@ -115,11 +115,14 @@ before reading its state. Keep the 35-second timeout. The visible network
 list has its own refresh interval. Telemetry on visible Battery pages still
 samples powerd once a second when available.
 
-An explicit Sleep action starts the [manual sleep state machine](../src/sleep.rs).
+Sleep in the [power menu](../src/power_menu.rs) starts the [manual sleep state machine](../src/sleep.rs).
 Service replies drive the external power check, panel wait and one logind
 request. The service checks panel progress at 40 ms intervals for at most
 three seconds while blanking. The compositor has no polling deadline for
 this. Power cancels a pending check. Recheck both the panel and power after
 opening D-Bus and before `SuspendWithFlags`. Failure restores the panel if
 necessary and is never retried automatically. Tests inject operation
-replies and never suspend the host.
+replies and never suspend the host. Restart and Power off are one logind
+`Reboot` or `PowerOff` call each, not interactive and never repeated. An
+accepted call keeps the menu busy for at most 30 seconds, a refusal shows
+for three. Only the native session sends any of the three.

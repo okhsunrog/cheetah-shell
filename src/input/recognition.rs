@@ -33,6 +33,7 @@ impl Arena {
             Cover(_) => Self::exclusive(Kind::Cover),
             Audio(_) => Self::exclusive(Kind::Volume),
             Banner(..) => Self::exclusive(Kind::Banner),
+            Power(_) => Self::new(&[Kind::Tap]),
             Light { .. } => Self::exclusive(Kind::Brightness),
             Settings => Self::exclusive(Kind::Settings),
             SettingsEdge { .. } => Self::new(&[Kind::Tap, Kind::Back, Kind::Settings]),

@@ -22,6 +22,7 @@ pub(super) enum Action {
     Home,
     LeaveOverview,
     ClearSelection,
+    ClosePowerMenu,
     OpenShade,
     CloseShade,
     Shell(ShellEvent),
@@ -60,6 +61,7 @@ impl Finish {
             Contact::Cover(_) => Self::new(Motion::ResetCover, Action::None),
             Contact::Audio(_)
             | Contact::Light { .. }
+            | Contact::Power(_)
             | Contact::Banner(..)
             | Contact::SettingsEdge { .. }
             | Contact::SideBar(_) => Self::new(Motion::None, Action::None),
@@ -105,6 +107,13 @@ impl ShellState {
                 Action::Shell(ShellEvent::Banner(id, action))
             }
             Contact::Banner(..) => Action::None,
+            // Lift on the row that took the press. Anywhere else on the
+            // dimmed scene dismisses, a slide off a row does nothing.
+            Contact::Power(Some(row)) if self.power_row(p) == Some(row) => {
+                Action::Shell(ShellEvent::Power(crate::power_menu::Choice::ALL[row]))
+            }
+            Contact::Power(Some(_)) => Action::None,
+            Contact::Power(None) => Action::ClosePowerMenu,
             Contact::Light { .. } => Action::Brightness(p[0]),
             Contact::HomeEdge { start, shade } => {
                 let travel = start[1] - p[1];

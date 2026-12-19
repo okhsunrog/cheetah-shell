@@ -53,6 +53,7 @@ pub struct ShellFrame {
     pub settings_light: Option<f64>,
     pub shade_light: i32,
     pub volume: Option<Rect>,
+    pub power: Option<[Rect; 3]>,
     pub banner: Option<(i32, Rect)>,
     pub immersive: bool,
 }
@@ -112,6 +113,7 @@ impl ShellFrame {
                 px(166.),
             )
         });
+        let power = s.power_menu.map(|_| crate::power_menu::cells(app, a.scale));
         let mut settings = None;
         let mut placements = Vec::new();
         for (index, task) in s.wm.tasks().iter().enumerate() {
@@ -182,6 +184,7 @@ impl ShellFrame {
             settings_light: s.light.settings_y,
             shade_light: px(Light::shade_y(s.height_dp)),
             volume,
+            power,
             banner,
             immersive: s.immersive,
         }
@@ -196,6 +199,12 @@ impl ShellFrame {
     }
     pub fn drawer_top(&self) -> f64 {
         f64::from(self.drawer.loc.y - self.work.loc.y) / f64::from(self.work.size.h)
+    }
+    pub fn power_at(&self, p: [f64; 2]) -> Option<usize> {
+        let pixel = self.pixel(p);
+        self.power?
+            .iter()
+            .position(|cell| cell.to_f64().contains(pixel))
     }
     pub fn card_at(&self, p: [f64; 2]) -> Option<TaskId> {
         let pixel = self.pixel(p);

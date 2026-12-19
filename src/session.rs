@@ -15,7 +15,7 @@ use std::{
 #[derive(Default)]
 pub struct Session {
     pub beside_camera: bool,
-    pub sleep_requested: bool,
+    pub power_requested: Option<crate::power_menu::Choice>,
     wake: preferences::Toggle,
     placement: preferences::Toggle,
     installed: Option<std::sync::Arc<std::collections::HashSet<String>>>,

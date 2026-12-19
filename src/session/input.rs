@@ -84,6 +84,7 @@ impl Session {
                 }
                 ShellEvent::Mute => self.controls.push(Toggle::Sound),
                 ShellEvent::Banner(id, index) => input.notice_actions.push((id, index)),
+                ShellEvent::Power(choice) => self.choose_power(input, choice),
                 ShellEvent::Key(text) => ui.key(text),
                 #[cfg(feature = "phone")]
                 ShellEvent::Edit(edit) => {

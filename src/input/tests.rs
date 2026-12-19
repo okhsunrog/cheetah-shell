@@ -331,3 +331,92 @@ fn cover_consumes_taps_and_rejects_short_or_sideways_swipes() {
     input.up(now);
     assert!(!input.covered);
 }
+
+#[test]
+fn a_held_power_key_opens_the_menu_and_a_short_press_still_toggles() {
+    use crate::power_menu::HOLD;
+    let mut input = ShellState::new(false);
+    let t = Instant::now();
+    input.power_key(true, t);
+    input.poll_power_key(t + HOLD / 2);
+    assert!(input.power_menu.is_none() && !input.router.power_toggle);
+    input.power_key(false, t + HOLD / 2);
+    assert!(input.router.power_toggle && input.power_menu.is_none());
+
+    input.router.power_toggle = false;
+    input.power_key(true, t);
+    input.poll_power_key(t + HOLD);
+    assert!(input.power_menu.is_some());
+    input.power_key(false, t + 2 * HOLD);
+    assert!(!input.router.power_toggle);
+
+    // With the menu open the key still turns the display off, and waking
+    // it later acts on the press, without a menu.
+    input.power_key(true, t);
+    input.power_key(false, t + HOLD / 4);
+    assert!(input.router.power_toggle);
+    input.toggle_screen_power(false);
+    assert!(input.dark && input.power_menu.is_none());
+    input.router.power_toggle = false;
+    input.power_key(true, t);
+    assert!(input.router.power_toggle);
+    input.poll_power_key(t + HOLD);
+    assert!(input.power_menu.is_none());
+}
+
+#[test]
+fn power_menu_is_modal_and_only_a_lift_on_the_pressed_row_chooses() {
+    use crate::power_menu::{Choice, Menu, cells_dp};
+    let mut input = ShellState::new(false);
+    input.wm.lift.reconcile(1, 0.);
+    input.height_dp = 850.;
+    input.light.width = 411.;
+    let now = Instant::now();
+    input.show_power_menu(now);
+    input.router.client_events.clear();
+    let [x, y] = cells_dp(411., 850.)[1];
+    let row = [(x + 60.) / 411., (y + 30.) / 850.];
+    let outside = [0.3, 0.5];
+    let press = |input: &mut ShellState, down: [f64; 2], up: [f64; 2]| {
+        input.router.pointer = down;
+        input.down(down, now);
+        let contact = matches!(input.router.contact, Some(Contact::Power(_)));
+        input.router.pointer = up;
+        input.motion(up, now);
+        input.up(now);
+        contact
+    };
+
+    assert!(press(&mut input, row, row));
+    assert!(matches!(
+        input.router.events.as_slice(),
+        [ShellEvent::Power(Choice::Restart)]
+    ));
+    assert!(input.power_menu.is_some());
+    // The application below never hears about any of it.
+    assert!(input.router.client_events.is_empty());
+
+    input.router.events.clear();
+    assert!(press(&mut input, row, outside));
+    assert!(input.router.events.is_empty() && input.power_menu.is_some());
+
+    // A request on its way to logind blocks every press and Escape.
+    input.power_menu = Some(Menu { busy: true });
+    assert!(!press(&mut input, row, row) && !press(&mut input, outside, outside));
+    input.escape(now);
+    assert!(input.router.events.is_empty() && input.power_menu.is_some());
+
+    input.power_menu = Some(Menu::default());
+    assert!(press(&mut input, outside, row));
+    assert!(input.router.events.is_empty() && input.power_menu.is_none());
+
+    input.show_power_menu(now);
+    input.escape(now);
+    assert!(input.power_menu.is_none());
+    for (dark, locked) in [(true, false), (false, true)] {
+        input.dark = dark;
+        input.locked = locked;
+        input.show_power_menu(now);
+        assert!(input.power_menu.is_none());
+    }
+}

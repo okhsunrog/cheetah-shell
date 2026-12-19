@@ -121,6 +121,7 @@ impl Plan {
             && !layout.sliding
             && layout.banner.is_none()
             && layout.volume.is_none()
+            && layout.power.is_none()
             && layout.opening.is_none()
             && layout.shade_position == 0.
         {
@@ -396,16 +397,28 @@ impl Plan {
         let a = f.atlas;
         let px = |dp: f64| (dp * a.scale).round() as i32;
         let base = a.pw.max(px(240.));
-        for (x, dst) in [(70., f.banner.map(|(_, r)| r)), (2., f.volume)] {
+        let overlay = |plan: &mut Self, x: f64, dst: Option<Rect>| {
             if let Some(dst) = dst {
-                self.sprite(
+                plan.sprite(
                     rect(base + px(x), px(298.), dst.size.w, dst.size.h),
                     dst,
                     1.,
                     Clip::Output,
                 );
             }
+        };
+        overlay(self, 70., f.banner.map(|(_, r)| r));
+        // The menu is modal: dim everything below it, status strip included.
+        if let Some(cells) = f.power {
+            self.steps.push(Paint::Solid(
+                Rectangle::from_size(self.panel.output_size),
+                [0., 0., 0., 0.55],
+            ));
+            for (src, dst) in crate::power_menu::sources(&a).into_iter().zip(cells) {
+                self.sprite(src, dst, 1., Clip::Output);
+            }
         }
+        overlay(self, 2., f.volume);
     }
 }
 
@@ -429,6 +442,37 @@ mod tests {
         );
         assert!(plan.backdrop.is_none());
         assert!(matches!(plan.reuse, Reuse::None));
+    }
+
+    #[test]
+    fn power_menu_dims_the_whole_output_below_its_three_rows() {
+        let p = Panel::new((1440, 3120).into(), Rotation::Upright, false);
+        let a = Atlas::new(&p);
+        for covered in [false, true] {
+            let mut shell = ShellState::new(covered);
+            shell.configure_geometry(&p, a);
+            shell.power_menu = Some(Default::default());
+            let f = ShellFrame::new(&shell, p, a, 0, 0, 0);
+            let plan = Plan::desktop::<()>(&f, &[], false);
+            assert!(matches!(plan.reuse, Reuse::None));
+            let dim = plan
+                .steps
+                .iter()
+                .position(|s| matches!(s, Paint::Solid(r, _) if r.size == p.output_size))
+                .unwrap();
+            let rows: Vec<_> = plan.steps[dim + 1..]
+                .iter()
+                .map(|s| match s {
+                    Paint::Sprite(s) => (s.source, s.dest),
+                    _ => panic!("only the menu is above the dimmed scene"),
+                })
+                .collect();
+            let expected: Vec<_> = crate::power_menu::sources(&a)
+                .into_iter()
+                .zip(f.power.unwrap())
+                .collect();
+            assert_eq!(rows, expected);
+        }
     }
 
     #[test]

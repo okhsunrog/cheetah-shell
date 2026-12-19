@@ -32,6 +32,7 @@ pub struct InputRouter {
     pub client_events: Vec<ClientEvent>,
     pub access: Vec<crate::accessibility::Event>,
     pub volume_key: Option<(i32, Instant, Instant)>,
+    pub power_key: crate::power_menu::Key,
     pub power_toggle: bool,
     pub activity: bool,
     pub touch_time_us: Option<u64>,

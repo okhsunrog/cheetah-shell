@@ -29,6 +29,7 @@ pub enum ShellEvent {
     VolumeTo(u32),
     Mute,
     Banner(i32, i32),
+    Power(crate::power_menu::Choice),
     Key(String),
     #[cfg(feature = "phone")]
     Edit(crate::editor::Edit),
@@ -68,6 +69,7 @@ impl Light {
 }
 enum Contact {
     Cover([f64; 2]),
+    Power(Option<usize>),
     Audio(bool),
     Banner(i32, [f64; 2]),
     Light {
@@ -185,6 +187,21 @@ impl ShellState {
             && (0. ..110.).contains(&(p[1] * self.height_dp))
             && ((p[0] - 0.5) * self.light.width).abs() <= self.banner_width() / 2.
     }
+    /// Without a displayed scene, as in gesture-only simulations.
+    fn power_hit(&self, p: [f64; 2]) -> Option<usize> {
+        crate::power_menu::hit_dp(
+            self.light.width,
+            self.height_dp,
+            [p[0] * self.light.width, p[1] * self.height_dp],
+        )
+    }
+    fn power_row(&self, p: [f64; 2]) -> Option<usize> {
+        match self.shown().as_ref().and_then(|s| s.shell.as_ref()) {
+            Some(frame) => frame.power_at(p),
+            None if self.frames.is_none() => self.power_hit(p),
+            None => None,
+        }
+    }
     pub fn banner_width(&self) -> f64 {
         (self.light.width - 24.).clamp(1., 396.)
     }
@@ -300,7 +317,7 @@ impl ShellState {
         }
         if !matches!(
             target,
-            Target::Audio { .. } | Target::Cover | Target::Banner(_)
+            Target::Audio { .. } | Target::Cover | Target::Banner(_) | Target::Power(_)
         ) {
             self.opening = None;
         }
@@ -318,6 +335,7 @@ impl ShellState {
                 Contact::Audio(mute)
             }
             Target::Cover => Contact::Cover(p),
+            Target::Power(row) => Contact::Power(row),
             Target::Banner(id) => Contact::Banner(id, p),
             Target::SideBar => Contact::SideBar(p),
             Target::HomeEdge { shade, position } => {
@@ -418,7 +436,7 @@ impl ShellState {
                 }
                 return;
             }
-            Some(Contact::Banner(..)) => return,
+            Some(Contact::Banner(..) | Contact::Power(_)) => return,
             Some(Contact::Light { .. }) => {
                 self.light.slide(p[0]);
             }
@@ -532,6 +550,7 @@ impl ShellState {
             }
             Action::LeaveOverview => self.wm.lift.go_home(now),
             Action::ClearSelection => self.cards.selected = None,
+            Action::ClosePowerMenu => self.close_power_menu(),
             Action::CloseShade => self.shade.close(now),
             Action::OpenShade => self.shade.open(now),
             Action::Shell(event) => self.router.events.push(event),
@@ -627,6 +646,13 @@ impl ShellState {
     }
 
     pub(crate) fn forward_key(&mut self, code: Keycode, state: KeyState, time: u32) {
+        // The menu is modal for the keyboard too. Releases still pair up.
+        if self.power_menu.is_some() && state == KeyState::Pressed {
+            if code.raw() == 9 {
+                self.escape(self.motion_time(Instant::now()));
+            }
+            return;
+        }
         let target = self.keyboard_target();
         if matches!(
             target,
@@ -643,7 +669,9 @@ impl ShellState {
     }
 
     fn escape(&mut self, now: Instant) {
-        if self.cards.selected.is_some() {
+        if self.power_menu.is_some() {
+            self.close_power_menu();
+        } else if self.cards.selected.is_some() {
             self.cards.selected = None;
         } else if self.shade.engaged() {
             self.shade.close(now);

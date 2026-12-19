@@ -54,6 +54,14 @@ impl Session {
         }
     }
 
+    /// Only a row of the open, idle menu can arm a request. The runtime
+    /// still decides whether this session may carry it out.
+    pub(super) fn choose_power(&mut self, input: &ShellState, choice: crate::power_menu::Choice) {
+        if input.power_menu.is_some_and(|menu| !menu.busy) && !input.dark {
+            self.power_requested = Some(choice);
+        }
+    }
+
     pub(super) fn apply_actions(
         &mut self,
         ui: &mut ShellUi,
@@ -105,11 +113,7 @@ impl Session {
                 Action::Search => ui.update_page(0),
                 Action::Page(n) => ui.update_page(ui.bar.get_page() + n),
                 Action::Close => input.shade.close(motion_now),
-                Action::Sleep => {
-                    if ui.bar.get_can_sleep() && input.shade.position >= 0.99 && !input.dark {
-                        self.sleep_requested = true;
-                    }
-                }
+                Action::PowerMenu(choice) => self.choose_power(input, choice),
                 Action::Expand => {
                     if input.drawer.position >= 0.99 {
                         input.drawer.close(motion_now);
@@ -166,5 +170,29 @@ impl Session {
             }
         }
         changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::power_menu::{Choice, Menu};
+
+    #[test]
+    fn only_an_open_idle_menu_on_a_lit_display_arms_a_power_request() {
+        let mut session = Session::default();
+        let mut input = ShellState::new(false);
+        session.choose_power(&input, Choice::PowerOff);
+        assert_eq!(session.power_requested, None);
+        input.power_menu = Some(Menu { busy: true });
+        session.choose_power(&input, Choice::PowerOff);
+        assert_eq!(session.power_requested, None);
+        input.power_menu = Some(Menu::default());
+        input.dark = true;
+        session.choose_power(&input, Choice::Sleep);
+        assert_eq!(session.power_requested, None);
+        input.dark = false;
+        session.choose_power(&input, Choice::Sleep);
+        assert_eq!(session.power_requested, Some(Choice::Sleep));
     }
 }

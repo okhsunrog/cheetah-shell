@@ -447,6 +447,7 @@ impl Control {
                     _ => bail!("invalid pointer command or target"),
                 }
             }
+            ["power", op @ ("press" | "release")] => input.power_key(*op == "press", wall),
             ["key", code] => {
                 let code = code.parse::<u32>()?;
                 ensure!((1..=767).contains(&code), "invalid evdev code");
@@ -604,6 +605,7 @@ fn describe_scene(f: &crate::layout::ShellFrame) -> serde_json::Value {
         "shade":bounds(f.shade),"drawer":bounds(f.drawer),
         "cards":cards,"controls":controls,
         "volume":f.volume.map(bounds),"banner":f.banner.map(|(_,r)|bounds(r)),
+        "power":f.power.map(|cells|cells.map(bounds)),
         "cover":f.cover.map(bounds),"opening":f.opening.map(|v|bounds(v.card)),
     })
 }

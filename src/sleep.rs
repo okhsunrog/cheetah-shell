@@ -110,7 +110,12 @@ impl ManualSleep {
         matches!(self, Self::Failed(_))
     }
 
-    /// Return true to toggle the panel. Only a shade action can arm a request.
+    /// From the tap on the menu until the panel is dark.
+    pub fn waiting(&self) -> bool {
+        matches!(self, Self::Waiting(Operation::CheckPower, _))
+    }
+
+    /// Return true to toggle the panel. Only the power menu can arm a request.
     pub fn step(
         &mut self,
         now: Instant,

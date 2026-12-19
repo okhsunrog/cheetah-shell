@@ -10,6 +10,8 @@ pub(super) enum CardBinding {
 
 pub(super) enum Target {
     Blocked,
+    /// A row of the power menu, or the dimmed scene around it.
+    Power(Option<usize>),
     Audio {
         mute: bool,
     },
@@ -46,6 +48,8 @@ impl Target {
     pub(super) fn name(&self) -> &'static str {
         match self {
             Self::Blocked => "blocked",
+            Self::Power(Some(_)) => "power-choice",
+            Self::Power(None) => "power-menu",
             Self::Audio { mute: true } => "mute",
             Self::Audio { mute: false } => "volume",
             Self::Cover => "cover",
@@ -85,6 +89,16 @@ impl ShellState {
             || frame.is_some_and(|f| f.cover.is_some() && !self.covered)
         {
             return Target::Blocked;
+        }
+        // Modal above the cover and the volume panel. A frame from before
+        // or after the menu must not lend its targets to this press.
+        if self.power_menu.is_some() || frame.is_some_and(|f| f.power.is_some()) {
+            return match (self.power_menu, frame) {
+                (Some(menu), _) if menu.busy => Target::Blocked,
+                (Some(_), Some(f)) if f.power.is_some() => Target::Power(f.power_at(p)),
+                (Some(_), None) => Target::Power(self.power_hit(p)),
+                _ => Target::Blocked,
+            };
         }
         if self.audio_hit(p, frame) {
             return if self.volume_until.is_some() {
