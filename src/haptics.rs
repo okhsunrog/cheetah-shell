@@ -1,10 +1,12 @@
 //! The first settled pause under a held finger confirms entry to Overview.
+//! The same pulse confirms a held power key when its menu opens.
 use crate::state::ShellState;
 use evdev::{Device, FFEffect, FFEffectData, FFEffectKind, FFReplay};
 
 pub struct Haptics {
     tap: FFEffect,
     paused: bool,
+    menu: bool,
 }
 impl Haptics {
     pub fn connect() -> Option<Self> {
@@ -49,19 +51,23 @@ impl Haptics {
                 weak_magnitude: 0,
             },
         })?;
-        Ok(Self { tap, paused: false })
+        Ok(Self {
+            tap,
+            paused: false,
+            menu: false,
+        })
     }
 
     pub fn update(&mut self, input: &ShellState) {
         let now = input.wm.lift.paused();
-        if now
-            && !self.paused
-            && !input.locked
-            && input.opening.is_none()
+        let menu = input.power_menu.is_some();
+        if ((now && !self.paused && !input.locked && input.opening.is_none())
+            || (menu && !self.menu))
             && let Err(error) = self.tap.play(1)
         {
             tracing::warn!(%error,"gesture pulse failed");
         }
         self.paused = now;
+        self.menu = menu;
     }
 }

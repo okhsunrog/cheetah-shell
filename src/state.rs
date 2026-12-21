@@ -41,6 +41,7 @@ pub struct ShellState {
     pub dark: bool,
     pub pull: f64,
     pub volume_until: Option<Instant>,
+    pub power_menu: Option<crate::power_menu::Menu>,
     pub banner: i32,
     pub notice_actions: Vec<(i32, i32)>,
     pub orientation: crate::panel::Rotation,
@@ -81,6 +82,7 @@ impl ShellState {
             dark: false,
             pull: 0.,
             volume_until: None,
+            power_menu: None,
             banner: 0,
             notice_actions: vec![],
             orientation: crate::panel::Rotation::Upright,
@@ -119,6 +121,7 @@ impl ShellState {
     }
     pub fn toggle_screen_power(&mut self, session_locked: bool) {
         self.dark = !self.dark;
+        self.power_menu = None;
         // Block desktop input while blank even when no swipe is required.
         // An external session lock owns its own surfaces and unlock path.
         if self.dark {
@@ -149,6 +152,24 @@ impl ShellState {
         self.shade.close(now);
         self.wm.show_settings(now);
         self.requests.request(Reason::Shell);
+    }
+    /// The menu covers every scene, including the wake cover. A locker owns
+    /// the display it protects, and a dark panel has nothing to show.
+    pub fn show_power_menu(&mut self, now: Instant) {
+        if self.dark || self.locked || self.power_menu.is_some() {
+            return;
+        }
+        self.cancel(now);
+        self.volume_until = None;
+        self.power_menu = Some(Default::default());
+        self.requests.request(Reason::Shell);
+    }
+    /// A choice on its way to logind can no longer be withdrawn.
+    pub fn close_power_menu(&mut self) {
+        if self.power_menu.is_some_and(|menu| !menu.busy) {
+            self.power_menu = None;
+            self.requests.request(Reason::Shell);
+        }
     }
     pub fn volume_top(&self) -> f64 {
         (self.height_dp * 0.23).min((self.height_dp - 178.).max(0.))

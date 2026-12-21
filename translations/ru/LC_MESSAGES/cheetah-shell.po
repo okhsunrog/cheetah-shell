@@ -37,6 +37,18 @@ msgstr "Сон"
 msgid "Sleep unavailable"
 msgstr "Переход в сон недоступен"
 
+msgid "Restart"
+msgstr "Перезагрузить"
+
+msgid "Restarting…"
+msgstr "Перезагрузка…"
+
+msgid "Power off"
+msgstr "Выключить"
+
+msgid "Shutting down…"
+msgstr "Выключение…"
+
 msgid "Auto-rotate off"
 msgstr "Автоповорот выключен"
 

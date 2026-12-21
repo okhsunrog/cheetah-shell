@@ -64,10 +64,10 @@ impl ShellState {
             let code = event.key_code().raw();
             if (122..=124).contains(&code) {
                 if code == 124 {
-                    if event.state() == KeyState::Pressed {
-                        self.router.volume_key = None;
-                        self.router.power_toggle = !self.router.power_toggle;
-                    }
+                    self.power_key(
+                        event.state() == KeyState::Pressed,
+                        event_instant(event.time()),
+                    );
                 } else {
                     let step = if code == 122 { -1 } else { 1 };
                     if event.state() == KeyState::Pressed {
@@ -88,6 +88,31 @@ impl ShellState {
             self.forward_key(event.key_code(), event.state(), event.time_msec());
         } else {
             self.touch_input(event);
+        }
+    }
+    /// The hardware key, also driven by the test socket.
+    pub fn power_key(&mut self, pressed: bool, at: Instant) {
+        let at = self.motion_time(at);
+        let action = if pressed {
+            self.router.volume_key = None;
+            self.router.power_key.press(at, self.dark || self.locked)
+        } else {
+            self.router.power_key.release(at)
+        };
+        self.power_key_action(action, at);
+    }
+    /// Call on every pass of the event loop: the hold has no event of its own.
+    pub fn poll_power_key(&mut self, now: Instant) {
+        let now = self.motion_time(now);
+        let action = self.router.power_key.poll(now);
+        self.power_key_action(action, now);
+    }
+    fn power_key_action(&mut self, action: crate::power_menu::KeyAction, now: Instant) {
+        use crate::power_menu::KeyAction;
+        match action {
+            KeyAction::None => {}
+            KeyAction::Toggle => self.router.power_toggle = !self.router.power_toggle,
+            KeyAction::Menu => self.show_power_menu(now),
         }
     }
     pub fn handle(&mut self, event: WinitEvent) {

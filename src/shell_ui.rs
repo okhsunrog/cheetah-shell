@@ -175,7 +175,7 @@ pub enum Action {
     Pin(usize),
     Expand,
     Rotate,
-    Sleep,
+    PowerMenu(crate::power_menu::Choice),
     Power(String, i64),
     ToggleBar,
     ToggleWakeScreen,
@@ -343,6 +343,12 @@ pub fn render_bar(
         });
         let queue = actions.clone();
         sys.on_toggle_quiet(move || queue.borrow_mut().push(Action::Notification(0, 1)));
+        let queue = actions.clone();
+        sys.on_power_choice(move |row| {
+            if let Some(choice) = crate::power_menu::Choice::ALL.get(row as usize) {
+                queue.borrow_mut().push(Action::PowerMenu(*choice));
+            }
+        });
         on!(on_expand() => Action::Expand);
         on!(on_card_action(task, action) => Action::Card(crate::wm::TaskId(task), action));
         on!(on_search(_query) => Action::Search);
@@ -350,7 +356,6 @@ pub fn render_bar(
         on!(on_launch(tile,x,y,size) => Action::Launch(tile, [x,y,size]));
         on!(on_toggle_bar() => Action::ToggleBar);
         on!(on_toggle_rotation() => Action::Rotate);
-        on!(on_sleep_now() => Action::Sleep);
         on!(on_toggle_wifi() => Action::Toggle(Toggle::Wifi));
         on!(on_toggle_sound() => Action::Toggle(Toggle::Sound));
         on!(on_close_shade() => Action::Close);

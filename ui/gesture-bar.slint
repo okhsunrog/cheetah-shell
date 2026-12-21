@@ -1,4 +1,4 @@
-import {Cover, VolumePanel, NoticeCard, SystemUi} from "system.slint";
+import {Cover, VolumePanel, NoticeCard, PowerButton, SystemUi} from "system.slint";
 export {Notice, SystemUi} from "system.slint";
 import {AppDrawer, AppButton, ShadePage, AppTile} from "pages.slint";
 import {SettingsPage, Preferences} from "settings.slint";
@@ -166,9 +166,6 @@ export component GestureBar inherits Window {
         if !root.launch-tile.has-icon : Text { text: root.launch-tile.initial; color: #173c36; font-size: 25px; font-weight: 650; }
     }
     in property <bool> rotation-locked;
-    in property <bool> can-sleep;
-    in property <bool> sleep-failed;
-    callback sleep-now();
     callback toggle-rotation(); callback toggle-wifi(); callback toggle-sound(); callback close-shade();
     in property <[AppTile]> shortcuts;
     in property <[AppTile]> suggestions;
@@ -213,6 +210,22 @@ export component GestureBar inherits Window {
         search(s) => {root.search(s);} turn(n) => {root.turn(n);} launch(app,x,y,size) => {root.launch(app,x,y,size);}
     }
     VolumePanel { x: max(root.page-w,240px) + 2px; y: 298px; width: 58px; height: 166px; }
+    // The power menu, one sprite per row. src/power_menu.rs has the same cells.
+    PowerButton {
+        x: max(root.page-w,240px) + 70px; y: 397px; width: 136px; height: 74px; index: 0;
+        glyph: @image-url("icons/sleep.svg");
+        label: @tr("Sleep"); failed-label: @tr("Sleep unavailable");
+    }
+    PowerButton {
+        x: max(root.page-w,240px) + 206px; y: 397px; width: 136px; height: 74px; index: 1;
+        glyph: @image-url("icons/material/navigation_refresh.svg");
+        label: @tr("Restart"); busy-label: @tr("Restarting…"); failed-label: @tr("Unavailable");
+    }
+    PowerButton {
+        x: max(root.page-w,240px) + 342px; y: 397px; width: 136px; height: 74px; index: 2;
+        glyph: @image-url("icons/material/action_power_settings_new.svg"); tint: #ffb4a9;
+        label: @tr("Power off"); busy-label: @tr("Shutting down…"); failed-label: @tr("Unavailable");
+    }
     if SystemUi.banner.id != 0 : NoticeCard {
         x: max(root.page-w,240px) + 70px; y: 298px; width: min(root.page-w - 24px, 396px); height: 98px;
         item: SystemUi.banner; floating: true;
@@ -232,8 +245,6 @@ export component GestureBar inherits Window {
         message:root.settings-message;
         beside-camera: root.beside-camera; toggle-bar => {root.toggle-bar();}
         rotation-locked: root.rotation-locked; toggle-rotation => {root.toggle-rotation();}
-        can-sleep: root.can-sleep; sleep-failed: root.sleep-failed;
-        sleep-now => { root.sleep-now(); }
         toggle-wifi => {root.toggle-wifi();} toggle-sound => {root.toggle-sound();} close => {root.close-shade();}
     }
 }

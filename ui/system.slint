@@ -9,8 +9,12 @@ export global SystemUi {
     in property <Notice> banner;
     in property <int> level: -1;
     in property <bool> muted;
+    // Power menu rows by index: sleep, restart, power off.
+    in property <int> power-busy: -1;
+    in property <int> power-failed: -1;
     callback notify-action(int, int);
     callback toggle-quiet();
+    callback power-choice(int);
 }
 export component Cover inherits Rectangle {
     in property <string> clock;
@@ -72,6 +76,40 @@ export component VolumePanel inherits Rectangle {
     }
     Image { y: 132px; width: 23px; height: 23px; source: @image-url("icons/material/av_volume_up.svg"); colorize: #b7ebd8; }
     if SystemUi.muted : Path { x: 17px; y: 131px; width: 24px; height: 24px; commands: "M 1 1 L 23 23"; stroke: #ffb4a9; stroke-width: 3px; }
+}
+// One sprite of the power menu. The compositor stacks them beside the key.
+export component PowerButton inherits Rectangle {
+    in property <int> index;
+    in property <image> glyph;
+    in property <string> label;
+    in property <string> busy-label;
+    in property <string> failed-label;
+    in property <color> tint: #b7ebd8;
+    property <bool> busy: SystemUi.power-busy == root.index;
+    property <bool> failed: SystemUi.power-failed == root.index;
+    property <string> shown: root.failed ? root.failed-label
+        : root.busy && root.busy-label != "" ? root.busy-label : root.label;
+    accessible-role: button; accessible-label: root.shown;
+    accessible-action-default => { SystemUi.power-choice(root.index); }
+    // Two clear pixels on each side keep neighbouring sprites out of the sample.
+    Rectangle {
+        x: 2px; y: 2px; width: parent.width - 4px; height: parent.height - 4px;
+        border-radius: 24px; border-width: 1px; border-color: #375159;
+        background: root.busy ? #b7ebd8 : #11272e;
+        opacity: SystemUi.power-busy >= 0 && !root.busy ? 0.45 : 1;
+        if !root.failed : Image {
+            x: (parent.width - self.width) / 2; y: 10px; width: 24px; height: 24px;
+            source: root.glyph; colorize: root.busy ? #102b30 : root.tint;
+        }
+        Text {
+            x: 8px; width: parent.width - 16px;
+            y: root.failed ? 6px : 37px; height: root.failed ? parent.height - 12px : 26px;
+            text: root.shown; wrap: word-wrap; overflow: elide;
+            font-size: root.failed ? 12px : 13px; font-weight: 600;
+            horizontal-alignment: center; vertical-alignment: center;
+            color: root.busy ? #102b30 : root.failed ? #ffb4a9 : white;
+        }
+    }
 }
 export component NoticeCard inherits Rectangle {
     in property <Notice> item;

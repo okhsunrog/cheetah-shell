@@ -56,6 +56,7 @@ pub struct Compositor {
     session: session::Session,
     notices: notifications::Hub,
     sleep: sleep::ManualSleep,
+    shutdown: crate::power_menu::Shutdown,
     locker: Option<locker::Locker>,
     #[cfg(feature = "phone")]
     feedback: Option<haptics::Haptics>,
@@ -148,7 +149,6 @@ impl Compositor {
         let composition = render::Composition::new(backend.renderer())?;
         let session = session::Session::new(beside_camera);
 
-        bar.bar.set_can_sleep(native);
         bar.bar.set_beside_camera(beside_camera);
         let display = Display::<Server>::new()?;
         let dh = display.handle();
@@ -277,6 +277,7 @@ impl Compositor {
             session,
             notices,
             sleep: Default::default(),
+            shutdown: Default::default(),
             #[cfg(feature = "phone")]
             feedback,
             covered: false,

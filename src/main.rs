@@ -18,6 +18,7 @@ mod notifications;
 mod panel;
 #[cfg(feature = "phone")]
 mod phone;
+mod power_menu;
 mod presentation;
 mod recents;
 mod render;

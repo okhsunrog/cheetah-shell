@@ -50,7 +50,7 @@ impl Target {
             Self::Audio { .. } | Self::Light => [16, 108, 68, 124],
             Self::Banner(_) => [105, 42, 18, 120],
             Self::SideBar | Self::Shade(_) => [18, 38, 116, 132],
-            Self::Card { .. } => [118, 10, 78, 144],
+            Self::Card { .. } | Self::Power(_) => [118, 10, 78, 144],
             Self::Launcher { .. } => [65, 48, 100, 112],
             Self::SettingsEdge => [110, 32, 8, 128],
             Self::Settings => [36, 72, 80, 92],

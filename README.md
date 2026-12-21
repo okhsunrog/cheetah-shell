@@ -170,6 +170,8 @@ physical pixel coordinates in the current orientation. Each sample
 includes a touch frame. Pointer commands exercise the mouse path. Scroll
 targets an application under the pointer. Key codes are Linux evdev
 numbers for a press/release pair sent to the Wayland keyboard focus.
+`power press` and `power release` drive the power key on the animation
+clock: after `pause` and a press, `advance 500ms` opens its menu.
 The scene shortcuts operate on the first task. Changing scenes or rotating
 cancels the current input sequence.
 
@@ -350,7 +352,7 @@ display power, sensors and real authentication require the device.
 
 The nested output advertises its scale through wl_output and fractional-scale-v1. Windows with a minimum size wider than the phone receive a larger logical work area with the same aspect ratio and a corresponding surface scale. Window placement and hit testing use the xdg window geometry.
 
-App content receives native Wayland touch and keyboard events. A desktop mouse uses the same shell gestures. The shell starts Squeekboard on its own socket for text-input-v3 clients. Swipe inward from either edge for Back. The default key is Escape. Set `CHEETAH_BACK_KEY=Alt+Left` for browser-style navigation. The quick-settings rotation tile freezes the current orientation. A short Power press only toggles the display. On the phone, tap Sleep in quick settings to request suspend through logind after the panel turns off. Disconnect USB and lift the phone off the pad first. Wireless detection can remain enabled. The volume buttons change the default sink.
+App content receives native Wayland touch and keyboard events. A desktop mouse uses the same shell gestures. The shell starts Squeekboard on its own socket for text-input-v3 clients. Swipe inward from either edge for Back. The default key is Escape. Set `CHEETAH_BACK_KEY=Alt+Left` for browser-style navigation. The quick-settings rotation tile freezes the current orientation. A short Power press only toggles the display, on release. Hold the key for half a second to open the power menu beside it: Sleep, Restart and Power off. Tap outside the menu, press Escape or press Power again to leave it. On the phone, Sleep requests suspend through logind after the panel turns off. Disconnect USB and lift the phone off the pad first. Wireless detection can remain enabled. Restart and Power off go to logind as well, once, and their row shows the progress or a refusal. A nested shell shows the menu and closes it without acting on its host. With the panel off or a session locker on screen, the key acts on the press and opens no menu. The volume buttons change the default sink.
 
 ## Native phone session
 

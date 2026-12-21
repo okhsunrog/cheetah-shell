@@ -60,6 +60,7 @@ struct View {
     empty_overview: bool,
     settings: bool,
     locked: bool,
+    power: Option<[crate::panel::Rect; 3]>,
 }
 impl View {
     fn from_scene(frame: &crate::layout::ShellFrame) -> Self {
@@ -74,6 +75,7 @@ impl View {
             empty_overview: frame.view == crate::wm::View::Overview && frame.empty,
             settings: frame.settings_active,
             locked: frame.cover.is_some() || frame.immersive,
+            power: frame.power,
         }
     }
     // Slint draws into an atlas. Expose bounds in physical output coordinates.
@@ -85,6 +87,15 @@ impl View {
         let p = self.panel;
         let (x, y) = ((r.x0 + r.x1) / 2., (r.y0 + r.y1) / 2.);
         let xy = |x: i32, y: i32| (f64::from(x), f64::from(y));
+        // The power menu is modal: expose its rows and nothing below them.
+        if let Some(cells) = self.power {
+            let (src, dst) = crate::power_menu::sources(&a)
+                .into_iter()
+                .zip(cells)
+                .find(|(src, _)| src.contains((x as i32, y as i32)))?;
+            let (dx, dy) = xy(dst.loc.x - src.loc.x, dst.loc.y - src.loc.y);
+            return Some(Rect::new(r.x0 + dx, r.y0 + dy, r.x1 + dx, r.y1 + dy));
+        }
         let (dx, dy) = if y < (if p.side_status { 64. } else { 32. }) * a.scale
             && x < 198. * a.scale
         {

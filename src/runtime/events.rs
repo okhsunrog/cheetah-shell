@@ -30,7 +30,18 @@ impl Compositor {
     }
     fn next_timeout(&self, now: Instant) -> Option<Duration> {
         [
-            self.sleep.timeout(now, self.session.sleep_requested),
+            self.sleep
+                .timeout(now, self.session.power_requested.is_some()),
+            self.shutdown.timeout(now),
+            self.shell
+                .motion_running()
+                .then(|| {
+                    self.shell
+                        .router
+                        .power_key
+                        .timeout(self.shell.motion_time(now))
+                })
+                .flatten(),
             self.locker
                 .as_ref()
                 .and_then(|l| l.timeout(now, &self.server)),
@@ -127,18 +138,49 @@ impl Compositor {
         self.route_events()
     }
     fn update_power(&mut self) {
+        use crate::power_menu::Choice;
+        let now = Instant::now();
+        self.shell.poll_power_key(now);
         let power = std::mem::take(&mut self.shell.router.power_toggle);
-        let request = std::mem::take(&mut self.session.sleep_requested);
+        // Only the phone's own session sleeps, restarts or powers off. A
+        // nested shell closes the menu and leaves its host alone.
+        let choice = self.session.power_requested.take();
+        let allowed = self.output.native && !self.server.lock.held();
+        if choice.is_some() && !allowed {
+            self.shell.close_power_menu();
+        }
+        let choice = choice.filter(|_| allowed);
         let toggle = self.sleep.step(
-            Instant::now(),
-            self.output.native && request && !self.server.lock.held() && !self.shell.covered,
+            now,
+            choice == Some(Choice::Sleep),
             power,
             self.shell.dark,
             |op| op.request(&self.services),
         );
-        if self.bar.bar.get_sleep_failed() != self.sleep.failed() {
-            self.bar.bar.set_sleep_failed(self.sleep.failed());
-            self.bar.invalidate_chrome();
+        if let Some(choice) = choice {
+            self.shutdown.start(choice, &self.services);
+        }
+        self.shutdown.step(now);
+        let busy = self
+            .shutdown
+            .busy()
+            .or(self.sleep.waiting().then_some(Choice::Sleep));
+        let failed = self
+            .shutdown
+            .failed()
+            .or(self.sleep.failed().then_some(Choice::Sleep));
+        if let Some(menu) = &mut self.shell.power_menu {
+            menu.busy = busy.is_some();
+        }
+        let sys = self.bar.bar.global::<shell_ui::SystemUi>();
+        let (busy, failed) = (
+            busy.map_or(-1, Choice::index),
+            failed.map_or(-1, Choice::index),
+        );
+        if (sys.get_power_busy(), sys.get_power_failed()) != (busy, failed) {
+            sys.set_power_busy(busy);
+            sys.set_power_failed(failed);
+            self.bar.invalidate_sprites();
             self.scheduler.request(Reason::Shell);
         }
         if toggle {
@@ -160,8 +202,10 @@ impl Compositor {
             self.backend.toggle_power();
             self.frames.borrow_mut().invalidate();
             self.shell.toggle_screen_power(self.server.lock.held());
-            if self.sleep.failed() && !self.shell.covered && !self.server.lock.held() {
-                self.shell.shade.open(Instant::now());
+            // The panel came back because sleep failed: show the reason
+            // where it was asked for.
+            if self.sleep.failed() && !self.shell.dark && !self.server.lock.held() {
+                self.shell.power_menu = Some(Default::default());
             }
             self.scheduler.invalidate();
         }
@@ -246,6 +290,7 @@ impl Compositor {
                     input::ShellEvent::Volume(_)
                         | input::ShellEvent::VolumeTo(_)
                         | input::ShellEvent::Mute
+                        | input::ShellEvent::Power(_)
                 )
             });
             self.bar.actions.borrow_mut().clear();
@@ -301,6 +346,7 @@ impl Compositor {
             self.shell.router.access.clear();
             self.shell.router.volume_key = None;
             self.shell.volume_until = None;
+            self.shell.power_menu = None;
             self.bar.actions.borrow_mut().clear();
             self.shell.notice_actions.clear();
             self.shell.router.reset_client();
