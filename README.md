@@ -434,3 +434,7 @@ Use `nix develop -c env LIBGL_ALWAYS_SOFTWARE=1 scripts/check-pointer
 "$PWD/target/system-check" system` for the private nested test. It starts
 its own bus and enables the cover and notification service only in the
 test shell. Ordinary nested sessions leave desktop notifications alone.
+
+## License
+
+Cheetah Shell is free software under the GNU General Public License, version 3 or later. See [LICENSE](LICENSE). The Material icons in `ui/icons/material` keep their Apache 2.0 license, included in that directory.
