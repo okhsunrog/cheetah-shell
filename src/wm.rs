@@ -94,6 +94,12 @@ impl<W> WindowManager<W> {
     pub fn index(&self, id: TaskId) -> Option<usize> {
         self.tasks.iter().position(|t| t.id == id)
     }
+    pub fn task_for_window(&self, window: WindowId) -> Option<TaskId> {
+        self.tasks
+            .iter()
+            .find(|t| t.window_id() == Some(window))
+            .map(|t| t.id)
+    }
     pub fn settings_index(&self) -> Option<usize> {
         self.tasks
             .iter()

@@ -8,8 +8,18 @@ artifacts=$(realpath "$artifacts")
 cargo build --locked --bin cheetah-shell --bin cheetahctl --example frame-client
 target=$(cargo metadata --no-deps --format-version 1 | jq -r .target_directory)/debug
 runtime=$(mktemp -d "${TMPDIR:-${XDG_RUNTIME_DIR:?}}/ctl.XXXXXXXX")
-export XDG_RUNTIME_DIR="$runtime" XDG_CONFIG_HOME="$runtime/config"
+export XDG_RUNTIME_DIR="$runtime" XDG_CONFIG_HOME="$runtime/config" XDG_DATA_HOME="$runtime/apps"
 unset WAYLAND_DISPLAY DISPLAY WAYLAND_SOCKET
+# The initial command supplies two external windows. Let their reported
+# class identify the tile without turning either into a supervised launch.
+mkdir -p "$XDG_DATA_HOME/applications"
+cat > "$XDG_DATA_HOME/applications/org.cheetah.External.desktop" <<'ENTRY'
+[Desktop Entry]
+Type=Application
+Name=External
+StartupWMClass=org.cheetah.FrameProbe
+Exec=false
+ENTRY
 "$target/cheetah-shell" --test-mode -- "$target/examples/frame-client" --pair >"$artifacts/session.log" 2>&1 &
 pid=$!
 nested=
@@ -28,6 +38,11 @@ done
 [[ $(stat -c %a "$runtime/cheetah-test.sock") == 600 ]]
 ctl pause | jq -e '.paused and .tasks == 2 and .width == 1440'
 ctl inspect focus | jq -e '.active == "org.cheetah.FrameProbe"'
+ctl inspect lifecycle >"$artifacts/external.json"
+jq -e '.runs==0 and (.tasks|length)==2 and
+       (.tasks|all(.desktop_id=="org.cheetah.External" and .origin=="reported"
+           and .run==null and .application_state==null and (.scoped|not))) and
+       .tasks[0].preferred and (.tasks[1].preferred|not)' "$artifacts/external.json"
 # Synthetic changes exercise the same invalidation path as the status sampler.
 ctl status 09:41 52
 ctl inspect textures >"$artifacts/initial-tiles.json"
@@ -153,6 +168,8 @@ second=$(jq '.tasks[1].id' "$artifacts/before.json")
 settings=$(jq '.tasks[2].id' "$artifacts/before.json")
 ctl activate "$second"
 ctl advance 1000ms | jq -e --argjson id "$second" '.focus.task_id == $id'
+ctl inspect lifecycle | jq -e --argjson id "$second" '
+    [.tasks[]|select(.preferred)|.id]==[$id] and .runs==0'
 ctl close "$first"
 for _ in {1..50}; do
     ctl inspect tasks >"$artifacts/after.json"

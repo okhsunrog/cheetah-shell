@@ -149,11 +149,13 @@ impl Backend {
     pub fn refresh(&self) -> i32 {
         match self {
             Self::Headless(_) => 120_000,
-            Self::Nested(b) => b
-                .window()
-                .current_monitor()
-                .and_then(|m| m.refresh_rate_millihertz())
-                .unwrap_or(60_000) as i32,
+            Self::Nested(b) => crate::scheduler::effective_refresh(
+                b.window()
+                    .current_monitor()
+                    .and_then(|m| m.refresh_rate_millihertz())
+                    .and_then(|hz| i32::try_from(hz).ok())
+                    .unwrap_or_default(),
+            ),
             #[cfg(feature = "phone")]
             Self::Phone(b) => b.mode().refresh,
         }

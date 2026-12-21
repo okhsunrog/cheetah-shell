@@ -41,6 +41,7 @@ impl Compositor {
             self.backend.refresh(),
         ) else {
             self.sync_layer_focus();
+            self.sync_visibility(false);
             self.probes.count(Event::MetadataOnly);
             if self.scheduler.take_callbacks(Instant::now()) {
                 self.probes.count(Event::CallbackOnly);

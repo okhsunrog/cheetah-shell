@@ -1,11 +1,11 @@
 use crate::services::preferences::valid_id;
-use crate::wm::TaskId;
+use crate::wm::{AppKey, TaskId};
 use crate::{
     launcher::SETTINGS_ID,
     panel::{Panel, Rect, rect},
     server::app_id,
     server::edge_to_edge,
-    shell_ui::{AppTile, Header, ShellUi},
+    shell_ui::{AppTile, CardAction, Header, ShellUi},
     state::ShellState,
 };
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -17,6 +17,9 @@ pub struct Overlay {
     // holds the action menu for the selected one.
     pub sprites: [Option<(Rect, Rect)>; 4],
     pub owners: [Option<TaskId>; 4],
+    // A name or capability change can replace a menu row in place.
+    // Following the task and rectangle alone is insufficient in that case.
+    pub(crate) menu_revision: u64,
     pub(crate) app: Rect,
 }
 
@@ -24,6 +27,7 @@ pub struct Overlay {
 pub struct CardHit {
     slot: usize,
     task: TaskId,
+    menu_revision: Option<u64>,
     source: Rect,
     point: [f64; 2],
 }
@@ -32,6 +36,11 @@ impl CardHit {
         self.task
     }
     pub fn resolve(self, current: &Overlay) -> Option<[f64; 2]> {
+        if self.menu_revision.is_some_and(|revision| {
+            current.selected != Some(self.task) || current.menu_revision != revision
+        }) {
+            return None;
+        }
         let (src, _) = current.sprites[self.slot]?;
         (current.owners[self.slot] == Some(self.task) && src == self.source).then_some(self.point)
     }
@@ -53,6 +62,7 @@ impl Overlay {
                 }
                 Some(CardHit {
                     slot,
+                    menu_revision: (slot == 3).then_some(self.menu_revision),
                     task: self.owners[slot]?,
                     source: *src,
                     point: [
@@ -68,18 +78,20 @@ impl Overlay {
 pub struct Card {
     pub task: TaskId,
     index: usize,
-    pub app: Option<usize>,
+    pub app: Option<AppKey>,
     pub id: Option<String>,
     pub reopen: bool,
+    pub actions: Vec<CardAction>,
     expanded: bool,
     edge: bool,
     pinned: bool,
+    full: bool,
 }
 
 impl Card {
     fn tile(&self, ui: &mut ShellUi) -> AppTile {
         if let Some(i) = self.app {
-            return ui.tile(i);
+            return ui.tile(i.0);
         }
         let fallback = ui.bar.get_window_title();
         let name = self
@@ -159,13 +171,34 @@ pub fn update(input: &mut ShellState, ui: &mut ShellUi, panel: &Panel) -> bool {
             crate::wm::Content::Settings => Some(SETTINGS_ID.to_owned()),
             crate::wm::Content::Reopen(card) => Some(ui.apps[card.app.0].id.clone()),
         };
-        let app = registered.map(|k| k.0).or_else(|| {
-            id.as_ref()
-                .and_then(|id| ui.apps.iter().position(|a| a.id.eq_ignore_ascii_case(id)))
+        let app = registered.or_else(|| {
+            matches!(entry.content, crate::wm::Content::Settings)
+                .then(|| ui.apps.iter().position(|a| a.id == SETTINGS_ID))
+                .flatten()
+                .map(AppKey)
         });
         let edge = entry.surface().is_some_and(edge_to_edge);
-        let pinned = app.is_some_and(|i| ui.pins.contains(&ui.apps[i].id));
+        let pinned = app.is_some_and(|i| ui.pins.contains(&ui.apps[i.0].id));
+        let mut actions = Vec::new();
+        if overlay.selected == Some(task) {
+            if entry.reopen().is_some() {
+                actions.push(CardAction::Reopen);
+            } else if input.playground.is_none()
+                && entry.surface().is_some()
+                && app.is_some_and(|i| ui.apps[i.0].supports_new_window())
+            {
+                actions.push(CardAction::NewWindow);
+            }
+            if app.is_some() {
+                actions.push(CardAction::Pin);
+            }
+            if entry.surface().is_some() && id.as_deref().is_some_and(valid_id) {
+                actions.push(CardAction::Inset);
+            }
+            actions.push(CardAction::Close);
+        }
         cards.push(Card {
+            actions,
             task,
             index,
             app,
@@ -173,6 +206,7 @@ pub fn update(input: &mut ShellState, ui: &mut ShellUi, panel: &Panel) -> bool {
             reopen: entry.reopen().is_some(),
             edge,
             pinned,
+            full: ui.pins.len() >= 5,
             expanded: overlay.selected == Some(task),
         });
     }
@@ -181,6 +215,9 @@ pub fn update(input: &mut ShellState, ui: &mut ShellUi, panel: &Panel) -> bool {
     let pill_width = (f64::from(a.pw) * lift.card_scale() / a.scale - 16.).clamp(94., 158.);
     let changed = cards != ui.headers || ui.bar.get_pill_width() != pill_width as f32;
     if changed {
+        if cards.iter().find(|c| c.expanded) != ui.headers.iter().find(|c| c.expanded) {
+            overlay.menu_revision = overlay.menu_revision.wrapping_add(1);
+        }
         let headers: Vec<_> = cards
             .iter()
             .map(|card| Header {
@@ -191,6 +228,11 @@ pub fn update(input: &mut ShellState, ui: &mut ShellUi, panel: &Panel) -> bool {
             .collect();
         ui.bar.set_headers(headers.as_slice().into());
         ui.bar.set_pill_width(pill_width as f32);
+        let actions = cards
+            .iter()
+            .find(|c| c.expanded)
+            .map_or(&[][..], |c| c.actions.as_slice());
+        ui.bar.set_menu_actions(actions.into());
         ui.bar.set_menu_task(overlay.selected.map_or(-1, |i| i.0));
         ui.headers = cards;
     }
@@ -207,27 +249,23 @@ pub fn update(input: &mut ShellState, ui: &mut ShellUi, panel: &Panel) -> bool {
         let mut left = x;
         let mut top = y;
         if card.expanded {
-            let inset =
-                tasks[card.index].surface().is_some() && card.id.as_deref().is_some_and(valid_id);
-            ui.bar.set_menu_pinnable(card.app.is_some());
             ui.bar.set_menu_pinned(card.pinned);
-            ui.bar.set_menu_full(ui.pins.len() >= 5);
-            ui.bar.set_menu_inset(inset);
+            ui.bar.set_menu_full(card.full);
             ui.bar.set_menu_reopen(card.reopen);
             ui.bar.set_menu_edge(card.edge);
-            let rows = 1 + i32::from(inset || card.reopen) + i32::from(card.app.is_some());
-            let h = px(48. * f64::from(rows));
+            let h = px(48. * card.actions.len() as f64);
             let max_x = panel.app.loc.x + a.pw - width - px(6.);
             let max_y = panel.app.loc.y + a.ph - a.overview_shelf() - h - px(50.);
             left = x.min(max_x).max(panel.app.loc.x);
             top = y.min(max_y).max(panel.app.loc.y);
             overlay.owners[3] = Some(card.task);
             overlay.sprites[3] = Some((
-                rect(atlas_x, px(134.), width, h),
+                rect(atlas_x, px(44.), width, h),
                 rect(left, top + px(43.), width, h),
             ));
         }
-        let src = rect(atlas_x, px(1. + 44. * slot as f64), width, px(40.));
+        let row = if card.expanded { 0 } else { slot };
+        let src = rect(atlas_x, px(1. + 44. * row as f64), width, px(40.));
         let dst = rect(left, top, width, src.size.h);
         if dst.overlaps(panel.app) {
             overlay.owners[slot] = Some(card.task);
@@ -235,6 +273,21 @@ pub fn update(input: &mut ShellState, ui: &mut ShellUi, panel: &Panel) -> bool {
         }
     }
     changed
+}
+
+#[test]
+fn replacing_menu_actions_cancels_a_press_even_at_the_same_position() {
+    let mut overlay = Overlay {
+        selected: Some(TaskId(8)),
+        app: rect(0, 40, 400, 800),
+        ..Default::default()
+    };
+    overlay.owners[3] = overlay.selected;
+    overlay.sprites[3] = Some((rect(400, 44, 196, 144), rect(50, 120, 196, 144)));
+    let down = overlay.hit([0.25, 0.125]).unwrap();
+    assert!(down.resolve(&overlay).is_some());
+    overlay.menu_revision += 1;
+    assert_eq!(down.resolve(&overlay), None);
 }
 
 #[test]

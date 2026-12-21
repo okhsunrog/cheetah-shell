@@ -14,7 +14,7 @@ export CHEETAH_CHECK_RESTARTS=${CHEETAH_CHECK_RESTARTS:-2}
 export CHEETAH_TEST_OSK=${CHEETAH_TEST_OSK:-$(command -v squeekboard || true)}
 unset CHEETAH_COVER CHEETAH_NOTIFICATIONS CHEETAH_TRACE_FRAMES CHEETAH_UNCACHED_SCROLL
 unset CHEETAH_BACK_KEY WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY SWAYSOCK
-unset CHEETAH_RESTORE_TASKS CHEETAH_SYSTEMD_RUN
+unset CHEETAH_RESTORE_TASKS CHEETAH_SYSTEMD_RUN CHEETAH_DBUS_ACTIVATION
 # Make even an uninvolved library fail closed if it tries to auto-connect.
 export DBUS_SYSTEM_BUS_ADDRESS="unix:path=$scratch/unused"
 export DBUS_SESSION_BUS_ADDRESS="$DBUS_SYSTEM_BUS_ADDRESS"
@@ -54,7 +54,7 @@ isolated_test() {
 }
 
 report "Property cases per test $PROPTEST_CASES. Restart checks $CHEETAH_CHECK_RESTARTS."
-check script-lint shellcheck scripts/check-{host,package,pointer,desktop,wlcs,diagnostics,control}
+check script-lint shellcheck -x scripts/check-{host,package,pointer,desktop,wlcs,diagnostics,control}
 check format cargo fmt --check
 check lint cargo clippy --locked --all-targets -- -D warnings
 check lint-phone cargo clippy --locked --all-targets --features phone -- -D warnings
@@ -62,6 +62,7 @@ check desktop-tests cargo test --locked --lib --bins
 check phone-tests cargo test --locked --lib --bins --features phone
 check alt-left env CHEETAH_BACK_KEY=Alt+Left cargo test --locked --features phone --bin cheetah-shell server::fixture::popups
 isolated_test service-bus cheetah-shell services::tests::reuse_and_reconnect
+isolated_test application-bus cheetah-shell launcher::bus::tests::activation_passes_one_token_and_pins_the_responder
 isolated_test service-logind cheetah-shell runtime::locker::tests::private_logind_routes_only_this_sessions_lock
 isolated_test service-network cheetah-shell wifi::tests::private_manager_completes_activation_by_signal_without_polling
 isolated_test service-power cheetah-powerd tests::private_bus_policy_roundtrip
@@ -94,6 +95,18 @@ done
 check pointer scripts/check-pointer "$artifacts/pointer"
 check system scripts/check-pointer "$artifacts/system" system
 check lifecycle scripts/check-pointer "$artifacts/lifecycle" lifecycle
+for scenario in dbus fallback delegated new-window history slow; do
+    check "$scenario" scripts/check-pointer "$artifacts/$scenario" "$scenario"
+done
+if [[ -n ${CHEETAH_TEST_EDITOR:-} ]]; then
+    check editor scripts/check-pointer "$artifacts/editor" editor
+fi
+if [[ -n ${CHEETAH_TEST_BROWSER:-} ]]; then
+    check browser scripts/check-pointer "$artifacts/browser" browser
+fi
+if [[ -n ${CHEETAH_TEST_SYSTEMD_RUN:-} ]]; then
+    check scope scripts/check-pointer "$artifacts/scope" scope
+fi
 check rotation scripts/check-pointer "$artifacts/rotation" rotation
 check playground scripts/check-pointer "$artifacts/playground" playground
 report "Host acceptance passed. Results in $artifacts"

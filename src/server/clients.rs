@@ -38,6 +38,13 @@ pub(super) struct ClientState {
 
 impl ClientData for ClientState {}
 
+#[derive(Clone, Debug)]
+pub struct ApplicationPeer {
+    pub client: smithay::reexports::wayland_server::backend::ClientId,
+    pub pid: u32,
+    pub connected: std::time::Instant,
+}
+
 impl Role {
     fn of(client: &Client) -> Option<Self> {
         client.get_data::<ClientState>().map(|s| s.role)
@@ -85,14 +92,18 @@ impl Server {
     pub fn application_peer(
         &self,
         surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
-    ) -> Option<(u32, std::time::Instant)> {
+    ) -> Option<ApplicationPeer> {
         use smithay::reexports::wayland_server::Resource;
         let client = surface.client()?;
         if !Role::desktop(&client) {
             return None;
         }
         let pid = u32::try_from(client.get_credentials(&self.dh).ok()?.pid).ok()?;
-        Some((pid, client.get_data::<ClientState>()?.connected))
+        Some(ApplicationPeer {
+            client: client.id(),
+            pid,
+            connected: client.get_data::<ClientState>()?.connected,
+        })
     }
 
     pub fn accept(&mut self, listener: &ListeningSocket) -> io::Result<()> {

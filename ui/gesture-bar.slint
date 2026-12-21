@@ -86,10 +86,9 @@ export component GestureBar inherits Window {
     in property <length> page-w: 411px;
     in property <[Header]> headers;
     in property <int> menu-task: -1;
-    in property <bool> menu-pinnable;
+    in property <[CardAction]> menu-actions;
     in property <bool> menu-pinned;
     in property <bool> menu-full;
-    in property <bool> menu-inset;
     in property <bool> menu-reopen;
     in property <bool> menu-edge;
     in property <length> pill-width;
@@ -97,8 +96,8 @@ export component GestureBar inherits Window {
     CardControls {
         x: max(root.page-w, 240px) + 286px; y: 0px; width: 196px; height: 292px;
         headers: root.headers; selected: root.menu-task; pill-width: root.pill-width;
-        pinnable: root.menu-pinnable; pinned: root.menu-pinned; full: root.menu-full;
-        has-inset: root.menu-inset; edge: root.menu-edge;
+        actions: root.menu-actions; pinned: root.menu-pinned; full: root.menu-full;
+        edge: root.menu-edge;
         reopen: root.menu-reopen;
         action(task, action) => {root.card-action(task,action);}
     }

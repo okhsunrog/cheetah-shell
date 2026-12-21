@@ -392,7 +392,8 @@ impl Compositor {
                 .opening
                 .as_ref()
                 .is_some_and(crate::launcher::Opening::expanding);
-            let defer_first = self.shell.wm.tasks().is_empty() && self.shell.apps.awaiting_window();
+            let defer_first =
+                self.shell.wm.tasks().is_empty() && self.shell.apps.requires_activation();
             if self.server.sync_tasks(&mut self.shell.wm, expanding) {
                 // Mapping alone is not an activation grant. A tile that the
                 // user dismissed may still acquire its first window later.

@@ -1,7 +1,7 @@
 //! Pressure is a request for work, not permission to kill or stop a client.
 //! Shell caches go first. Only an idle, directly launched scope may receive a
 //! bounded kernel reclaim request, on a worker, at most once per interval.
-use super::{Applications, Mapping, Process, RunId, Visibility, scope::Group};
+use super::{Applications, Origin, Process, RunId, scope::Group};
 use crate::{server::Server, services::Services, wm::WindowManager};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use std::{
@@ -77,44 +77,48 @@ impl Memory {
     }
 }
 
-impl super::Run {
+impl Applications {
     fn idle_group(
         &self,
-        visibility: &Visibility,
+        run: &super::Run,
         wm: &WindowManager<WlSurface>,
         server: &Server,
         now: Instant,
     ) -> Option<(Instant, u32, Group)> {
-        let Process::Running {
-            pid,
-            group: Some(group),
-            ..
-        } = &self.process
-        else {
+        let Process::Running { pid, .. } = &run.process else {
             return None;
         };
-        let Mapping::Mapped(windows) = &self.mapping else {
+        let group = run.group.as_ref()?;
+        // An active sibling or another pending window protects the whole
+        // application, even if it is spread over several process groups.
+        let since = self.activity(run.app)?.idle_since(now)?;
+        if self
+            .runs
+            .iter()
+            .any(|r| r.app == run.app && r.pending(&self.windows, now))
+        {
             return None;
-        };
-        // Every window must be cold. A two-window browser with one active
-        // window is never a background candidate.
-        let mut since = self.started;
-        for &window in windows {
-            since = since.max(visibility.get(window)?.idle_since(now)?);
+        }
+        let mut direct = false;
+        for window in self.confirmed(run.app) {
+            if window.belongs_to(run.id) {
+                if window.binding?.origin != Origin::Child {
+                    return None;
+                }
+                direct = true;
+            }
             let root = wm
                 .tasks()
                 .iter()
-                .find(|t| t.window_id() == Some(window))?
+                .find(|t| t.window_id() == Some(window.id))?
                 .surface()?;
             if server.inhibits_reclaim(root) {
                 return None;
             }
         }
-        Some((since, *pid, group.clone()))
+        direct.then(|| (since, *pid, group.clone()))
     }
-}
 
-impl Applications {
     pub fn memory_work(
         &mut self,
         wm: &WindowManager<WlSurface>,
@@ -129,7 +133,7 @@ impl Applications {
                     .runs
                     .iter()
                     .find(|r| r.id == job.run)
-                    .and_then(|r| r.idle_group(&self.visibility, wm, server, now))
+                    .and_then(|r| self.idle_group(r, wm, server, now))
                     .is_none()
             {
                 job.cancelled.store(true, Ordering::Release);
@@ -149,7 +153,7 @@ impl Applications {
             .runs
             .iter()
             .filter_map(|r| {
-                let (since, pid, group) = r.idle_group(&self.visibility, wm, server, now)?;
+                let (since, pid, group) = self.idle_group(r, wm, server, now)?;
                 let last = self.memory.previous.is_some_and(|(id, _)| r.id == id);
                 Some((last, since, r.id, pid, group))
             })

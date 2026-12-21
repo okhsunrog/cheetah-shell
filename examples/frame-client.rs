@@ -10,6 +10,7 @@ use wayland_client::{
         wl_shm_pool, wl_surface,
     },
 };
+use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 
 use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
@@ -71,6 +72,33 @@ struct Client {
     windows: Vec<Option<Window>>,
     #[cfg(feature = "phone")]
     direct: Option<scanout::Direct>,
+}
+delegate_noop!(Client: ignore XdgActivationV1);
+
+// The private Sway output may report zero. GTK clients calculate frame
+// intervals from the rate advertised by the nested compositor.
+struct CheckOutput;
+impl Dispatch<wayland_client::protocol::wl_output::WlOutput, CheckOutput> for Client {
+    fn event(
+        _: &mut Self,
+        _: &wayland_client::protocol::wl_output::WlOutput,
+        event: wayland_client::protocol::wl_output::Event,
+        _: &CheckOutput,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use wayland_client::{WEnum, protocol::wl_output};
+        if let wl_output::Event::Mode {
+            flags: WEnum::Value(flags),
+            refresh,
+            ..
+        } = event
+            && flags.contains(wl_output::Mode::Current)
+        {
+            assert!(refresh > 0, "nested output advertised an unknown refresh");
+            println!("output refresh {refresh}");
+        }
+    }
 }
 impl Client {
     fn draw(&mut self, index: usize, q: &QueueHandle<Self>) {
@@ -325,10 +353,64 @@ mod scanout {
     }
 }
 
+/// Private session fixture. Its desktop entry deliberately has a different
+/// name from the Wayland app_id. Do not export a service on a user's bus.
+fn wait_for_activation() -> anyhow::Result<()> {
+    use std::{collections::HashMap, sync::mpsc};
+    use zbus::zvariant::OwnedValue;
+    anyhow::ensure!(std::env::var_os("CHEETAH_PRIVATE_TEST_BUS").is_some());
+    struct Application(mpsc::Sender<()>);
+    #[zbus::interface(name = "org.freedesktop.Application")]
+    impl Application {
+        fn activate(&self, data: HashMap<String, OwnedValue>) -> zbus::fdo::Result<()> {
+            let token = data
+                .get("activation-token")
+                .and_then(|v| <&str>::try_from(v).ok());
+            if token.is_none_or(str::is_empty) {
+                return Err(zbus::fdo::Error::InvalidArgs(
+                    "missing activation-token".into(),
+                ));
+            }
+            println!("received activation");
+            let _ = self.0.send(());
+            Ok(())
+        }
+    }
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let _bus = zbus::connection::Builder::session()
+                    .unwrap()
+                    .name("org.cheetah.Probe")
+                    .unwrap()
+                    .serve_at("/org/cheetah/Probe", Application(tx))
+                    .unwrap()
+                    .build()
+                    .await
+                    .unwrap();
+                std::future::pending::<()>().await;
+            });
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(10))?;
+    Ok(())
+}
+
 fn main() -> anyhow::Result<()> {
+    let dbus = std::env::args().any(|arg| arg == "--dbus");
+    if dbus {
+        wait_for_activation()?;
+    }
     let conn = Connection::connect_to_env()?;
     let (globals, mut queue) = registry_queue_init::<Client>(&conn)?;
     let q = queue.handle();
+    if dbus {
+        let _: wayland_client::protocol::wl_output::WlOutput =
+            globals.bind(&q, 1..=1, CheckOutput)?;
+    }
     let compositor: wl_compositor::WlCompositor = globals.bind(&q, 1..=4, ())?;
     let shm: wl_shm::WlShm = globals.bind(&q, 1..=1, ())?;
     // GTK requires this global before it will create any Wayland windows.
@@ -336,6 +418,7 @@ fn main() -> anyhow::Result<()> {
     let viewporter: wp_viewporter::WpViewporter = globals.bind(&q, 1..=1, ())?;
     let wm: xdg_wm_base::XdgWmBase = globals.bind(&q, 1..=1, ())?;
     let levels = std::env::args().any(|a| a == "--levels");
+    let purple = std::env::args().any(|a| a == "--purple");
     let direct = std::env::args().any(|a| a == "--scanout");
     let mut s = Client {
         still: levels || std::env::args().any(|a| a == "--static"),
@@ -371,6 +454,12 @@ fn main() -> anyhow::Result<()> {
         let top = xdg.get_toplevel(&q, index);
         top.set_app_id("org.cheetah.FrameProbe".into());
         top.set_title("Frame callback probe".into());
+        if index + 1 == count && std::env::args().any(|arg| arg == "--activate-last") {
+            let token = std::env::var("XDG_ACTIVATION_TOKEN")?;
+            let activation: XdgActivationV1 = globals.bind(&q, 1..=1, ())?;
+            activation.activate(token, &surface);
+            activation.destroy();
+        }
         if levels || direct {
             top.set_fullscreen(None);
         }
@@ -408,7 +497,7 @@ fn main() -> anyhow::Result<()> {
                             } else {
                                 0xff2b5261
                             };
-                            let color = if index == 1 {
+                            let color = if index == 1 || purple {
                                 color ^ 0x00603018
                             } else {
                                 color

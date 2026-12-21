@@ -143,6 +143,15 @@ impl Group {
         .into())
     }
 
+    /// Read membership through the directory captured on the original
+    /// child. A wrapper may have exited while a descendant still holds it.
+    pub(super) fn members(&self) -> Result<HashSet<u32>> {
+        BufReader::new(self.open("cgroup.procs", OFlags::RDONLY)?)
+            .lines()
+            .map(|line| Ok(line?.parse::<u32>()?))
+            .collect()
+    }
+
     /// Ask the kernel for a bounded amount of cold file cache. No process
     /// signals, memory.high, hard limits, anonymous swapping or global reclaim.
     pub fn reclaim(
@@ -154,15 +163,8 @@ impl Group {
         if cancelled.load(Ordering::Acquire) {
             return Ok(0);
         }
-        let mut present = false;
-        for line in BufReader::new(self.open("cgroup.procs", OFlags::RDONLY)?).lines() {
-            let pid = line?.parse::<u32>()?;
-            if protected.contains(&pid) {
-                return Ok(0);
-            }
-            present |= pid == leader;
-        }
-        if !present {
+        let members = self.members()?;
+        if !members.contains(&leader) || !members.is_disjoint(protected) {
             return Ok(0);
         }
         let mut stats = String::new();

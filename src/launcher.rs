@@ -1,3 +1,6 @@
+mod bus;
+pub use bus::Service;
+
 use crate::lifecycle::{
     RunId,
     scope::{Group, Runner},
@@ -19,10 +22,30 @@ pub struct Start {
 }
 
 #[derive(Debug)]
-pub struct Started {
-    pub pid: u32,
-    pub child: tokio::process::Child,
-    pub group: Option<Group>,
+pub enum Started {
+    Child {
+        pid: u32,
+        child: tokio::process::Child,
+        group: Option<Group>,
+    },
+    Activated(Option<Service>),
+}
+
+/// Native sessions publish their display to the activation environment.
+/// Nested shells have to opt in on a dedicated session bus.
+#[derive(Clone, Default)]
+pub struct Launcher {
+    runner: Runner,
+    use_bus: bool,
+}
+
+impl Launcher {
+    pub fn new(native: bool) -> Self {
+        Self {
+            runner: Runner::new(std::env::var_os("CHEETAH_SYSTEMD_RUN").map(Into::into)),
+            use_bus: std::env::var_os("CHEETAH_DBUS_ACTIVATION").map_or(native, |s| s == "1"),
+        }
+    }
 }
 
 impl Start {
@@ -148,6 +171,14 @@ impl Opening {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Intent {
+    Activate,
+    NewWindow,
+}
+
+const NEW_WINDOW: &str = "new-window";
+
 pub const SETTINGS_ID: &str = "org.cheetah.Settings";
 #[derive(Clone)]
 pub struct App {
@@ -155,8 +186,77 @@ pub struct App {
     russian_name: Option<String>,
     pub id: String,
     pub icon: Option<String>,
-    argv: Vec<String>,
+    pub startup_class: Option<String>,
+    method: Method,
+    new_window: Option<Method>,
+}
+
+#[derive(Clone)]
+enum Method {
+    Settings,
+    Exec(Exec),
+    Activate {
+        target: bus::Target,
+        fallback: Option<Exec>,
+    },
+}
+
+impl Method {
+    fn from_entry(entry: &desktop::DesktopEntry, intent: Intent) -> Option<Self> {
+        if intent == Intent::NewWindow
+            && (!entry
+                .actions()
+                .is_some_and(|names| names.contains(&NEW_WINDOW))
+                || entry.action_name(NEW_WINDOW, &["en"]).is_none())
+        {
+            return None;
+        }
+        let exec = Exec::parse(entry, intent);
+        if entry.dbus_activatable()
+            && !entry.terminal()
+            && let Some(target) = bus::Target::new(entry.id())
+        {
+            return Some(Self::Activate {
+                target,
+                fallback: exec,
+            });
+        }
+        exec.map(Self::Exec)
+    }
+}
+
+#[derive(Clone)]
+struct Exec {
+    program: String,
+    args: Vec<String>,
     directory: Option<PathBuf>,
+}
+
+impl Exec {
+    fn parse(entry: &desktop::DesktopEntry, intent: Intent) -> Option<Self> {
+        let mut argv = match intent {
+            Intent::Activate => entry.parse_exec_with_uris(&[], &["en"]),
+            Intent::NewWindow => entry.parse_exec_action_with_uris(NEW_WINDOW, &[], &["en"]),
+        }
+        .ok()?;
+        if argv.first().is_none_or(|p| p.is_empty()) {
+            return None;
+        }
+        if entry.terminal() {
+            if !executable("xdg-terminal-exec") {
+                return None;
+            }
+            argv.insert(0, "xdg-terminal-exec".into());
+        }
+        Some(Self {
+            program: argv.remove(0),
+            args: argv,
+            directory: entry
+                .desktop_entry("Path")
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from),
+        })
+    }
 }
 fn executable(name: &str) -> bool {
     let check = |p: &Path| {
@@ -170,7 +270,10 @@ fn executable(name: &str) -> bool {
         .is_some_and(|paths| std::env::split_paths(&paths).any(|p| check(&p.join(name))))
 }
 impl App {
-    pub fn title(&self, language: crate::shell_ui::Language) -> &str {
+    pub fn title<'a>(&'a self, language: crate::shell_ui::Language, settings: &'a str) -> &'a str {
+        if matches!(self.method, Method::Settings) {
+            return settings;
+        }
         if language == crate::shell_ui::Language::Russian {
             self.russian_name.as_deref().unwrap_or(&self.name)
         } else {
@@ -178,16 +281,17 @@ impl App {
         }
     }
 
-    pub fn installed(settings: String) -> Vec<Self> {
+    pub fn installed() -> Vec<Self> {
         let locales = ["en".into(), "ru".into(), "ru_RU".into()];
         let mut seen = HashSet::new();
         let mut apps = vec![Self {
             id: SETTINGS_ID.to_string(),
-            name: settings,
+            name: String::new(),
             russian_name: None,
             icon: None,
-            argv: vec![],
-            directory: None,
+            startup_class: None,
+            method: Method::Settings,
+            new_window: None,
         }];
         seen.insert(SETTINGS_ID.to_string());
         for entry in desktop::desktop_entries(&locales) {
@@ -206,18 +310,9 @@ impl App {
             let Some(name) = entry.name(&["en"]) else {
                 continue;
             };
-            let Ok(mut argv) = entry.parse_exec_with_uris(&[], &["en"]) else {
+            let Some(method) = Method::from_entry(&entry, Intent::Activate) else {
                 continue;
             };
-            if argv.is_empty() {
-                continue;
-            }
-            if entry.terminal() {
-                if !executable("xdg-terminal-exec") {
-                    continue;
-                }
-                argv.insert(0, "xdg-terminal-exec".into());
-            }
             apps.push(Self {
                 id: entry.id().to_owned(),
                 russian_name: entry
@@ -226,35 +321,65 @@ impl App {
                     .map(|n| n.into_owned()),
                 name: name.into_owned(),
                 icon: entry.icon().map(str::to_owned),
-                argv,
-                directory: entry
-                    .desktop_entry("Path")
-                    .filter(|s| !s.is_empty())
-                    .map(PathBuf::from),
+                startup_class: entry.startup_wm_class().map(str::to_owned),
+                method,
+                new_window: Method::from_entry(&entry, Intent::NewWindow),
             });
         }
         apps
     }
+    pub fn supports_new_window(&self) -> bool {
+        self.new_window.is_some()
+    }
+
     pub fn launch(
         &self,
+        intent: Intent,
         services: &crate::services::Services,
         socket: &OsStr,
         token: &str,
-        runner: Runner,
+        launcher: Launcher,
     ) -> Start {
         let app = self.clone();
         let socket = socket.to_owned();
         let token = token.to_owned();
-        let result = services.request(|_| async move { app.spawn(&socket, &token, runner).await });
+        let result =
+            services.request(|_| async move { app.spawn(intent, &socket, &token, launcher).await });
         Start { result }
     }
 
-    async fn spawn(&self, socket: &OsStr, token: &str, runner: Runner) -> Result<Started> {
-        let program = self.argv.first().context("missing application command")?;
-        let (mut cmd, scope) = runner.command(program.as_ref()).await;
+    async fn spawn(
+        &self,
+        intent: Intent,
+        socket: &OsStr,
+        token: &str,
+        launcher: Launcher,
+    ) -> Result<Started> {
+        let method = match intent {
+            Intent::Activate => &self.method,
+            Intent::NewWindow => self
+                .new_window
+                .as_ref()
+                .context("new window is not declared")?,
+        };
+        let exec = match method {
+            Method::Settings => anyhow::bail!("settings run inside the shell"),
+            Method::Exec(exec) => exec,
+            Method::Activate { target, fallback } => {
+                if launcher.use_bus
+                    && let bus::Delivery::Accepted(peer) = target.activate(intent, token).await?
+                {
+                    return Ok(Started::Activated(peer));
+                }
+                fallback
+                    .as_ref()
+                    .context("no application activation route")?
+            }
+        };
+        let (mut cmd, scope) = launcher.runner.command(exec.program.as_ref()).await;
         // A running desktop instance accepts launches over its profile socket,
         // even when WAYLAND_DISPLAY points to our nested compositor.
-        let executable = Path::new(&self.argv[0]).file_name().and_then(OsStr::to_str);
+        let executable = Path::new(&exec.program).file_name().and_then(OsStr::to_str);
         if matches!(
             (self.id.as_str(), executable),
             (
@@ -284,12 +409,12 @@ impl App {
                 cmd.env_remove("VSCODE_IPC_HOOK_CLI");
             }
         }
-        cmd.args(&self.argv[1..])
+        cmd.args(&exec.args)
             .env("WAYLAND_DISPLAY", socket)
             .env("XDG_ACTIVATION_TOKEN", token)
             .env_remove("WAYLAND_SOCKET")
             .env_remove("DISPLAY");
-        if let Some(dir) = &self.directory {
+        if let Some(dir) = &exec.directory {
             cmd.current_dir(dir);
         }
         let child = crate::services::spawn_process(cmd, false)
@@ -300,7 +425,7 @@ impl App {
             Some(name) => Group::observe(pid, &name).await,
             None => None,
         };
-        Ok(Started { pid, child, group })
+        Ok(Started::Child { pid, child, group })
     }
 }
 
@@ -320,16 +445,22 @@ mod tests {
             let app = App {
                 name: "test".into(),
                 id: "org.test.Launch".into(),
-                argv: vec![program.into()],
-                directory: None,
+                startup_class: None,
+                new_window: None,
+                method: Method::Exec(Exec {
+                    program: program.into(),
+                    args: vec![],
+                    directory: None,
+                }),
                 icon: None,
                 russian_name: None,
             };
             let start = app.launch(
+                Intent::Activate,
                 &services,
                 "private-test".as_ref(),
                 "test-token",
-                Runner::default(),
+                Launcher::default(),
             );
             events.dispatch(Duration::from_secs(5), &mut shell).unwrap();
             let result = start.poll();

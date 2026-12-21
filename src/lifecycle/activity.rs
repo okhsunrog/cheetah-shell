@@ -20,6 +20,17 @@ pub enum Activity {
 }
 
 impl Activity {
+    /// A process can own many roots and one application can have many
+    /// processes. The last background transition starts the idle interval.
+    pub(super) fn combined(self, other: Self) -> Self {
+        use Activity::*;
+        match (self, other) {
+            (Foreground, _) | (_, Foreground) => Foreground,
+            (Visible, _) | (_, Visible) => Visible,
+            (Background { since: a }, Background { since: b }) => Background { since: a.max(b) },
+        }
+    }
+
     pub fn hidden(self) -> bool {
         matches!(self, Self::Background { .. })
     }
@@ -49,11 +60,22 @@ pub struct Visibility {
 }
 
 impl Visibility {
+    pub(super) fn foreground(&self) -> Option<WindowId> {
+        self.windows
+            .iter()
+            .find_map(|(id, a)| matches!(a, Activity::Foreground).then_some(*id))
+    }
     pub fn get(&self, id: WindowId) -> Option<Activity> {
         self.windows.get(&id).copied()
     }
 
-    fn sample(&mut self, id: WindowId, foreground: bool, visible: bool, now: Instant) -> bool {
+    pub(super) fn sample(
+        &mut self,
+        id: WindowId,
+        foreground: bool,
+        visible: bool,
+        now: Instant,
+    ) -> bool {
         let previous = self.get(id);
         let next = if foreground {
             Activity::Foreground

@@ -2,6 +2,7 @@
 mod applications;
 mod events;
 mod frame;
+mod helpers;
 mod locker;
 mod output;
 mod probes;
@@ -18,6 +19,7 @@ use crate::{
 #[cfg(feature = "phone")]
 use crate::{haptics, phone};
 use anyhow::{Context, Result, anyhow, ensure};
+use helpers::Helper;
 use output::OutputState;
 use slint::ComponentHandle as _;
 use smithay::reexports::{
@@ -28,25 +30,13 @@ use smithay::reexports::{
 use std::{
     ffi::OsString,
     os::fd::AsFd,
-    process::{Child, Command},
+    process::Command,
     time::{Duration, Instant},
 };
 
-struct Spawned(Option<Child>);
-impl Drop for Spawned {
-    fn drop(&mut self) {
-        if let Some(child) = &mut self.0 {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
-}
-
 pub struct Compositor {
     // Drop children before their Wayland server, and GL resources before the backend.
-    _child: Spawned,
-    _keyboard: Spawned,
-    _layers: Vec<Spawned>,
+    _helpers: Vec<Helper>,
     protocol_events: EventLoop<'static, Server>,
     listener: ListeningSocket,
     socket: OsString,
@@ -191,18 +181,13 @@ impl Compositor {
         output.publish(backend.refresh(), panel.pixels_per_logical);
         output.wayland.create_global::<Server>(&dh);
         server.output = Some(output.wayland.clone());
-        let _keyboard = Spawned(if native {
+        let mut helpers = Vec::new();
+        if native {
             match server.spawn_keyboard("squeekboard".as_ref(), &socket) {
-                Ok(child) => Some(child),
-                Err(e) => {
-                    tracing::warn!(%e, "start on-screen keyboard");
-                    None
-                }
+                Ok(child) => helpers.push(Helper::watch(child, &handle)),
+                Err(e) => tracing::warn!(%e, "start on-screen keyboard"),
             }
-        } else {
-            None
-        });
-        let mut layers = Vec::new();
+        }
         if native && let Some(paths) = std::env::var_os("CHEETAH_LAYER_CLIENTS") {
             for path in std::env::split_paths(&paths) {
                 if !path.is_absolute() {
@@ -210,23 +195,20 @@ impl Compositor {
                     continue;
                 }
                 match server.spawn_layer(path.as_os_str(), &socket) {
-                    Ok(child) => layers.push(Spawned(Some(child))),
+                    Ok(child) => helpers.push(Helper::watch(child, &handle)),
                     Err(e) => tracing::warn!(%e, ?path, "start layer client"),
                 }
             }
         }
-        let _child = Spawned(if let Some((program, args)) = command.split_first() {
-            Some(
-                Command::new(program)
-                    .args(args)
-                    .env("WAYLAND_DISPLAY", &socket)
-                    .env_remove("WAYLAND_SOCKET")
-                    .spawn()
-                    .with_context(|| format!("launch {program:?}"))?,
-            )
-        } else {
-            None
-        });
+        if let Some((program, args)) = command.split_first() {
+            let child = Command::new(program)
+                .args(args)
+                .env("WAYLAND_DISPLAY", &socket)
+                .env_remove("WAYLAND_SOCKET")
+                .spawn()
+                .with_context(|| format!("launch {program:?}"))?;
+            helpers.push(Helper::watch(child, &handle));
+        }
 
         for fd in [listener.as_fd(), display.as_fd(), protocol_events.as_fd()] {
             handle
@@ -244,9 +226,9 @@ impl Compositor {
         tracing::info!(?rotation_mode, "restored rotation preference");
         shell.frames = Some(frames.clone());
         shell.lock = server.lock.view();
-        if !playground {
-            shell.apps.init(&mut shell.wm, &bar.apps, native);
-        }
+        shell
+            .apps
+            .init(&mut shell.wm, bar.apps.clone(), native, playground);
         if playground {
             let mut session = input::Playground::new(Instant::now());
             if record_input.is_some() {
@@ -270,9 +252,7 @@ impl Compositor {
 
         let start = Instant::now();
         Ok(Self {
-            _child,
-            _keyboard,
-            _layers: layers,
+            _helpers: helpers,
             events,
             services,
             protocol_events,

@@ -20,7 +20,7 @@ use std::{
     rc::{Rc, Weak},
 };
 
-use crate::{input::Layer, launcher::App, panel::Panel, settings::Toggle};
+use crate::{input::Layer, lifecycle::Catalog, panel::Panel, settings::Toggle};
 mod icons;
 mod tiles;
 use tiles::{Tile, Tiles};
@@ -172,7 +172,7 @@ pub enum Action {
     Connect(String, String),
     Search,
     Page(i32),
-    Launch(AppTile, crate::launcher::Origin),
+    Launch(AppTile, crate::launcher::Origin, crate::launcher::Intent),
     Pin(usize),
     Expand,
     Rotate,
@@ -374,7 +374,7 @@ pub fn render_bar(
         on!(on_card_action(task, action) => Action::Card(crate::wm::TaskId(task), action));
         on!(on_search(_query) => Action::Search);
         on!(on_turn(n) => Action::Page(n));
-        on!(on_launch(tile,x,y,size) => Action::Launch(tile, crate::launcher::Origin::Tile([x,y,size])));
+        on!(on_launch(tile,x,y,size) => Action::Launch(tile, crate::launcher::Origin::Tile([x,y,size]), crate::launcher::Intent::Activate));
         on!(on_toggle_bar() => Action::ToggleBar);
         on!(on_toggle_rotation() => Action::Rotate);
         on!(on_toggle_wifi() => Action::Toggle(Toggle::Wifi));
@@ -403,7 +403,7 @@ pub fn render_bar(
         setting!(on_output(key) => Action::Toggle(Toggle::Output(key.to_string())));
         let window: Rc<dyn WindowAdapter> = adapter.clone();
         let access = crate::accessibility::Accessibility::new(Rc::downgrade(&window), handle)?;
-        let apps = App::installed(bar.get_settings_title().to_string());
+        let apps = Rc::new(Catalog::load());
         let mut ui = ShellUi {
             headers: Vec::new(),
             revision: 0,
@@ -504,7 +504,7 @@ pub struct ShellUi {
     framebuffer: glow::NativeFramebuffer,
     stencil: glow::NativeRenderbuffer,
     pub actions: Rc<RefCell<Vec<Action>>>,
-    pub apps: Vec<App>,
+    pub apps: Rc<Catalog>,
     order: Vec<usize>,
     pub(crate) locale: Language,
     icons: icons::Icons,
@@ -528,19 +528,13 @@ fn apply_status(bar: &GestureBar, status: &crate::status::Status) {
 impl ShellUi {
     // Keep task indices stable when the translated app names change order.
     fn sort_apps(&mut self) {
+        let settings = self.bar.get_settings_title();
         self.order
-            .sort_by_cached_key(|&i| self.apps[i].title(self.locale).to_lowercase());
+            .sort_by_cached_key(|&i| self.apps[i].title(self.locale, &settings).to_lowercase());
     }
     pub fn change_language(&mut self, choice: Language) -> Result<()> {
         self.locale = choice.apply(&self.bar)?;
         self.bar.set_settings_error(SettingsError::None);
-        if let Some(app) = self
-            .apps
-            .iter_mut()
-            .find(|app| app.id == crate::launcher::SETTINGS_ID)
-        {
-            app.name = self.bar.get_settings_title().to_string();
-        }
         self.headers.clear();
         self.sort_apps();
         self.update_rows();
@@ -654,11 +648,17 @@ impl ShellUi {
         let rows = ((height - grid_y - 78.) / 85.).floor().clamp(1., 12.) as usize;
         let count = columns * rows;
         let q = self.bar.get_query().to_lowercase();
+        let settings = self.bar.get_settings_title();
         let found: Vec<_> = self
             .order
             .iter()
             .copied()
-            .filter(|&i| self.apps[i].title(self.locale).to_lowercase().contains(&q))
+            .filter(|&i| {
+                self.apps[i]
+                    .title(self.locale, &settings)
+                    .to_lowercase()
+                    .contains(&q)
+            })
             .collect();
         let pages = found.len().div_ceil(count).max(1);
         let page = page.clamp(0, pages as i32 - 1);
@@ -686,6 +686,7 @@ impl ShellUi {
 
     pub fn tile(&mut self, i: usize) -> AppTile {
         let app = &self.apps[i];
+        let settings = self.bar.get_settings_title();
         let icon = if app.id == crate::launcher::SETTINGS_ID {
             self.bar.get_settings_icon()
         } else {
@@ -696,9 +697,9 @@ impl ShellUi {
         };
         AppTile {
             app_index: i as i32,
-            title: app.title(self.locale).into(),
+            title: app.title(self.locale, &settings).into(),
             initial: app
-                .title(self.locale)
+                .title(self.locale, &settings)
                 .chars()
                 .take(1)
                 .collect::<String>()
@@ -881,7 +882,7 @@ impl ShellUi {
             .dispatch_event(WindowEvent::PointerReleased { position, button });
         if held {
             for action in &mut self.actions.borrow_mut()[first..] {
-                if let Action::Launch(tile, _) = action {
+                if let Action::Launch(tile, ..) = action {
                     *action = Action::Pin(tile.app_index as usize);
                 }
             }

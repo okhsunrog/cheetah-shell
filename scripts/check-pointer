@@ -3,6 +3,7 @@
 # sample its actual output. This also covers winit coordinate conversion.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source scripts/application-fixtures.sh
 artifacts=${1:?usage: scripts/check-pointer ARTIFACT_DIRECTORY}
 mkdir -p "$artifacts"
 artifacts=$(realpath "$artifacts")
@@ -23,6 +24,7 @@ pointer_pid=
 shell_pid=
 cleanup() {
     if [[ -n $shell_pid ]]; then kill "$shell_pid" 2>/dev/null || true; fi
+    cleanup_test_browser
     if [[ -n $pointer_pid ]]; then kill "$pointer_pid" 2>/dev/null || true; fi
     for pid in ${monitor_pid:-} ${radio_pid:-} ${audio_pid:-} ${bus_pid:-}; do kill "$pid" 2>/dev/null || true; done
     kill "$host_pid" 2>/dev/null || true
@@ -52,7 +54,7 @@ grep -qx ready "$artifacts/pointer.log"
 # socket. Settings actions use private test providers instead of host devices.
 mkdir -p "$runtime/apps/applications" "$runtime/bin"
 export XDG_DATA_HOME="$runtime/apps" XDG_CONFIG_HOME="$runtime/config-home" XDG_STATE_HOME="$runtime/state"
-unset CHEETAH_RESTORE_TASKS CHEETAH_SYSTEMD_RUN
+unset CHEETAH_RESTORE_TASKS CHEETAH_SYSTEMD_RUN CHEETAH_DBUS_ACTIVATION model_id
 cat > "$runtime/apps/applications/org.cheetah.Probe.desktop" <<ENTRY
 [Desktop Entry]
 Type=Application
@@ -64,14 +66,37 @@ cat > "$runtime/bin/launch-probe" <<PROBE
 echo "\$WAYLAND_DISPLAY" > "$runtime/launched-on"
 echo "\$\$" >> "$runtime/launch-pids"
 while [[ -e "$runtime/wait-for-window" ]]; do sleep .05; done
-exec "$target/debug/examples/frame-client"
+exec "$target/debug/examples/frame-client" "\$@"
 PROBE
 chmod +x "$runtime/bin/launch-probe"
+prepare_test_application "${2:-}"
 export PATH="$runtime/bin:$PATH"
 # Keep the real IPC client paths under test and isolate both services from the desktop.
 export DBUS_SYSTEM_BUS_ADDRESS="unix:path=$runtime/system-bus" PULSE_SERVER="unix:$runtime/pulse-test"
 export DBUS_SESSION_BUS_ADDRESS="$DBUS_SYSTEM_BUS_ADDRESS" GIO_USE_VFS=local GSETTINGS_BACKEND=memory NO_AT_BRIDGE=1
-dbus-daemon --session --nofork --address="$DBUS_SYSTEM_BUS_ADDRESS" >"$artifacts/test-bus.log" 2>&1 &
+# NixOS can also add service paths to the system-wide session.conf.
+# Explicitly restrict these tests to the one directory we control.
+mkdir -p "$runtime/home" "$runtime/cache"
+bus_args=(--session)
+if [[ -n ${model_id:-} ]]; then
+    mkdir -p "$runtime/apps/dbus-1/services"
+    cat > "$runtime/bus.conf" <<CONF
+<busconfig>
+  <type>session</type>
+  <listen>unix:path=$runtime/system-bus</listen>
+  <auth>EXTERNAL</auth>
+  <servicedir>$runtime/apps/dbus-1/services</servicedir>
+  <policy context="default">
+    <allow send_destination="*"/>
+    <allow receive_sender="*"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+CONF
+    bus_args=(--config-file="$runtime/bus.conf")
+fi
+HOME="$runtime/home" XDG_DATA_DIRS="$runtime/apps" XDG_CACHE_HOME="$runtime/cache" \
+    dbus-daemon "${bus_args[@]}" --nofork --address="$DBUS_SYSTEM_BUS_ADDRESS" >"$artifacts/test-bus.log" 2>&1 &
 bus_pid=$!
 for ((i=0;i<100;i++)); do [[ -S $runtime/system-bus ]] && break; sleep .03; done
 "$target/debug/examples/test-settings" >"$artifacts/radio.log" 2>&1 &
@@ -92,6 +117,8 @@ if [[ ${2:-} == lifecycle ]]; then
     echo org.cheetah.Probe > "$XDG_CONFIG_HOME/cheetah-shell/home-apps"
     echo '{"desktop_ids":["org.cheetah.Probe","not-installed","org.cheetah.Probe"]}' >"$history"
     "$target/debug/cheetah-shell" >"$artifacts/shell.log" 2>&1 &
+elif [[ -n ${model_id:-} ]]; then
+    "$target/debug/cheetah-shell" >"$artifacts/shell.log" 2>&1 &
 elif [[ ${2:-} == playground ]]; then
     CHEETAH_TRACE_FRAMES=1 "$target/debug/cheetah-shell" --playground --record-input "$runtime/trace.json" -- "$target/debug/examples/frame-client" --pair >"$artifacts/shell.log" 2>&1 &
 else
@@ -102,7 +129,9 @@ shell_pid=$!
 # the captured host pixels avoids guessing startup or animation durations.
 await_frame() {
     local name=$1 state=$2 probe=$3 pixel
-    for ((i=0; i<60; i++)); do
+    local tries=60
+    if [[ ${model_id:-} == chromium-browser ]]; then tries=180; fi
+    for ((i=0; i<tries; i++)); do
         kill -0 "$shell_pid" || { cat "$artifacts/shell.log" >&2; return 1; }
         timeout 4s grim -o HEADLESS-1 "$artifacts/$name.png"
         pixel=$(magick "$artifacts/$name.png" -format "%[hex:p{$probe}]" info:)
@@ -134,6 +163,10 @@ await_frame() {
     echo "$name: unexpected output pixel $pixel" >&2
     return 1
 }
+if [[ -n ${model_id:-} ]]; then
+    check_test_application "$2"
+    exit 0
+fi
 if [[ ${2:-} == rotation ]]; then
     # Toggle in the real Slint shade, restart with the same private
     # preferences, and toggle back from the Display page.

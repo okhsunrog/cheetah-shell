@@ -574,7 +574,7 @@ impl Control {
         {
             input
                 .apps
-                .inspect(&input.wm, &ui.apps, input.motion_time(Instant::now()))
+                .inspect(&input.wm, input.motion_time(Instant::now()))
         } else if request
             .command
             .split_ascii_whitespace()

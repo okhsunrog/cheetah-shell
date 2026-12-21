@@ -22,6 +22,9 @@ msgstr "Приложение закрылось"
 msgid "Tap to reopen"
 msgstr "Нажмите, чтобы открыть"
 
+msgid "New window"
+msgstr "Новое окно"
+
 msgid "Reopen app"
 msgstr "Открыть снова"
 

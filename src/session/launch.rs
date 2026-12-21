@@ -23,7 +23,7 @@ impl Session {
             return false;
         };
         let app = &ui.apps[key.0];
-        let task = activated.or_else(|| input.apps.launch_target(&input.wm, opening.run, app));
+        let task = input.apps.launch_target(&input.wm, opening.run, activated);
         if let Some(index) = task.and_then(|id| input.wm.index(id)) {
             tracing::info!(desktop_id = %app.id, ?task, "launcher window mapped");
             ui.launched(key.0);
@@ -47,8 +47,11 @@ impl Session {
             && input.apps.failed(opening.run)
         {
             if let Some(key) = input.apps.key(opening.run) {
-                ui.bar
-                    .set_failed_app(ui.apps[key.0].title(ui.locale).into());
+                ui.bar.set_failed_app(
+                    ui.apps[key.0]
+                        .title(ui.locale, &ui.bar.get_settings_title())
+                        .into(),
+                );
             }
             ui.bar.set_launch_notice(LaunchNotice::LaunchError);
             input.opening = None;

@@ -36,11 +36,13 @@ Home shows the clock, wallpaper and your shortcuts. Pull up on the workspace or 
 
 All Apps reads installed XDG desktop entries. Tap an icon to launch it on the private Wayland display. Tap Search to filter by name using Squeekboard on the phone or the host keyboard on the desktop, or browse pages with a sideways swipe or the page arrows. Press and hold an icon, then release to pin or unpin it. The home row holds five shortcuts and remembers them across restarts. The separate suggestions row prioritizes apps launched in this session.
 
-On a new launch the tile grows from its location into the work area. Its icon pulses until the first mapped window and fades into the live content. Tap to dismiss the waiting screen. A window that is already open returns directly from the deck.
+On a new launch the tile grows from its location into the work area. Its icon pulses until the first mapped window and fades into the live content. Tap to dismiss the waiting screen. If the wait times out, a later window stays in Overview. Tapping the icon again returns to the window or resumes waiting for the same running child.
+
+If an application has several windows, tapping its icon returns to the one most recently shown in the foreground. Open the card menu and choose **New window** when the application offers that action. Each window has its own card. Closing one leaves the others in place.
 
 If a shell-launched app exits unexpectedly, its last card can offer **Tap to reopen**. On the phone, recents can also show apps from the previous session. Tap a saved card to start the installed app again, or swipe it away to forget it. These cards contain no screenshot or document data. The app decides which of its documents or tabs to restore.
 
-The native Google Chrome and VS Code launchers use Wayland and keep separate persistent user data under `$XDG_DATA_HOME/cheetah-shell/profiles/<socket>/` (default base `~/.local/share`). This lets them run alongside a desktop instance.
+The native Chromium, Google Chrome and VS Code launchers use Wayland and keep separate persistent user data under `$XDG_DATA_HOME/cheetah-shell/profiles/<socket>/` (default base `~/.local/share`). This lets them run alongside a desktop instance.
 
 Drag down from the status bar to open quick settings over an app, recents or home. Release midway to settle, or flick to open or close. Swipe up, tap the bottom handle or press Escape to dismiss. The Wi-Fi tile controls NetworkManager over D-Bus. The sound tile toggles the default PipeWire sink through its PulseAudio-compatible API. Both report availability from the machine running the shell. The [notification list](#wake-screen-sound-and-notifications) shows messages and actions from the shell’s session bus.
 
@@ -230,8 +232,10 @@ menu carry the task ID. Only geometry and spring calculations use positions.
 - A `TaskId` belongs to a card and survives changes to its position.
   Closing and reopening Settings yields a new ID. IDs are local to the
   running compositor. Two windows with the same app ID have distinct IDs.
-- A `RunId` belongs to one launcher request. A process can have several
-  windows and can outlive its animation. A saved card has its own task ID.
+- An `AppKey` identifies an immutable catalog entry across translation
+  changes. Its desktop ID is the only part persisted in task history.
+- A `RunId` belongs to one launch request. A D-Bus service or an existing
+  browser can handle a request in a process that is already running. A saved card has its own task ID.
   Opening it produces a fresh live task only after the new window maps.
 - The view is derived from the current navigation state. During motion
   there may be no interactive task. The seat still determines actual

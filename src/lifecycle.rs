@@ -1,29 +1,34 @@
-//! A run is one request to start an installed application. It may outlive
-//! its tile, have no windows, or own several. The window manager is still
-//! the sole owner of the deck and its task IDs.
+//! The application registry owns launch attempts, the evidence connecting
+//! them to mapped roots, and the user's last displayed window per app.
+//! WindowManager alone owns live cards, their order and navigation.
 mod activity;
+mod catalog;
 pub(crate) mod history;
 mod memory;
 pub(crate) mod scope;
+mod windows;
 
 pub use activity::Visibility;
+pub use catalog::Catalog;
 pub use memory::Pressure;
+use windows::{Binding, Matches, Origin, Root, Windows};
 
 use crate::{
-    launcher::{App, Start, Started},
+    launcher::{App, Intent, Launcher, Service, Start, Started},
     server::{Server, app_id},
     services::Services,
-    wm::{AppKey, Content, Recovery, Reopen, TaskId, WindowId, WindowManager},
+    wm::{AppKey, Recovery, Reopen, TaskId, WindowId, WindowManager},
 };
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use std::{
     ffi::OsStr,
     process::ExitStatus,
+    rc::Rc,
     sync::mpsc::{Receiver, TryRecvError},
     time::{Duration, Instant},
 };
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct RunId(u64);
 
 enum Process {
@@ -31,48 +36,100 @@ enum Process {
     Running {
         pid: u32,
         exit: Receiver<std::io::Result<ExitStatus>>,
-        group: Option<scope::Group>,
     },
+    Activated(Option<Service>),
     Exited {
         success: bool,
     },
     Failed,
 }
 
-/// A disappearing window and a child's wait notification can be observed
-/// in either order. Never create a card for a process that never mapped.
-#[derive(Debug, Default)]
-enum Mapping {
-    #[default]
-    Waiting,
-    Mapped(Vec<WindowId>),
-    Detached {
-        at: Instant,
-        user_closed: bool,
-    },
-}
-
 const EXIT_GRACE: Duration = Duration::from_secs(3);
 pub const LAUNCH_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// The child exit and last unmap can arrive in either order. Only a
+/// directly supervised GUI process has a meaningful crash status.
+enum Detached {
+    Closed,
+    Forwarded,
+    Lost(Instant),
+}
+
+/// The current process can serve another new-window request. Exclude
+/// every mapping that predated it, independently of deck positions.
+enum Goal {
+    Activate,
+    NewWindow(Vec<WindowId>),
+}
+
+impl Goal {
+    fn new(intent: Intent, windows: &Windows) -> Self {
+        match intent {
+            Intent::Activate => Self::Activate,
+            Intent::NewWindow => Self::NewWindow(windows.roots.iter().map(|w| w.id).collect()),
+        }
+    }
+
+    fn intent(&self) -> Intent {
+        match self {
+            Self::Activate => Intent::Activate,
+            Self::NewWindow(_) => Intent::NewWindow,
+        }
+    }
+
+    fn accepts(&self, window: WindowId) -> bool {
+        match self {
+            Self::Activate => true,
+            Self::NewWindow(previous) => !previous.contains(&window),
+        }
+    }
+}
 
 struct Run {
     id: RunId,
     app: AppKey,
     started: Instant,
+    goal: Goal,
     process: Process,
-    mapping: Mapping,
-    close: Option<(WindowId, Instant)>,
+    group: Option<scope::Group>,
+    detached: Option<Detached>,
 }
 
 impl Run {
-    fn keep(&self, opening: Option<RunId>) -> bool {
-        !self.finished() || Some(self.id) == opening || matches!(self.mapping, Mapping::Mapped(_))
+    fn failed(&self) -> bool {
+        matches!(
+            self.process,
+            Process::Failed | Process::Exited { success: false }
+        )
     }
+
+    fn pending(&self, windows: &Windows, now: Instant) -> bool {
+        if self.detached.is_some() || windows.has(self.id) {
+            return false;
+        }
+        // The tile's visual deadline cannot prove that a live process
+        // failed. Only a completed handoff needs a bounded grace period.
+        match self.process {
+            Process::Starting(_) | Process::Running { .. } => true,
+            Process::Activated(_) | Process::Exited { success: true } => {
+                now.saturating_duration_since(self.started) < LAUNCH_TIMEOUT
+            }
+            Process::Exited { success: false } | Process::Failed => false,
+        }
+    }
+
+    fn keep(&self, windows: &Windows, opening: Option<RunId>, now: Instant) -> bool {
+        matches!(self.process, Process::Starting(_) | Process::Running { .. })
+            || Some(self.id) == opening
+            || windows.has(self.id)
+            || self.pending(windows, now)
+    }
+
     fn poll(&mut self, services: &Services) -> bool {
-        let next = match &self.process {
+        self.process = match &self.process {
             Process::Starting(start) => match start.poll() {
                 Ok(None) => return false,
-                Ok(Some(Started {
+                Ok(Some(Started::Child {
                     pid,
                     mut child,
                     group,
@@ -84,7 +141,17 @@ impl Run {
                         scoped = group.is_some(),
                         "application started"
                     );
-                    Process::Running { pid, exit, group }
+                    // Pin the group independently of the leader's exit status.
+                    self.group = group;
+                    Process::Running { pid, exit }
+                }
+                Ok(Some(Started::Activated(peer))) => {
+                    tracing::info!(
+                        run = self.id.0,
+                        identified = peer.is_some(),
+                        "application activated over D-Bus"
+                    );
+                    Process::Activated(peer)
                 }
                 Err(e) => {
                     tracing::warn!(run=self.id.0,error=%format_args!("{e:#}"),"application failed to start");
@@ -104,78 +171,82 @@ impl Run {
                     Process::Failed
                 }
             },
-            Process::Exited { .. } | Process::Failed => return false,
+            Process::Activated(_) | Process::Exited { .. } | Process::Failed => return false,
         };
-        self.process = next;
         true
     }
 
-    fn owns(&self, id: WindowId) -> bool {
-        matches!(&self.mapping,Mapping::Mapped(ids) if ids.contains(&id))
-    }
-
-    fn link(&mut self, windows: &[Peer], now: Instant) {
-        let matched: Vec<_> = windows
-            .iter()
-            .filter(|w| {
-                self.owns(w.window)
-                    || matches!((&self.process,w.credentials),
-                        (Process::Running{pid,..},Some((peer,connected)))
-                        if peer==*pid && connected>=self.started)
-            })
-            .map(|w| w.window)
-            .collect();
-        if !matched.is_empty() {
-            self.mapping = Mapping::Mapped(matched);
-        } else if let Mapping::Mapped(previous) = &self.mapping {
-            let user_closed = self.close.is_some_and(|(id, t)| {
-                previous.contains(&id) && now.saturating_duration_since(t) < EXIT_GRACE
+    fn observe(&mut self, old: &Windows, next: &Windows, now: Instant) {
+        if next.has(self.id) {
+            self.detached = None;
+        } else if old.has(self.id) {
+            let mut last = old.owned(self.id);
+            let intentional = last.any(|w| {
+                w.close
+                    .is_some_and(|t| now.saturating_duration_since(t) < EXIT_GRACE)
             });
-            self.mapping = Mapping::Detached {
-                at: now,
-                user_closed,
-            };
+            let direct = old
+                .owned(self.id)
+                .any(|w| w.binding.is_some_and(|b| b.origin == Origin::Child));
+            self.detached = Some(if direct && !intentional {
+                Detached::Lost(now)
+            } else {
+                Detached::Closed
+            });
         }
     }
 
     fn should_reopen(&self, now: Instant) -> bool {
-        matches!(self.mapping,Mapping::Detached{at,user_closed:false} if now.saturating_duration_since(at)<EXIT_GRACE)
+        matches!(self.detached, Some(Detached::Lost(at)) if now.saturating_duration_since(at)<EXIT_GRACE)
             && matches!(self.process, Process::Exited { success: false })
     }
-
-    fn finished(&self) -> bool {
-        matches!(self.process, Process::Failed | Process::Exited { .. })
-    }
-}
-
-struct Peer {
-    window: WindowId,
-    credentials: Option<(u32, Instant)>,
 }
 
 #[derive(Default)]
 pub struct Applications {
     next: u64,
     runs: Vec<Run>,
+    windows: Windows,
+    catalog: Rc<Catalog>,
     topology: u64,
     dirty: bool,
+    membership: Option<Receiver<Matches>>,
     history: history::History,
-    runner: scope::Runner,
+    launcher: Launcher,
     pub visibility: Visibility,
     pub memory: memory::Memory,
+}
+
+/// One decision for an icon, search result, suggestion or saved card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Selection {
+    Activate(TaskId),
+    Await(RunId),
+    Start,
 }
 
 pub struct Changes {
     pub deck: bool,
     pub topology: bool,
+    pub association: bool,
 }
 
 impl Applications {
-    pub fn init(&mut self, wm: &mut WindowManager<WlSurface>, catalog: &[App], native: bool) {
-        self.runner = scope::Runner::new(std::env::var_os("CHEETAH_SYSTEMD_RUN").map(Into::into));
+    pub fn init(
+        &mut self,
+        wm: &mut WindowManager<WlSurface>,
+        catalog: Rc<Catalog>,
+        native: bool,
+        preview: bool,
+    ) {
+        self.catalog = catalog;
+        if preview {
+            return;
+        }
+        self.launcher = Launcher::new(native);
         let restore = std::env::var_os("CHEETAH_RESTORE_TASKS").map_or(native, |s| s == "1");
         if restore {
-            let saved = self.history.init(catalog);
+            let saved = self.history.init(&self.catalog);
             wm.set_reopen(&saved);
         }
     }
@@ -184,8 +255,6 @@ impl Applications {
         self.dirty = true;
     }
 
-    /// Poll before delivering UI actions so a failed exec wakes the user
-    /// immediately, even after the opening animation has stopped ticking.
     pub fn poll(&mut self, services: &Services) -> bool {
         let mut changed = false;
         for run in &mut self.runs {
@@ -195,53 +264,79 @@ impl Applications {
         changed
     }
 
-    pub fn awaiting_window(&self) -> bool {
-        self.runs
-            .iter()
-            .any(|r| matches!(r.mapping, Mapping::Waiting) && !r.finished())
+    /// Before the first launcher request an initial command (e.g. the
+    /// nested demo) can supply the first active window. Once navigation
+    /// belongs to the launcher, an empty deck never grants focus by itself.
+    /// This also covers dismissed starts long past their mapping deadline.
+    pub fn requires_activation(&self) -> bool {
+        self.next != 0
     }
 
     pub fn close_requested(&mut self, window: WindowId, now: Instant) {
-        if let Some(run) = self.runs.iter_mut().find(|r| r.owns(window)) {
-            run.close = Some((window, now));
+        if let Some(w) = self.windows.roots.iter_mut().find(|w| w.id == window) {
+            w.close = Some(now);
         }
     }
 
-    pub fn pending(&self, app: AppKey, now: Instant) -> Option<RunId> {
+    fn pending(&self, key: AppKey, intent: Intent, now: Instant) -> Option<RunId> {
         self.runs
             .iter()
             .rev()
-            .find(|r| {
-                r.app == app
-                    && matches!(r.mapping, Mapping::Waiting)
-                    && !r.finished()
-                    && now.saturating_duration_since(r.started) < LAUNCH_TIMEOUT
-            })
+            .find(|r| r.app == key && r.goal.intent() == intent && r.pending(&self.windows, now))
             .map(|r| r.id)
+    }
+
+    pub fn select<W>(
+        &self,
+        wm: &WindowManager<W>,
+        key: AppKey,
+        intent: Intent,
+        now: Instant,
+    ) -> Selection {
+        if intent == Intent::Activate
+            && let Some(task) = self.confirmed_task(wm, key)
+        {
+            return Selection::Activate(task);
+        }
+        if let Some(id) = self.pending(key, intent, now) {
+            return Selection::Await(id);
+        }
+        if intent == Intent::Activate
+            && let Some(task) = self.reported_task(wm, key)
+        {
+            return Selection::Activate(task);
+        }
+        Selection::Start
     }
 
     pub fn start(
         &mut self,
         key: AppKey,
-        app: &App,
+        intent: Intent,
         services: &Services,
         socket: &OsStr,
         token: &str,
     ) -> RunId {
+        let app = &self.catalog[key.0];
         self.next = self
             .next
             .checked_add(1)
             .expect("exhausted application runs");
         let id = RunId(self.next);
-        let started = Instant::now();
-        let request = app.launch(services, socket, token, self.runner.clone());
         self.runs.push(Run {
             id,
             app: key,
-            started,
-            process: Process::Starting(request),
-            mapping: Mapping::Waiting,
-            close: None,
+            started: Instant::now(),
+            goal: Goal::new(intent, &self.windows),
+            process: Process::Starting(app.launch(
+                intent,
+                services,
+                socket,
+                token,
+                self.launcher.clone(),
+            )),
+            group: None,
+            detached: None,
         });
         id
     }
@@ -250,63 +345,149 @@ impl Applications {
         self.runs.iter().find(|r| r.id == id).map(|r| r.app)
     }
 
-    pub fn launch_target(
-        &self,
-        wm: &WindowManager<WlSurface>,
-        id: RunId,
-        app: &App,
-    ) -> Option<TaskId> {
-        let run = self.runs.iter().find(|r| r.id == id)?;
-        if matches!(run.process, Process::Starting(_) | Process::Failed) {
-            return None;
-        }
-        wm.tasks()
-            .iter()
-            .find(|t| t.window_id().is_some_and(|w| run.owns(w)))
-            .map(|t| t.id)
-            .or_else(|| {
-                wm.tasks()
-                    .iter()
-                    .find(|t| {
-                        t.window_id().is_some_and(|w| self.owner(w).is_none())
-                            && t.surface().and_then(app_id).as_ref() == Some(&app.id)
-                    })
-                    .map(|t| t.id)
-            })
+    pub fn owner(&self, id: WindowId) -> Option<AppKey> {
+        self.windows.get(id)?.app(&self.runs)
     }
 
     pub fn failed(&self, id: RunId) -> bool {
-        self.runs.iter().find(|r| r.id == id).is_none_or(|r| {
-            matches!(
-                r.process,
-                Process::Failed | Process::Exited { success: false }
-            ) && !matches!(r.mapping, Mapping::Mapped(_))
-        })
-    }
-
-    pub fn owner(&self, id: WindowId) -> Option<AppKey> {
-        self.runs.iter().find(|r| r.owns(id)).map(|r| r.app)
-    }
-
-    pub fn task_for(
-        &self,
-        wm: &WindowManager<WlSurface>,
-        key: AppKey,
-        app: &App,
-    ) -> Option<TaskId> {
-        // Prefer a verified peer to client-controlled metadata. The fallback
-        // is for normal single-instance activation, never resource control.
-        wm.tasks()
+        self.runs
             .iter()
-            .find(|t| t.window_id().and_then(|w| self.owner(w)) == Some(key))
-            .map(|t| t.id)
-            .or_else(|| wm.find_window(|s| app_id(s).as_ref() == Some(&app.id)))
+            .find(|r| r.id == id)
+            .is_none_or(|r| r.failed() && !self.windows.has(id))
+    }
+
+    /// The application view is derived from the current bindings on
+    /// demand. There is no second mutable list of windows per desktop ID.
+    fn confirmed(&self, key: AppKey) -> impl Iterator<Item = &Root> {
+        self.windows
+            .roots
+            .iter()
+            .filter(move |w| w.binding.is_some() && w.app(&self.runs) == Some(key))
+    }
+
+    fn activity(&self, key: AppKey) -> Option<activity::Activity> {
+        let mut windows = self.confirmed(key).map(|w| self.visibility.get(w.id));
+        let mut result = windows.next()??;
+        for state in windows {
+            result = result.combined(state?);
+        }
+        Some(result)
+    }
+
+    fn confirmed_task<W>(&self, wm: &WindowManager<W>, key: AppKey) -> Option<TaskId> {
+        let window = self
+            .windows
+            .choose(|w| w.binding.is_some() && w.app(&self.runs) == Some(key))?;
+        wm.task_for_window(window)
+    }
+
+    fn reported_task<W>(&self, wm: &WindowManager<W>, key: AppKey) -> Option<TaskId> {
+        // A saved card is a request for its installed entry. A matching
+        // client string cannot erase the card or intercept a restore.
+        if wm
+            .tasks()
+            .iter()
+            .any(|t| t.reopen().is_some_and(|c| c.app == key))
+        {
+            return None;
+        }
+        let window = self
+            .windows
+            .choose(|w| w.binding.is_none() && w.reported == Some(key))?;
+        wm.task_for_window(window)
+    }
+
+    pub fn launch_target<W>(
+        &mut self,
+        wm: &WindowManager<W>,
+        run: RunId,
+        activated: Option<TaskId>,
+    ) -> Option<TaskId> {
+        let index = self.runs.iter().position(|r| r.id == run)?;
+        let request = &self.runs[index];
+        let key = request.app;
+        if let Some(task) = activated
+            && let Some(window) = wm.tasks().get(wm.index(task)?)?.window_id()
+            && request.goal.accepts(window)
+        {
+            if self.windows.activated(window, run) {
+                self.dirty = true;
+                return Some(task);
+            }
+            if self.owner(window) == Some(key) {
+                self.runs[index].detached = Some(Detached::Forwarded);
+                return Some(task);
+            }
+        }
+        // Mere app_id similarity never authorizes a pending focus change.
+        // A browser can create a new root on the original process even
+        // though the command that requested it has already returned.
+        let window = self.windows.choose(|w| {
+            request.goal.accepts(w.id)
+                && (w.belongs_to(run)
+                    || matches!(request.goal, Goal::NewWindow(_))
+                        && w.binding.is_some()
+                        && w.app(&self.runs) == Some(key))
+        })?;
+        if !self.windows.get(window)?.belongs_to(run) {
+            self.runs[index].detached = Some(Detached::Forwarded);
+        }
+        wm.task_for_window(window)
+    }
+
+    fn refresh_windows(&mut self, mut next: Vec<Root>, now: Instant) {
+        for root in &mut next {
+            root.refresh(self.windows.get(root.id), &self.runs);
+        }
+        let old = Windows {
+            roots: std::mem::replace(&mut self.windows.roots, next),
+            ..Default::default()
+        };
+        self.windows.link_siblings();
+        for run in &mut self.runs {
+            run.observe(&old, &self.windows, now);
+        }
+    }
+
+    fn poll_membership(&mut self) -> bool {
+        let Some(wait) = &self.membership else {
+            return false;
+        };
+        let matches = match wait.try_recv() {
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => Vec::new(),
+            Ok(result) => result,
+        };
+        self.membership = None;
+        let mut changed = false;
+        for root in self
+            .windows
+            .roots
+            .iter_mut()
+            .filter(|w| w.binding.is_none())
+        {
+            let mut sources = matches.iter().filter(|(id, _)| *id == root.id);
+            if let Some(&(_, id)) = sources.next()
+                && sources.next().is_none()
+                && let Some(run) = self.runs.iter_mut().find(|r| r.id == id)
+            {
+                root.binding = Some(Binding {
+                    run: id,
+                    origin: Origin::Scope,
+                });
+                run.detached = None;
+                changed = true;
+            }
+        }
+        if changed {
+            self.windows.link_siblings();
+        }
+        changed
     }
 
     pub fn reconcile(
         &mut self,
         wm: &mut WindowManager<WlSurface>,
-        catalog: &[App],
         server: &Server,
         services: &Services,
         opening: Option<RunId>,
@@ -314,31 +495,35 @@ impl Applications {
     ) -> Changes {
         let topology = self.topology != server.topology_revision();
         self.topology = server.topology_revision();
-        let mut changes = Changes {
-            deck: false,
-            topology,
-        };
-        if !std::mem::take(&mut self.dirty) && !topology {
-            self.runs.retain(|r| r.keep(opening));
-            return changes;
-        }
-        let peers: Vec<_> = wm
-            .tasks()
-            .iter()
-            .filter_map(|t| {
-                let Content::Window(window, surface) = &t.content else {
-                    return None;
-                };
-                Some(Peer {
-                    window: *window,
-                    credentials: server.application_peer(surface),
+        let dirty = std::mem::take(&mut self.dirty);
+        if dirty || topology {
+            // Replacing the receiver discards obsolete membership results.
+            let next = wm
+                .tasks()
+                .iter()
+                .filter_map(|t| {
+                    let surface = t.surface()?;
+                    let hint = app_id(surface).and_then(|id| self.catalog.resolve(&id));
+                    Some(Root::new(
+                        t.window_id()?,
+                        server.application_peer(surface),
+                        hint,
+                    ))
                 })
-            })
-            .collect();
+                .collect();
+            self.refresh_windows(next, now);
+            self.membership = windows::match_scopes(&self.runs, &self.windows, services);
+        } else if !self.poll_membership() {
+            self.runs.retain(|r| r.keep(&self.windows, opening, now));
+            return Changes {
+                deck: false,
+                topology,
+                association: false,
+            };
+        }
 
         let mut saved: Vec<_> = wm.tasks().iter().filter_map(|t| t.reopen()).collect();
-        for run in &mut self.runs {
-            run.link(&peers, now);
+        for run in &self.runs {
             if run.should_reopen(now) && !saved.iter().any(|c| c.app == run.app) {
                 saved.insert(
                     0,
@@ -349,170 +534,85 @@ impl Applications {
                 );
             }
         }
-        saved.retain(|entry| {
-            self.task_for(wm, entry.app, &catalog[entry.app.0])
-                .is_none()
-        });
+        saved.retain(|entry| self.confirmed_task(wm, entry.app).is_none());
         saved.truncate(history::LIMIT);
-        changes.deck = wm.set_reopen(&saved);
-        // While the launch tile exists it may still need the exit result.
-        self.runs.retain(|r| r.keep(opening));
-        let live = self
-            .runs
-            .iter()
-            .rev()
-            .filter(|r| matches!(r.mapping, Mapping::Mapped(_)))
-            .map(|r| r.app);
-        self.history
-            .publish(live.chain(saved.iter().map(|c| c.app)), catalog, services);
-        changes
+        let deck = wm.set_reopen(&saved);
+        self.runs.retain(|r| r.keep(&self.windows, opening, now));
+        self.publish(wm, services);
+        Changes {
+            deck,
+            topology,
+            association: true,
+        }
     }
 
-    pub fn inspect(
-        &self,
-        wm: &WindowManager<WlSurface>,
-        catalog: &[App],
-        now: Instant,
-    ) -> serde_json::Value {
-        let tasks:Vec<_>=wm.tasks().iter().map(|t|{
-            let window=t.window_id();
-            let run=window.and_then(|id|self.runs.iter().find(|r|r.owns(id)));
-            let state=match t.content {
-                Content::Settings=>"builtin",
-                Content::Reopen(_)=>"reopen",
-                Content::Window(id,_)=>self.visibility.get(id).map_or("mapping",|a|a.name(now)),
-            };
-            serde_json::json!({
-                "id":t.id.0,"state":state,"run":run.map(|r|r.id.0),
-                "desktop_id":run.map(|r|r.app).or_else(||t.reopen().map(|c|c.app)).map(|a|&catalog[a.0].id),
-                "scoped":run.is_some_and(|r|matches!(r.process,Process::Running{group:Some(_),..}))
+    fn history_order(&self) -> Vec<AppKey> {
+        let mut live: Vec<_> = self
+            .windows
+            .roots
+            .iter()
+            .filter_map(|w| {
+                let binding = w.binding?;
+                Some((w.last_used, binding.run.0, self.key(binding.run)?))
             })
-        }).collect();
+            .collect();
+        live.sort_by_key(|&(used, run, _)| std::cmp::Reverse((used, run)));
+        live.into_iter().map(|(_, _, app)| app).collect()
+    }
+
+    fn publish(&mut self, wm: &WindowManager<WlSurface>, services: &Services) {
+        let saved = wm.tasks().iter().filter_map(|t| t.reopen().map(|r| r.app));
+        self.history.publish(
+            self.history_order().into_iter().chain(saved),
+            &self.catalog,
+            services,
+        );
+    }
+
+    pub fn presented(&mut self, wm: &WindowManager<WlSurface>, services: &Services) {
+        if let Some(id) = self.visibility.foreground()
+            && self.windows.presented(id)
+        {
+            self.publish(wm, services);
+        }
+    }
+
+    pub fn inspect(&self, wm: &WindowManager<WlSurface>, now: Instant) -> serde_json::Value {
+        use crate::wm::Content;
+        let tasks: Vec<_> = wm
+            .tasks()
+            .iter()
+            .map(|t| {
+                let root = t.window_id().and_then(|id| self.windows.get(id));
+                let binding = root.and_then(|w| w.binding);
+                let app = root
+                    .and_then(|w| w.app(&self.runs))
+                    .or_else(|| t.reopen().map(|r| r.app));
+                let state = match t.content {
+                    Content::Settings => "builtin",
+                    Content::Reopen(_) => "reopen",
+                    Content::Window(id, _) => {
+                        self.visibility.get(id).map_or("mapping", |a| a.name(now))
+                    }
+                };
+                let origin = binding
+                    .map(|b| b.origin.name())
+                    .or_else(|| root?.reported.map(|_| "reported"));
+                let scoped = binding.is_some_and(|b| {
+                    matches!(b.origin, Origin::Child | Origin::Scope)
+                        && self.runs.iter().any(|r| r.id == b.run && r.group.is_some())
+                });
+                serde_json::json!({
+                    "id":t.id.0,"state":state,"run":binding.map(|b|b.run.0),
+                    "desktop_id":app.map(|a|&self.catalog[a.0].id),"origin":origin,"scoped":scoped,
+                    "preferred":app.is_some_and(|key|self.select(wm,key,Intent::Activate,now)==Selection::Activate(t.id)),
+                    "application_state":binding.and(app).and_then(|key|self.activity(key)).map(|state|state.name(now))
+                })
+            })
+            .collect();
         serde_json::json!({"tasks":tasks,"runs":self.runs.len(),"memory":self.memory.report()})
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn run(t: Instant) -> Run {
-        Run {
-            id: RunId(1),
-            app: AppKey(1),
-            started: t,
-            process: Process::Running {
-                pid: 123,
-                exit: std::sync::mpsc::channel().1,
-                group: None,
-            },
-            mapping: Mapping::Waiting,
-            close: None,
-        }
-    }
-    fn peer(id: u64, pid: u32) -> Peer {
-        Peer {
-            window: WindowId(id),
-            credentials: Some((pid, Instant::now())),
-        }
-    }
-
-    #[test]
-    fn exit_before_or_after_unmap_recovers_once_only_after_the_last_window() {
-        let t = Instant::now();
-        for exit_first in [false, true] {
-            let mut app = run(t);
-            app.link(&[peer(1, 123), peer(2, 123), peer(3, 321)], t);
-            assert!(app.owns(WindowId(1)) && app.owns(WindowId(2)) && !app.owns(WindowId(3)));
-            if exit_first {
-                app.process = Process::Exited { success: false };
-            }
-            app.link(&[peer(2, 123), peer(3, 321)], t);
-            assert!(!app.should_reopen(t));
-            app.link(&[peer(3, 321)], t);
-            if !exit_first {
-                app.process = Process::Exited { success: false };
-            }
-            assert!(app.should_reopen(t));
-        }
-    }
-
-    #[test]
-    fn no_recovery_after_user_close_clean_exit_never_mapped_or_background_daemon() {
-        let t = Instant::now();
-        let mut never = run(t);
-        never.process = Process::Exited { success: false };
-        never.link(&[], t);
-        assert!(!never.should_reopen(t));
-        for (requested, success, delay) in [
-            (true, false, Duration::ZERO),
-            (false, true, Duration::ZERO),
-            (false, false, EXIT_GRACE),
-        ] {
-            let mut app = run(t);
-            app.link(&[peer(1, 123)], t);
-            if requested {
-                app.close = Some((WindowId(1), t));
-            }
-            app.link(&[], t);
-            app.process = Process::Exited { success };
-            assert!(!app.should_reopen(t + delay));
-        }
-    }
-
-    #[test]
-    fn matching_pid_on_an_older_connection_does_not_transfer_ownership() {
-        let t = Instant::now();
-        let mut app = run(t + Duration::from_millis(1));
-        let old = Peer {
-            window: WindowId(1),
-            credentials: Some((123, t)),
-        };
-        app.link(&[old], t + Duration::from_secs(1));
-        assert!(!app.owns(WindowId(1)));
-    }
-
-    #[test]
-    fn revealing_a_window_consumes_launch_authority_before_the_fade_ends() {
-        use crate::{
-            launcher::{Opening, Origin},
-            panel::{Panel, Rotation},
-            shell_ui::Atlas,
-        };
-        let panel = Panel::new((1440, 3120).into(), Rotation::Upright, false);
-        let token = "one-shot".to_owned().into();
-        let mut opening = Opening::new(
-            Origin::Card([0.5, 0.5]),
-            RunId(7),
-            Some(token),
-            Atlas::new(&panel),
-            0.,
-            0,
-        );
-        assert!(opening.expanding() && opening.waiting() && opening.animating());
-        assert!(!opening.finish_expansion(opening.start));
-        let now = opening.start + cheetah_look::LAUNCH_EXPAND;
-        assert!(opening.finish_expansion(now));
-        assert!(opening.waiting() && !opening.expanding() && !opening.animating());
-        assert_eq!(opening.grant().unwrap().as_str(), "one-shot");
-        opening.reveal(now);
-        assert!(opening.animating() && !opening.waiting() && opening.grant().is_none());
-        assert!(!opening.finish_expansion(now + cheetah_look::LAUNCH_FADE));
-        assert_eq!(opening.revealed_at(), Some(now));
-    }
-
-    #[test]
-    fn a_new_run_cannot_consume_an_old_launch_reply() {
-        let t = Instant::now();
-        let mut first = run(t);
-        first.process = Process::Failed;
-        let mut second = run(t);
-        second.id = RunId(2);
-        let mut apps = Applications::default();
-        apps.runs.extend([first, second]);
-        assert!(apps.failed(RunId(1)));
-        assert!(!apps.failed(RunId(2)));
-        assert_eq!(apps.pending(AppKey(1), t), Some(RunId(2)));
-        assert_eq!(apps.pending(AppKey(1), t + LAUNCH_TIMEOUT), None);
-    }
-}
+mod tests;

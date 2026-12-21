@@ -15,6 +15,7 @@ mod xdg;
 use crate::panel::Panel;
 pub use activation::Activation;
 use buffers::Buffers;
+pub use clients::ApplicationPeer;
 use clients::Role;
 pub use lock::{Lock, LockView};
 use smithay::{

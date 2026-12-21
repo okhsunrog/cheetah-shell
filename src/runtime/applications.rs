@@ -11,7 +11,6 @@ impl Compositor {
         let shell = &mut self.shell;
         let changes = shell.apps.reconcile(
             &mut shell.wm,
-            &self.bar.apps,
             &self.server,
             &self.services,
             shell.opening.as_ref().map(|o| o.run),
@@ -19,6 +18,10 @@ impl Compositor {
         );
         if changes.deck {
             shell.tasks_changed(shell.motion_time(now));
+        }
+        if changes.association {
+            // A scope check can complete after the animation stopped,
+            // without either a Wayland commit or an input event.
             self.scheduler.request(Reason::Shell);
         }
         self.sync_visibility(changes.topology);
@@ -49,6 +52,7 @@ impl Compositor {
         let now = self.shell.motion_time(Instant::now());
         if self.shell.sample_visibility(now) || topology {
             self.server.publish_visibility(&self.shell.apps.visibility);
+            self.shell.apps.presented(&self.shell.wm, &self.services);
         }
     }
 }

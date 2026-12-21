@@ -66,8 +66,25 @@ pub struct FrameScheduler {
     client_changes: [Option<Instant>; 3],
 }
 
+/// The host can advertise an unknown rate as zero. Publish the same
+/// fallback used for frame pacing, including after the first output enter.
+pub fn effective_refresh(millihertz: i32) -> i32 {
+    if millihertz > 0 { millihertz } else { 60_000 }
+}
+
 fn period(millihertz: i32) -> Duration {
-    Duration::from_secs_f64(1000. / f64::from(if millihertz > 0 { millihertz } else { 60_000 }))
+    Duration::from_secs_f64(1000. / f64::from(effective_refresh(millihertz)))
+}
+
+#[test]
+fn unknown_refresh_matches_the_advertised_frame_interval() {
+    for unknown in [0, -1] {
+        assert_eq!(effective_refresh(unknown), 60_000);
+        assert_eq!(period(unknown), period(60_000));
+    }
+    for known in [59_940, 90_000, 120_000] {
+        assert_eq!(effective_refresh(known), known);
+    }
 }
 
 #[cfg(any(feature = "phone", test))]
