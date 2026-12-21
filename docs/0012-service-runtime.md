@@ -95,9 +95,10 @@ power daemon or requires physical sensors.
 
 The launcher starts tile motion immediately. Profile directory creation,
 process startup and reaping run on the service runtime or a blocking
-worker. A result receiver belongs to one opening animation. Dismissing
-the tile drops that receiver and revokes its outstanding activation token
-without terminating the application. The eight-second mapping timeout
+worker. The [application registry](0021-application-lifecycle.md) keeps a
+start receiver and a child exit receiver per run, in sequence. Dismissing
+the tile revokes its outstanding activation token. The process continues
+and a later exit is still observed. The eight-second mapping timeout
 includes startup. Startup errors return through the existing launch notice.
 
 The application catalog and initial preferences are read during startup.

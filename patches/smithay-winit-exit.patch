@@ -1,0 +1,46 @@
+--- a/src/backend/winit/mod.rs
++++ b/src/backend/winit/mod.rs
+@@ -208,6 +208,7 @@
+             fake_token: None,
+             event_loop,
+             pending_events: Vec::new(),
++            exited: false,
+             span,
+         },
+     ))
+@@ -372,6 +373,7 @@
+     inner: WinitEventLoopInner,
+     fake_token: Option<Token>,
+     pending_events: Vec<WinitEvent>,
++    exited: bool,
+     event_loop: Generic<EventLoop<()>>,
+     span: tracing::Span,
+ }
+@@ -635,9 +637,9 @@
+         // NOTE: drain winit's event loop before going to sleep, so we can
+         // wake up if other thread has woken up underlying winit loop, like other
+         // event queue got dispatched during that.
+-        self.dispatch_new_events(callback);
++        self.exited = matches!(self.dispatch_new_events(callback), PumpStatus::Exit(_));
+         self.pending_events = pending_events;
+-        if self.pending_events.is_empty() {
++        if self.pending_events.is_empty() && !self.exited {
+             Ok(None)
+         } else {
+             Ok(Some((Readiness::EMPTY, self.fake_token.unwrap())))
+@@ -657,8 +659,11 @@
+         for event in self.pending_events.drain(..) {
+             callback(event);
+         }
+-        Ok(match self.dispatch_new_events(callback) {
+-            PumpStatus::Continue => PostAction::Continue,
+-            PumpStatus::Exit(_) => PostAction::Remove,
+-        })
++        // A lost host can terminate the pump without a WindowEvent. Wake
++        // the owner before removing its source. Never pump again after Exit.
++        if self.exited || matches!(self.dispatch_new_events(&mut callback), PumpStatus::Exit(_)) {
++            callback(WinitEvent::CloseRequested);
++            return Ok(PostAction::Remove);
++        }
++        Ok(PostAction::Continue)
+     }

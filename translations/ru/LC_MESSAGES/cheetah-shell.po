@@ -13,6 +13,21 @@ msgstr ""
 msgid "All apps"
 msgstr "Все приложения"
 
+msgid "Previous session"
+msgstr "Прошлый сеанс"
+
+msgid "App stopped unexpectedly"
+msgstr "Приложение закрылось"
+
+msgid "Tap to reopen"
+msgstr "Нажмите, чтобы открыть"
+
+msgid "Reopen app"
+msgstr "Открыть снова"
+
+msgid "Remove from recents"
+msgstr "Убрать из недавних"
+
 msgid "Search apps"
 msgstr "Поиск приложений"
 

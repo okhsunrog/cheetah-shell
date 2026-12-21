@@ -13,7 +13,8 @@ use std::time::Instant;
 #[derive(Clone, PartialEq)]
 pub struct CardPlacement {
     pub task: TaskId,
-    pub surface: Option<smithay::reexports::wayland_server::protocol::wl_surface::WlSurface>,
+    pub content:
+        crate::wm::Content<smithay::reexports::wayland_server::protocol::wl_surface::WlSurface>,
     pub bounds: Rect,
 }
 
@@ -99,12 +100,12 @@ impl ShellFrame {
         for (index, task) in s.wm.tasks().iter().enumerate() {
             if s.card_visible(index) {
                 let bounds = crate::recents::bounds(lift, &panel, index, task.surface());
-                if task.surface().is_none() {
+                if matches!(task.content, crate::wm::Content::Settings) {
                     settings = Some(bounds);
                 }
                 placements.push(CardPlacement {
                     task: task.id,
-                    surface: task.surface().cloned(),
+                    content: task.content.clone(),
                     bounds,
                 });
             }
@@ -114,7 +115,7 @@ impl ShellFrame {
             let elapsed = now.saturating_duration_since(opening.start).as_secs_f64();
             let remaining =
                 cheetah_look::sheet_remaining(elapsed / cheetah_look::LAUNCH_EXPAND.as_secs_f64());
-            let fade = opening.reveal.map_or(0., |t| {
+            let fade = opening.revealed_at().map_or(0., |t| {
                 (now.saturating_duration_since(t).as_secs_f64()
                     / cheetah_look::LAUNCH_FADE.as_secs_f64())
                 .min(1.)

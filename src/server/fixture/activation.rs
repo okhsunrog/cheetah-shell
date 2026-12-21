@@ -45,7 +45,11 @@ impl Fixture {
             .unwrap()
             .activate(token.to_owned(), self.client.surface.as_ref().unwrap());
         self.sync();
-        self.server.take_activation(&self.input.wm)
+        self.server
+            .take_activation(&self.input.wm, Some(&token.to_owned().into()))
+            .map(|request| match request {
+                crate::server::Activation::Launch(id) | crate::server::Activation::Client(id) => id,
+            })
     }
     fn touch_serial(&mut self) -> u32 {
         self.client.touch.clear();
@@ -57,6 +61,55 @@ impl Fixture {
         };
         serial
     }
+}
+
+#[test]
+fn retiring_a_launch_removes_only_its_unused_grant() {
+    let mut f = Fixture::new();
+    f.map_fullscreen();
+    let frame = f.submit();
+    assert!(f.server.frames.borrow_mut().complete(frame));
+    let serial = f.touch_serial();
+    let client = f.issue_token(Some(serial));
+    let launch = f.server.activation.create_external_token(None).0.clone();
+    f.server.sync_launch_grant(Some(&launch));
+    assert_eq!(f.server.activation.tokens().count(), 2);
+    f.server.sync_launch_grant(None);
+    assert_eq!(f.server.activation.tokens().count(), 1);
+    assert_eq!(f.use_token(launch.as_str()), None);
+    assert!(f.use_token(&client).is_some());
+}
+
+#[test]
+fn a_consumed_launch_token_cannot_focus_after_its_tile_was_replaced() {
+    let mut f = Fixture::new();
+    f.map_fullscreen();
+    let frame = f.submit();
+    assert!(f.server.frames.borrow_mut().complete(frame));
+    let old = f
+        .server
+        .activation
+        .create_external_token(None)
+        .0
+        .to_string();
+    let newer = f
+        .server
+        .activation
+        .create_external_token(None)
+        .0
+        .to_string();
+    f.client
+        .activation
+        .as_ref()
+        .unwrap()
+        .activate(old, f.client.surface.as_ref().unwrap());
+    f.sync();
+    assert!(
+        f.server
+            .take_activation(&f.input.wm, Some(&newer.clone().into()))
+            .is_none()
+    );
+    assert!(f.use_token(&newer).is_some());
 }
 
 #[test]
@@ -128,7 +181,7 @@ fn unmap_revokes_touch_keyboard_and_pending_activation_before_another_frame() {
         .activation
         .as_ref()
         .unwrap()
-        .activate(external, surface);
+        .activate(external.clone(), surface);
     surface.attach(None, 0, 0);
     surface.commit();
     f.sync();
@@ -147,5 +200,11 @@ fn unmap_revokes_touch_keyboard_and_pending_activation_before_another_frame() {
             .current_focus()
             .is_none()
     );
-    assert!(f.server.take_activation(&f.input.wm).is_none());
+    // Keep the launch grant valid here. It is unmapping the recipient
+    // that must invalidate the pending action, independently of the tile.
+    assert!(
+        f.server
+            .take_activation(&f.input.wm, Some(&external.into()))
+            .is_none()
+    );
 }

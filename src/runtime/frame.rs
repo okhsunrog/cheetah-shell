@@ -6,6 +6,7 @@ use crate::{
     recents,
     scene::Plan,
     scheduler::{Reason, Requests},
+    server::Activation,
     shell_ui,
     snapshot::SceneSnapshot,
 };
@@ -131,15 +132,26 @@ impl Compositor {
             .opening
             .as_ref()
             .is_some_and(launcher::Opening::expanding);
-        if !expanding && let Some(id) = self.server.take_activation(&self.shell.wm) {
-            self.shell
-                .wm
-                .activate(id, self.shell.motion_time(Instant::now()));
-            self.shell.drawer = Default::default();
-        }
+        let activation = if expanding {
+            None
+        } else {
+            self.server
+                .take_activation(&self.shell.wm, self.shell.launch_grant())
+        };
+        let activated = match activation {
+            Some(Activation::Launch(id)) => Some(id),
+            Some(Activation::Client(id)) => {
+                self.shell
+                    .wm
+                    .activate(id, self.shell.motion_time(Instant::now()));
+                self.shell.drawer = Default::default();
+                None
+            }
+            None => None,
+        };
         if self
             .session
-            .focus_launch(&self.dh, &mut self.shell, &mut self.bar)
+            .focus_launch(&mut self.shell, &mut self.bar, activated)
         {
             self.bar.bar.set_launch_notice(shell_ui::LaunchNotice::None);
             self.bar.invalidate_chrome();

@@ -65,6 +65,7 @@ struct Client {
     serials: Vec<u32>,
     size: (i32, i32),
     maximized: bool,
+    suspended: Vec<bool>,
     touch: Vec<wl_touch::Event>,
     keys: Vec<wl_keyboard::Event>,
     surface: Option<wl_surface::WlSurface>,
@@ -195,6 +196,12 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ()> for Client {
                 .as_chunks::<4>()
                 .0
                 .contains(&(xdg_toplevel::State::Maximized as u32).to_ne_bytes());
+            s.suspended.push(
+                states
+                    .as_chunks::<4>()
+                    .0
+                    .contains(&(xdg_toplevel::State::Suspended as u32).to_ne_bytes()),
+            );
             s.size = (width, height);
         }
     }

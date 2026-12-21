@@ -172,7 +172,7 @@ pub enum Action {
     Connect(String, String),
     Search,
     Page(i32),
-    Launch(AppTile, [f32; 3]),
+    Launch(AppTile, crate::launcher::Origin),
     Pin(usize),
     Expand,
     Rotate,
@@ -374,7 +374,7 @@ pub fn render_bar(
         on!(on_card_action(task, action) => Action::Card(crate::wm::TaskId(task), action));
         on!(on_search(_query) => Action::Search);
         on!(on_turn(n) => Action::Page(n));
-        on!(on_launch(tile,x,y,size) => Action::Launch(tile, [x,y,size]));
+        on!(on_launch(tile,x,y,size) => Action::Launch(tile, crate::launcher::Origin::Tile([x,y,size])));
         on!(on_toggle_bar() => Action::ToggleBar);
         on!(on_toggle_rotation() => Action::Rotate);
         on!(on_toggle_wifi() => Action::Toggle(Toggle::Wifi));

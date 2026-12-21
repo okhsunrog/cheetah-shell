@@ -1,88 +1,65 @@
 //! Coordinate one external launch, its focus grant and the tile's lifetime.
 use super::Session;
 use crate::{
-    server::app_id,
     shell_ui::{LaunchNotice, ShellUi},
     state::ShellState,
-};
-use smithay::{
-    reexports::wayland_server::{DisplayHandle, Resource},
-    wayland::xdg_activation::XdgActivationState,
 };
 use std::time::{Duration, Instant};
 impl Session {
     pub fn focus_launch(
         &mut self,
-        dh: &DisplayHandle,
         input: &mut ShellState,
         ui: &mut ShellUi,
+        activated: Option<crate::wm::TaskId>,
     ) -> bool {
         let Some(opening) = input
             .opening
             .as_mut()
-            .filter(|o| o.pid.is_some() && o.waiting() && !o.expanding())
+            .filter(|o| o.waiting() && !o.expanding())
         else {
             return false;
         };
-        let id = &ui.apps[opening.index].id;
-        let task = input.wm.find_window(|s| {
-            app_id(s).as_ref() == Some(id)
-                || s.client()
-                    .and_then(|c| c.get_credentials(dh).ok())
-                    .is_some_and(|c| Some(c.pid as u32) == opening.pid)
-        });
+        let Some(key) = input.apps.key(opening.run) else {
+            return false;
+        };
+        let app = &ui.apps[key.0];
+        let task = activated.or_else(|| input.apps.launch_target(&input.wm, opening.run, app));
         if let Some(index) = task.and_then(|id| input.wm.index(id)) {
-            tracing::info!(desktop_id = %id, ?task, "launcher window mapped");
-            ui.launched(opening.index);
+            tracing::info!(desktop_id = %app.id, ?task, "launcher window mapped");
+            ui.launched(key.0);
             input.drawer = Default::default();
             input.wm.lift.reveal_app(index);
-            opening.reveal = Some(Instant::now());
+            opening.reveal(Instant::now());
             true
         } else {
             false
         }
     }
-    pub(super) fn revoke_launch(
-        &mut self,
-        input: &ShellState,
-        activation: &mut XdgActivationState,
-    ) {
-        if input.opening.is_none()
-            && let Some(token) = self.launch_token.take()
-        {
-            activation.remove_token(&token);
-        }
-    }
-
     pub(super) fn finish_launch(
         &mut self,
         ui: &mut ShellUi,
         input: &mut ShellState,
-        activation: &mut XdgActivationState,
         now: Instant,
     ) -> bool {
         let mut dirty = false;
-        if let Some(opening) = &mut input.opening {
-            match opening.update_start() {
-                Ok(true) => input.requests.request(crate::scheduler::Reason::Layout),
-                Ok(false) => {}
-                Err(e) => {
-                    tracing::warn!("{e:#}");
-                    ui.bar
-                        .set_failed_app(ui.apps[opening.index].title(ui.locale).into());
-                    ui.bar.set_launch_notice(LaunchNotice::LaunchError);
-                    input.opening = None;
-                    dirty = true;
-                }
+        if let Some(opening) = &input.opening
+            && opening.waiting()
+            && input.apps.failed(opening.run)
+        {
+            if let Some(key) = input.apps.key(opening.run) {
+                ui.bar
+                    .set_failed_app(ui.apps[key.0].title(ui.locale).into());
             }
+            ui.bar.set_launch_notice(LaunchNotice::LaunchError);
+            input.opening = None;
+            dirty = true;
         }
         if let Some(opening) = &mut input.opening {
-            if !opening.expanded && !opening.expanding() {
-                opening.expanded = true;
+            if opening.finish_expansion(now) {
                 input.requests.request(crate::scheduler::Reason::Animation);
             }
-            if let Some(reveal) = opening.reveal {
-                if reveal.elapsed() >= cheetah_look::LAUNCH_FADE {
+            if let Some(reveal) = opening.revealed_at() {
+                if now.saturating_duration_since(reveal) >= cheetah_look::LAUNCH_FADE {
                     input.opening = None;
                     input.requests.request(crate::scheduler::Reason::Animation);
                 }
@@ -92,7 +69,6 @@ impl Session {
                 dirty = true;
             }
         }
-        self.revoke_launch(input, activation);
         if ui.bar.get_launch_notice() == LaunchNotice::None {
             self.message_until = None;
         } else if now

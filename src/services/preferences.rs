@@ -27,6 +27,7 @@ pub fn config_file(name: &str) -> Option<PathBuf> {
 
 pub enum Edit {
     Rotation(crate::display::RotationMode),
+    TaskHistory(PathBuf, Vec<String>),
     Display(String),
     Quiet(bool),
     Language(Language),
@@ -148,6 +149,7 @@ fn save(dir: Option<&Path>, edit: Edit) -> Option<Saved> {
                 scalar("rotation-mode", &mode.encode()),
             ));
         }
+        Edit::TaskHistory(dir, ids) => crate::lifecycle::history::write(&dir, ids),
         Edit::Display(value) => scalar("display", &value),
         Edit::Quiet(value) => scalar("quiet", flag(value)),
         Edit::Inset(id) => prepare().and_then(|dir| toggle_inset(dir, &id)),

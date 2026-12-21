@@ -529,7 +529,7 @@ impl SceneSnapshot {
         }
         let layout = scene.shell.as_ref().unwrap();
         for placement in &layout.placements {
-            let Some(root) = &placement.surface else {
+            let crate::wm::Content::Window(_, root) = &placement.content else {
                 continue;
             };
             let task = placement.task;

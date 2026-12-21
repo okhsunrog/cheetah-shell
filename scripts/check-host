@@ -14,6 +14,7 @@ export CHEETAH_CHECK_RESTARTS=${CHEETAH_CHECK_RESTARTS:-2}
 export CHEETAH_TEST_OSK=${CHEETAH_TEST_OSK:-$(command -v squeekboard || true)}
 unset CHEETAH_COVER CHEETAH_NOTIFICATIONS CHEETAH_TRACE_FRAMES CHEETAH_UNCACHED_SCROLL
 unset CHEETAH_BACK_KEY WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY SWAYSOCK
+unset CHEETAH_RESTORE_TASKS CHEETAH_SYSTEMD_RUN
 # Make even an uninvolved library fail closed if it tries to auto-connect.
 export DBUS_SYSTEM_BUS_ADDRESS="unix:path=$scratch/unused"
 export DBUS_SESSION_BUS_ADDRESS="$DBUS_SYSTEM_BUS_ADDRESS"
@@ -92,6 +93,7 @@ for degrees in 0 90 180 270; do
 done
 check pointer scripts/check-pointer "$artifacts/pointer"
 check system scripts/check-pointer "$artifacts/system" system
+check lifecycle scripts/check-pointer "$artifacts/lifecycle" lifecycle
 check rotation scripts/check-pointer "$artifacts/rotation" rotation
 check playground scripts/check-pointer "$artifacts/playground" playground
 report "Host acceptance passed. Results in $artifacts"

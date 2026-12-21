@@ -48,6 +48,12 @@ impl Dispatch<wl_callback::WlCallback, u32> for Client {
 }
 
 impl Fixture {
+    pub(super) fn publish_visibility(&mut self) {
+        self.input.sample_visibility(Instant::now());
+        self.server.publish_visibility(&self.input.apps.visibility);
+        self.sync();
+    }
+
     fn ask(&self, surface: &wl_surface::WlSurface, id: u32) {
         let q = self.queue.handle();
         self.client
@@ -68,6 +74,38 @@ impl Fixture {
     fn feedback(&self, frame: &SceneSnapshot) -> crate::presentation::Batch {
         frame.feedback(self.server.output.as_ref().unwrap(), &[])
     }
+}
+
+#[test]
+fn suspend_waits_for_occlusion_but_resume_precedes_layout() {
+    let mut f = Fixture::new();
+    f.map_fullscreen();
+    f.show();
+    f.publish_visibility();
+    f.client.suspended.clear();
+    f.input.shade.position = 1.;
+    let pending = f.submit();
+    f.publish_visibility();
+    assert!(
+        f.client.suspended.is_empty(),
+        "a pending cover does not occlude the shown client"
+    );
+    f.server.frames.borrow_mut().reject(pending);
+    f.publish_visibility();
+    assert!(f.client.suspended.is_empty());
+    f.show();
+    f.publish_visibility();
+    f.publish_visibility();
+    assert_eq!(f.client.suspended, [true]);
+    assert_eq!(f.server.layout.timeout(f.start), None);
+    f.input.shade.position = 0.;
+    f.publish_visibility();
+    f.publish_visibility();
+    assert_eq!(f.client.suspended, [true, false]);
+    assert_eq!(f.server.layout.timeout(f.start), None);
+    f.input.toggle_screen_power();
+    f.publish_visibility();
+    assert_eq!(f.client.suspended, [true, false, true]);
 }
 
 fn present(batch: crate::presentation::Batch) {

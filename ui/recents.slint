@@ -1,6 +1,6 @@
 import {AppTile} from "pages.slint";
 
-export enum CardAction { menu, pin, inset, close }
+export enum CardAction { menu, pin, inset, close, reopen }
 export struct Header { task: int, tile: AppTile, expanded: bool }
 
 component MenuItem inherits Rectangle {
@@ -33,6 +33,7 @@ export component CardControls inherits Rectangle {
     in property <bool> pinned;
     in property <bool> full;
     in property <bool> has-inset;
+    in property <bool> reopen;
     in property <bool> edge;
     callback action(int, CardAction);
     for header[i] in root.headers : Rectangle {
@@ -58,9 +59,14 @@ export component CardControls inherits Rectangle {
     }
     if root.selected >= 0 : Rectangle {
         x: 0; y: 134px; width: root.width;
-        height: 48px + (root.pinnable ? 48px : 0px) + (root.has-inset ? 48px : 0px);
+        height: 48px + (root.pinnable ? 48px : 0px) + (root.has-inset || root.reopen ? 48px : 0px);
         background: #233739; border-radius: 18px;
         VerticalLayout {
+            if root.reopen : MenuItem {
+                label: @tr("Reopen app");
+                glyph: @image-url("icons/material/navigation_refresh.svg");
+                activated => {root.action(root.selected, CardAction.reopen);}
+            }
             if root.pinnable : MenuItem {
                 label: root.pinned ? @tr("Remove shortcut") : root.full ? @tr("Home screen full") : @tr("Add to Home screen");
                 available: root.pinned || !root.full;
@@ -73,7 +79,7 @@ export component CardControls inherits Rectangle {
                 activated => {root.action(root.selected, CardAction.inset);}
             }
             MenuItem {
-                label: @tr("Close window"); glyph: @image-url("icons/material/navigation_close.svg");
+                label: root.reopen ? @tr("Remove from recents") : @tr("Close window"); glyph: @image-url("icons/material/navigation_close.svg");
                 activated => {root.action(root.selected, CardAction.close);}
             }
         }

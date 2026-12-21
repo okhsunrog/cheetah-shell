@@ -266,6 +266,7 @@ impl XdgShellHandler for Server {
         self.requests.request(crate::scheduler::Reason::Layout);
     }
     fn app_id_changed(&mut self, surface: ToplevelSurface) {
+        self.windows.dirty = true;
         self.configure_window(&surface);
         if surface.is_initial_configure_sent() {
             surface.send_pending_configure();

@@ -10,9 +10,27 @@ pub struct WindowId(pub u64);
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct TaskId(pub i32);
 
-#[derive(Clone, Debug)]
+/// Index into the immutable desktop entry catalog. Translation and filtering
+/// reorder only the launcher's index list. Never persist this session-local ID.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub struct AppKey(pub usize);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Recovery {
+    PreviousSession,
+    UnexpectedExit,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Reopen {
+    pub app: AppKey,
+    pub reason: Recovery,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum Content<W> {
     Window(WindowId, W),
+    Reopen(Reopen),
     Settings,
 }
 
@@ -22,10 +40,22 @@ pub struct Task<W> {
     pub content: Content<W>,
 }
 impl<W> Task<W> {
+    pub fn window_id(&self) -> Option<WindowId> {
+        match self.content {
+            Content::Window(id, _) => Some(id),
+            _ => None,
+        }
+    }
     pub fn surface(&self) -> Option<&W> {
         match &self.content {
             Content::Window(_, w) => Some(w),
-            Content::Settings => None,
+            Content::Settings | Content::Reopen(_) => None,
+        }
+    }
+    pub fn reopen(&self) -> Option<Reopen> {
+        match self.content {
+            Content::Reopen(item) => Some(item),
+            _ => None,
         }
     }
 }
@@ -42,6 +72,7 @@ pub struct WindowManager<W> {
     tasks: Vec<Task<W>>,
     next: i32,
     close: Option<TaskId>,
+    reopen: Option<TaskId>,
     pub lift: Lift,
 }
 impl<W> Default for WindowManager<W> {
@@ -50,6 +81,7 @@ impl<W> Default for WindowManager<W> {
             tasks: Vec::new(),
             next: 1,
             close: None,
+            reopen: None,
             lift: Lift::default(),
         }
     }
@@ -79,7 +111,9 @@ impl<W> WindowManager<W> {
         }
     }
     pub fn active(&self) -> Option<&Task<W>> {
-        self.tasks.get(self.lift.active_index()?)
+        self.tasks
+            .get(self.lift.active_index()?)
+            .filter(|t| t.reopen().is_none())
     }
     pub fn find_window(&self, mut pred: impl FnMut(&W) -> bool) -> Option<TaskId> {
         self.tasks
@@ -91,8 +125,28 @@ impl<W> WindowManager<W> {
         let Some(i) = self.index(id) else {
             return false;
         };
-        self.lift.open_app(i, now);
+        if self.tasks[i].reopen().is_some() {
+            self.reopen = Some(id);
+            self.lift.center_card(i, now);
+        } else {
+            self.lift.open_app(i, now);
+        }
         true
+    }
+    pub fn finish_deck(&mut self, now: Instant) {
+        let selecting = self.lift.arena().is_some();
+        self.lift.up(now);
+        if selecting
+            && let Some(i) = self.lift.app_target()
+            && let Some(t) = self.tasks.get(i)
+            && t.reopen().is_some()
+        {
+            self.activate(t.id, now);
+        }
+    }
+    pub fn take_reopen(&mut self) -> Option<(TaskId, Reopen)> {
+        let id = self.reopen.take()?;
+        Some((id, self.tasks.get(self.index(id)?)?.reopen()?))
     }
     pub fn show_settings(&mut self, now: Instant) {
         let index = self.settings_index().unwrap_or_else(|| {
@@ -128,11 +182,13 @@ impl<W> WindowManager<W> {
         let id = self.close.take().or(swipe)?;
         let i = self.index(id)?;
         match &self.tasks[i].content {
-            Content::Settings => {
-                self.tasks.remove(i);
-                self.lift
-                    .remap(self.tasks.len(), 0., |old| (old != i).then_some(old));
-                Some(Content::Settings)
+            Content::Settings | Content::Reopen(_) => {
+                let content = self.tasks.remove(i).content;
+                self.lift.remap(self.tasks.len(), 0., |old| {
+                    (old != i).then(|| old - usize::from(old > i))
+                });
+                self.guard_target();
+                Some(content)
             }
             window => Some(window.clone()),
         }
@@ -151,7 +207,7 @@ impl<W> WindowManager<W> {
     {
         let old_windows = self.tasks.iter().filter_map(|t| match t.content {
             Content::Window(id, _) => Some(id),
-            Content::Settings => None,
+            Content::Settings | Content::Reopen(_) => None,
         });
         if old_windows.eq(roots.iter().map(|(id, _)| *id)) {
             return false;
@@ -169,9 +225,63 @@ impl<W> WindowManager<W> {
                 content: Content::Window(window, surface),
             });
         }
+        next.extend(self.tasks.iter().filter(|t| t.surface().is_none()).cloned());
+        self.publish(next);
+        true
+    }
+
+    /// Saved cards are a suffix after live windows and before Settings.
+    /// Restoring one maps a new window with a fresh TaskId. The old card
+    /// never becomes a handle to a different surface.
+    pub fn set_reopen(&mut self, cards: &[Reopen]) -> bool
+    where
+        W: Clone,
+    {
+        if self
+            .tasks
+            .iter()
+            .filter_map(Task::reopen)
+            .eq(cards.iter().copied())
+        {
+            return false;
+        }
+        let mut next: Vec<_> = self
+            .tasks
+            .iter()
+            .filter(|t| t.surface().is_some())
+            .cloned()
+            .collect();
+        for &card in cards {
+            let id = self
+                .tasks
+                .iter()
+                .find(|t| t.reopen() == Some(card))
+                .map(|t| t.id)
+                .unwrap_or_else(|| self.allocate());
+            next.push(Task {
+                id,
+                content: Content::Reopen(card),
+            });
+        }
         if let Some(i) = self.settings_index() {
             next.push(self.tasks[i].clone());
         }
+        self.publish(next);
+        true
+    }
+
+    fn guard_target(&mut self) {
+        if self
+            .lift
+            .app_target()
+            .and_then(|i| self.tasks.get(i))
+            .is_some_and(|t| t.reopen().is_some())
+        {
+            self.lift.rest_at_home();
+        }
+    }
+
+    fn publish(&mut self, next: Vec<Task<W>>) {
         let locate = |i: usize| {
             let task = self.tasks.get(i)?;
             next.iter().position(|t| t.id == task.id)
@@ -183,7 +293,7 @@ impl<W> WindowManager<W> {
             .map_or(0., |(old, new)| new as f64 - old as f64);
         self.lift.remap(next.len(), shift, locate);
         self.tasks = next;
-        true
+        self.guard_target();
     }
 }
 
@@ -338,5 +448,56 @@ mod tests {
             prop_assert!(wm.lift.active_index().is_none_or(|i| i < wm.tasks().len()));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+    use std::time::Duration;
+    const SAVED: Reopen = Reopen {
+        app: AppKey(4),
+        reason: Recovery::PreviousSession,
+    };
+
+    #[test]
+    fn stored_tasks_never_autolaunch_on_boot_reorder_or_window_loss() {
+        let mut wm = WindowManager::<u8>::default();
+        assert!(wm.set_reopen(&[SAVED]));
+        assert_eq!(wm.view(), View::Home);
+        assert!(wm.take_reopen().is_none());
+        let id = wm.tasks()[0].id;
+        wm.sync(vec![(WindowId(1), 1)]);
+        assert_eq!(wm.index(id), Some(1));
+        wm.lift.reveal_app(0);
+        wm.sync(vec![]);
+        assert_eq!(wm.view(), View::Home);
+        assert!(wm.take_reopen().is_none());
+        wm.show_settings(Instant::now());
+        assert_eq!(wm.settings_index(), Some(1));
+        wm.request_close(id);
+        assert!(matches!(wm.take_close(), Some(Content::Reopen(SAVED))));
+        assert!(!wm.activate(id, Instant::now()));
+        assert_eq!(wm.settings_index(), Some(0));
+    }
+
+    #[test]
+    fn tapping_a_stored_card_issues_one_catalog_intent_and_does_not_activate_it() {
+        let mut wm = WindowManager::<u8>::default();
+        let t = Instant::now();
+        wm.set_reopen(&[SAVED]);
+        let old = wm.tasks()[0].id;
+        wm.lift.center_card(0, t);
+        wm.lift.animate(t + Duration::from_secs(1));
+        wm.lift.down(0.5, 0.4, 850., t + Duration::from_secs(2));
+        wm.finish_deck(t + Duration::from_millis(2100));
+        assert_eq!(wm.take_reopen(), Some((old, SAVED)));
+        assert!(wm.take_reopen().is_none());
+        assert!(wm.active().is_none());
+        wm.sync(vec![(WindowId(1), 1)]);
+        wm.set_reopen(&[]);
+        assert!(!wm.activate(old, t));
+        assert_eq!(wm.tasks().len(), 1);
+        assert_ne!(wm.tasks()[0].id, old);
     }
 }

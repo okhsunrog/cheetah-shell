@@ -16,7 +16,7 @@ of these figures and each allocation about 56 % of them.
 | Texture | Pixels | MiB | Contents |
 | --- | ---: | ---: | --- |
 | status | 679 × 336 | 0.87 | Clock, indicators and camera mask |
-| sprites | 3127 × 1652 | 19.71 | Home, wallpaper, card controls, gauges, banners, volume and slider sprites |
+| sprites | 3127 × 1834 | 21.88 | Home, wallpaper, card controls and recovery labels, gauges, banners, Back, power and volume |
 | drawer | 1440 × 2976 | 16.35 | Suggestions and application list |
 | shade | 1440 × 2976 | 16.35 | Quick settings or the wake cover |
 | settings | 1440 × 4620 | 25.38 | Settings including scroll overscan |
@@ -26,8 +26,8 @@ change above a stationary app rasterizes 228,144 target pixels instead of
 the former 14,471,756-pixel chrome texture. This is a ratio of target areas.
 It does not predict speed, physical memory traffic or power savings.
 
-After Home has appeared, status, sprites and drawer total 36.92 MiB.
-Opening the shade brings this to 53.27 MiB. All five total 78.65 MiB.
+After Home has appeared, status, sprites and drawer total 39.09 MiB.
+Opening the shade brings this to 55.44 MiB. All five total 80.82 MiB.
 The previous chrome and Settings textures together used 80.58 MiB.
 The first visit to a page can incur a texture allocation and a paint.
 
@@ -42,7 +42,11 @@ shade. Time also affects Home. Battery changes affect Settings. Redrawing
 card headers or memory gauges marks the sprites. Notification updates
 include the status icon. General shell actions still invalidate several
 slots conservatively. Closing Settings releases that texture. Other slots
-remain cached until their physical dimensions change.
+normally remain cached until their physical dimensions change. Under
+[memory pressure](0021-application-lifecycle.md#visibility-and-pressure),
+the shell can also drop targets absent from the displayed plan once the
+outstanding submission has finished. The first frame to use a dropped
+target paints it again.
 
 One pair of EGL handoffs covers all paints in a frame. The framebuffer
 uses a shared stencil and detaches the final color attachment before
@@ -69,6 +73,8 @@ target/debug/cheetahctl status 09:41 52
 target/debug/cheetahctl status 09:42 52
 target/debug/cheetahctl inspect textures
 target/debug/cheetahctl status system
+target/debug/cheetahctl pressure memory
+target/debug/cheetahctl inspect lifecycle
 ```
 
 The test socket can override time and battery percentage for the shell

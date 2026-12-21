@@ -43,6 +43,7 @@ mod language;
 mod launcher;
 mod layout;
 mod layout_transaction;
+mod lifecycle;
 mod runtime;
 mod session;
 mod settings;

@@ -34,6 +34,9 @@ or black. Losing the lock owner never restores desktop input.
 | Fact | Writer | Readers |
 | --- | --- | --- |
 | Task lifetime, ordering and navigation progress | [WindowManager](../src/wm.rs) and its lift | Layout, launch and focus resolution |
+| Launch, process, mapped roots and prior session entries | [Applications](../src/lifecycle.rs) | Launcher, recovery cards and memory policy |
+| Active launch grant | [Opening](../src/launcher.rs) while expanding or waiting | Wayland activation and window selection |
+| Rotation preference | [RotationMode](../src/display.rs) in ShellState | Both settings controls, preference writer and output geometry |
 | Requested, committed and fullscreen geometry | [LayoutTransaction](../src/layout_transaction.rs) | Layout waits and frame preparation |
 | Wake cover and panel blanking | [ShellState](../src/state.rs) screen transitions | Policy, power and service scheduling |
 | Authentication and protocol owner | [Lock](../src/server/lock.rs) | The shell has a read-only view of the same phase |
@@ -165,3 +168,8 @@ also tracks an epoch to invalidate obsolete work. In Cheetah the analogous
 boundary is the end of event delivery, followed by projection from one
 state. A service reply or model replacement must still be checked against
 the intent that created it. The inbox revision is one example.
+
+[Application lifetime](0021-application-lifecycle.md) applies this rule to
+mapping, focus, recovery and background clients. A window that can still
+be seen on the display remains visible to the client until presentation
+completes, even if navigation has already selected another application.

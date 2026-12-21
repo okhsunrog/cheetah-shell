@@ -51,7 +51,8 @@ grep -qx ready "$artifacts/pointer.log"
 # A uniquely named desktop entry launches a real Wayland client on the nested
 # socket. Settings actions use private test providers instead of host devices.
 mkdir -p "$runtime/apps/applications" "$runtime/bin"
-export XDG_DATA_HOME="$runtime/apps" XDG_CONFIG_HOME="$runtime/config-home"
+export XDG_DATA_HOME="$runtime/apps" XDG_CONFIG_HOME="$runtime/config-home" XDG_STATE_HOME="$runtime/state"
+unset CHEETAH_RESTORE_TASKS CHEETAH_SYSTEMD_RUN
 cat > "$runtime/apps/applications/org.cheetah.Probe.desktop" <<ENTRY
 [Desktop Entry]
 Type=Application
@@ -61,6 +62,8 @@ ENTRY
 cat > "$runtime/bin/launch-probe" <<PROBE
 #!/usr/bin/env bash
 echo "\$WAYLAND_DISPLAY" > "$runtime/launched-on"
+echo "\$\$" >> "$runtime/launch-pids"
+while [[ -e "$runtime/wait-for-window" ]]; do sleep .05; done
 exec "$target/debug/examples/frame-client"
 PROBE
 chmod +x "$runtime/bin/launch-probe"
@@ -81,7 +84,15 @@ kill -0 "$audio_pid" || { cat "$artifacts/audio.log" >&2; exit 1; }
 if [[ ${2:-} == system ]]; then
     export CHEETAH_COVER=1 CHEETAH_NOTIFICATIONS=1
 fi
-if [[ ${2:-} == playground ]]; then
+if [[ ${2:-} == lifecycle ]]; then
+    export CHEETAH_RESTORE_TASKS=1
+    history="$XDG_STATE_HOME/cheetah-shell/tasks-v1.json"
+    mkdir -p "$(dirname "$history")"
+    mkdir -p "$XDG_CONFIG_HOME/cheetah-shell"
+    echo org.cheetah.Probe > "$XDG_CONFIG_HOME/cheetah-shell/home-apps"
+    echo '{"desktop_ids":["org.cheetah.Probe","not-installed","org.cheetah.Probe"]}' >"$history"
+    "$target/debug/cheetah-shell" >"$artifacts/shell.log" 2>&1 &
+elif [[ ${2:-} == playground ]]; then
     CHEETAH_TRACE_FRAMES=1 "$target/debug/cheetah-shell" --playground --record-input "$runtime/trace.json" -- "$target/debug/examples/frame-client" --pair >"$artifacts/shell.log" 2>&1 &
 else
     "$target/debug/cheetah-shell" -- "$target/debug/examples/frame-client" --pair >"$artifacts/shell.log" 2>&1 &
@@ -164,6 +175,80 @@ if [[ ${2:-} == rotation ]]; then
     shade third
     await_frame unlocked tile 75,306
     echo 'Rotation lock survived a restart and both Slint controls agree.'
+    exit 0
+fi
+if [[ ${2:-} == lifecycle ]]; then
+    # The desktop entry and app_id deliberately differ. The launcher
+    # wrapper execs the client so it keeps the PID returned by spawn.
+    card() {
+        await_frame "$1-home" workspace 18,696
+        printf '%s\n' '200 787' press '200 510' release >&3
+        await_frame "$1-overview" pill 189,115
+        sleep .35
+        grim -o HEADLESS-1 "$artifacts/$1.png"
+    }
+    reopen() {
+        printf '%s\n' '200 355' press release >&3
+        await_frame "$1-live" blue 14,96
+        [[ $(wc -l < "$runtime/launch-pids") == "$2" ]]
+        jq -e '.desktop_ids==["org.cheetah.Probe"]' "$history"
+        sleep .25
+    }
+    card previous
+    [[ ! -e "$runtime/launch-pids" ]]
+    reopen first 1
+    first=$(tail -1 "$runtime/launch-pids")
+    [[ $first =~ ^[1-9][0-9]+$ && /proc/$first/exe -ef $target/debug/examples/frame-client ]]
+    kill -TERM "$first"
+    card stopped
+    [[ $(wc -l < "$runtime/launch-pids") == 1 ]]
+    reopen second 2
+    # End the session with a mapped app. The next shell must start on
+    # Home and offer the card without automatically running the entry.
+    swaymsg '[title="^Cheetah"] kill' >/dev/null
+    wait "$shell_pid"
+    shell_pid=
+    "$target/debug/cheetah-shell" >"$artifacts/restart.log" 2>&1 &
+    shell_pid=$!
+    card restarted
+    [[ $(wc -l < "$runtime/launch-pids") == 2 ]]
+    printf '%s\n' '200 385' press '200 85' release >&3
+    for ((i=0;i<100;i++)); do
+        jq -e '.desktop_ids==[]' "$history" >/dev/null && break
+        sleep .05
+    done
+    jq -e '.desktop_ids==[]' "$history"
+    # A launcher that maps after its waiting tile is dismissed cannot
+    # steal focus from Home. Tapping the same icon reuses the live window.
+    await_frame dismissed workspace 18,696
+    touch "$runtime/wait-for-window"
+    printf '%s\n' '49 198' press release >&3
+    for ((i=0;i<100;i++)); do
+        [[ $(wc -l < "$runtime/launch-pids") == 3 ]] && break
+        sleep .05
+    done
+    [[ $(wc -l < "$runtime/launch-pids") == 3 ]]
+    sleep .55
+    printf '%s\n' '200 350' press release >&3
+    await_frame cancelled workspace 18,696
+    rm "$runtime/wait-for-window"
+    for ((i=0;i<100;i++)); do
+        jq -e '.desktop_ids==["org.cheetah.Probe"]' "$history" >/dev/null && break
+        sleep .05
+    done
+    jq -e '.desktop_ids==["org.cheetah.Probe"]' "$history"
+    await_frame late workspace 18,696
+    printf '%s\n' '49 198' press release >&3
+    await_frame reused blue 14,96
+    [[ $(wc -l < "$runtime/launch-pids") == 3 ]]
+    printf '%s\n' '200 787' press '200 514' >&3
+    await_frame live-card pill 189,115
+    echo release >&3
+    sleep .4
+    printf '%s\n' '200 385' press '200 85' release >&3
+    await_frame closed workspace 18,696
+    jq -e '.desktop_ids==[]' "$history"
+    echo 'Manual reopen, abnormal exit, cold restart, cancellation, reuse and normal close verified.'
     exit 0
 fi
 if [[ ${2:-} == playground ]]; then

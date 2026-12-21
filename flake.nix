@@ -32,6 +32,7 @@
           patches = [
             ./patches/smithay-winit-keyboard.patch
             ./patches/smithay-winit-touch-coordinates.patch
+            ./patches/smithay-winit-exit.patch
             ./patches/smithay-touch-cancel.patch
             ./patches/smithay-session-lock-guard.patch
             ./patches/smithay-xdg-lifecycle.patch

@@ -90,6 +90,7 @@ export component GestureBar inherits Window {
     in property <bool> menu-pinned;
     in property <bool> menu-full;
     in property <bool> menu-inset;
+    in property <bool> menu-reopen;
     in property <bool> menu-edge;
     in property <length> pill-width;
     callback card-action(int, CardAction);
@@ -98,6 +99,7 @@ export component GestureBar inherits Window {
         headers: root.headers; selected: root.menu-task; pill-width: root.pill-width;
         pinnable: root.menu-pinnable; pinned: root.menu-pinned; full: root.menu-full;
         has-inset: root.menu-inset; edge: root.menu-edge;
+        reopen: root.menu-reopen;
         action(task, action) => {root.card-action(task,action);}
     }
     in property <length> page-h: 850px;
@@ -221,6 +223,20 @@ export component GestureBar inherits Window {
             commands: mod(index,2) == 0 ? "M 11 1 L 3 9 L 11 17" : "M 3 1 L 11 9 L 3 17";
             stroke: index >= 2 ? #123633 : #e1fff5; stroke-width: 3px;
             stroke-line-cap: round; stroke-line-join: round;
+        }
+    }
+    // Saved cards use generic labels. Their app identity is in the header.
+    for index in 2 : Rectangle {
+        x: index == 0 ? 216px : 460px; y: 473px; width: 236px; height: 50px;
+        Text {
+            x: 0; y: 0; width: parent.width; height: 22px;
+            color: #adc6bf; font-size: 13px; horizontal-alignment: center;
+            text: index == 0 ? @tr("Previous session") : @tr("App stopped unexpectedly");
+        }
+        Text {
+            x: 0; y: 22px; width: parent.width; height: 26px;
+            color: #acebd6; font-size: 16px; font-weight: 600; horizontal-alignment: center;
+            text: @tr("Tap to reopen");
         }
     }
     VolumePanel { x: max(root.page-w,240px) + 2px; y: 298px; width: 58px; height: 166px; }

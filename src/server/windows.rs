@@ -17,9 +17,20 @@ pub(super) struct Windows {
     ids: HashMap<WlSurface, WindowId>,
     last_id: u64,
     pub dirty: bool,
+    revision: u64,
     pub(super) dialogs: Dialogs,
 }
 impl Windows {
+    pub(super) fn root_id(&self, surface: &WlSurface) -> Option<WindowId> {
+        let root = self
+            .dialogs
+            .groups
+            .iter()
+            .find_map(|(root, children)| children.contains(surface).then_some(root))
+            .unwrap_or(surface);
+        self.ids.get(root).copied()
+    }
+
     pub fn contains(&self, surface: &WlSurface) -> bool {
         self.ids.contains_key(surface)
     }
@@ -120,6 +131,10 @@ pub fn window_stack(
 }
 
 impl Server {
+    pub fn topology_revision(&self) -> u64 {
+        self.windows.revision
+    }
+
     pub fn dialogs(&self) -> &Dialogs {
         &self.windows.dialogs
     }
@@ -150,6 +165,7 @@ impl Server {
             return false;
         }
         self.windows.dirty = false;
+        self.windows.revision = self.windows.revision.wrapping_add(1);
         let mapped: Vec<_> = self
             .xdg
             .toplevel_surfaces()

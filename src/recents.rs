@@ -70,6 +70,7 @@ pub struct Card {
     index: usize,
     pub app: Option<usize>,
     pub id: Option<String>,
+    pub reopen: bool,
     expanded: bool,
     edge: bool,
     pinned: bool,
@@ -149,13 +150,19 @@ pub fn update(input: &mut ShellState, ui: &mut ShellUi, panel: &Panel) -> bool {
         .skip(focus.saturating_sub(1))
     {
         let task = entry.id;
-        let id = match entry.surface() {
-            Some(s) => app_id(s).filter(|s| !s.trim().is_empty()),
-            None => Some(SETTINGS_ID.to_owned()),
+        let registered = entry
+            .reopen()
+            .map(|c| c.app)
+            .or_else(|| entry.window_id().and_then(|w| input.apps.owner(w)));
+        let id = match &entry.content {
+            crate::wm::Content::Window(_, s) => app_id(s).filter(|s| !s.trim().is_empty()),
+            crate::wm::Content::Settings => Some(SETTINGS_ID.to_owned()),
+            crate::wm::Content::Reopen(card) => Some(ui.apps[card.app.0].id.clone()),
         };
-        let app = id
-            .as_ref()
-            .and_then(|id| ui.apps.iter().position(|a| a.id.eq_ignore_ascii_case(id)));
+        let app = registered.map(|k| k.0).or_else(|| {
+            id.as_ref()
+                .and_then(|id| ui.apps.iter().position(|a| a.id.eq_ignore_ascii_case(id)))
+        });
         let edge = entry.surface().is_some_and(edge_to_edge);
         let pinned = app.is_some_and(|i| ui.pins.contains(&ui.apps[i].id));
         cards.push(Card {
@@ -163,6 +170,7 @@ pub fn update(input: &mut ShellState, ui: &mut ShellUi, panel: &Panel) -> bool {
             index,
             app,
             id,
+            reopen: entry.reopen().is_some(),
             edge,
             pinned,
             expanded: overlay.selected == Some(task),
@@ -205,8 +213,9 @@ pub fn update(input: &mut ShellState, ui: &mut ShellUi, panel: &Panel) -> bool {
             ui.bar.set_menu_pinned(card.pinned);
             ui.bar.set_menu_full(ui.pins.len() >= 5);
             ui.bar.set_menu_inset(inset);
+            ui.bar.set_menu_reopen(card.reopen);
             ui.bar.set_menu_edge(card.edge);
-            let rows = 1 + i32::from(inset) + i32::from(card.app.is_some());
+            let rows = 1 + i32::from(inset || card.reopen) + i32::from(card.app.is_some());
             let h = px(48. * f64::from(rows));
             let max_x = panel.app.loc.x + a.pw - width - px(6.);
             let max_y = panel.app.loc.y + a.ph - a.overview_shelf() - h - px(50.);

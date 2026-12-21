@@ -26,6 +26,7 @@ pub struct ShellState {
     pub cards: crate::recents::Overlay,
     pub light: Light,
     pub opening: Option<crate::launcher::Opening>,
+    pub apps: crate::lifecycle::Applications,
     pub wm: WindowManager<WlSurface>,
     pub shade: Sheet,
     pub drawer: Sheet,
@@ -66,6 +67,7 @@ impl ShellState {
             cards: Default::default(),
             light: Light::default(),
             opening: None,
+            apps: Default::default(),
             wm: Default::default(),
             shade: Sheet::default(),
             drawer: Sheet::default(),
@@ -101,6 +103,12 @@ impl ShellState {
             close: false,
         }
     }
+    pub fn launch_grant(&self) -> Option<&smithay::wayland::xdg_activation::XdgActivationToken> {
+        self.opening
+            .as_ref()
+            .and_then(crate::launcher::Opening::grant)
+    }
+
     pub fn shown(&self) -> Option<std::rc::Rc<crate::snapshot::SceneSnapshot>> {
         self.frames.as_ref()?.borrow().shown().cloned()
     }
@@ -180,11 +188,13 @@ impl ShellState {
                 || self
                     .opening
                     .as_ref()
-                    .is_some_and(|o| !o.expanded || !o.waiting()))
+                    .is_some_and(crate::launcher::Opening::animating))
     }
 
     pub fn settings_active(&self) -> bool {
-        self.wm.active().is_some_and(|t| t.surface().is_none())
+        self.wm
+            .active()
+            .is_some_and(|t| matches!(t.content, crate::wm::Content::Settings))
     }
     pub fn show_settings(&mut self, now: Instant) {
         self.drawer = Sheet::default();

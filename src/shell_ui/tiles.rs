@@ -137,6 +137,30 @@ impl crate::render::Textures for super::ShellUi {
     }
 }
 impl super::ShellUi {
+    /// Drop whole hidden targets, never a source in the published plan.
+    /// Return logical allocation bytes, not an estimate of physical RSS.
+    pub fn trim_hidden(&mut self, plan: Option<&Plan>) -> u64 {
+        let mut keep = [false; Tile::ALL.len()];
+        if let Some(plan) = plan {
+            for src in plan.sources() {
+                keep[Tile::source(self.atlas, src) as usize] = true;
+            }
+        }
+        let mut bytes = 0;
+        for tile in Tile::ALL {
+            let slot = &mut self.tiles.0[tile as usize];
+            if !keep[tile as usize]
+                && let Some(texture) = slot.texture.take()
+            {
+                use smithay::backend::renderer::Texture;
+                let size = texture.size();
+                bytes += size.w as u64 * size.h as u64 * 4;
+                slot.dirty = true;
+            }
+        }
+        bytes
+    }
+
     pub fn texture_report(&self) -> serde_json::Value {
         self.tiles.report(self.atlas)
     }

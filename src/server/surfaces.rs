@@ -90,6 +90,7 @@ impl CompositorHandler for Server {
                 // bufferless commit starts the next configure sequence.
                 top.with_pending_state(|s| {
                     s.states.unset(xdg_toplevel::State::Activated);
+                    s.states.unset(xdg_toplevel::State::Suspended);
                     s.states.unset(xdg_toplevel::State::Fullscreen);
                     s.states.unset(xdg_toplevel::State::Maximized);
                 });

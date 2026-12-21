@@ -1,90 +1,150 @@
+use crate::lifecycle::{
+    RunId,
+    scope::{Group, Runner},
+};
 use anyhow::{Context, Result};
 use freedesktop_desktop_entry as desktop;
+use smithay::wayland::xdg_activation::XdgActivationToken;
 use std::{
     collections::HashSet,
     ffi::OsStr,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    process::Command,
     sync::mpsc::{Receiver, TryRecvError},
     time::Instant,
 };
 
 pub struct Start {
-    result: Receiver<Result<u32>>,
+    result: Receiver<Result<Started>>,
+}
+
+#[derive(Debug)]
+pub struct Started {
+    pub pid: u32,
+    pub child: tokio::process::Child,
+    pub group: Option<Group>,
 }
 
 impl Start {
-    fn poll(&self) -> Result<Option<u32>> {
+    pub fn poll(&self) -> Result<Option<Started>> {
         match self.result.try_recv() {
-            Ok(pid) => pid.map(Some),
+            Ok(started) => started.map(Some),
             Err(TryRecvError::Empty) => Ok(None),
             Err(TryRecvError::Disconnected) => anyhow::bail!("launcher worker stopped"),
         }
     }
 }
 
+pub enum Origin {
+    /// Slint coordinates within the atlas.
+    Tile([f32; 3]),
+    /// Center of the actual published card, in work-area fractions.
+    Card([f64; 2]),
+}
+
+impl Origin {
+    pub fn card(frame: &crate::layout::ShellFrame, id: crate::wm::TaskId) -> Option<Self> {
+        let placement = frame.placements.iter().find(|p| p.task == id)?;
+        let rect = placement.bounds;
+        let center = |pos: i32, len: i32, origin: i32, extent: i32| {
+            ((f64::from(pos - origin) + f64::from(len) * 0.5) / f64::from(extent)).clamp(0., 1.)
+        };
+        Some(Self::Card([
+            center(rect.loc.x, rect.size.w, frame.work.loc.x, frame.work.size.w),
+            center(rect.loc.y, rect.size.h, frame.work.loc.y, frame.work.size.h),
+        ]))
+    }
+}
+
+/// Animation and focus intent only. Dismissing this does not abandon
+/// supervision of the process or reassign its eventual reply.
 pub struct Opening {
-    pub index: usize,
-    pub pid: Option<u32>,
-    start_request: Option<Start>,
+    pub run: RunId,
     pub start: Instant,
-    pub expanded: bool,
     pub origin: [f64; 2],
     pub size_dp: f64,
-    pub reveal: Option<Instant>,
+    phase: Phase,
+}
+
+// Re-selecting an existing run does not issue another token. Revealing
+// an already chosen window can never authorize a second focus change.
+enum Phase {
+    Expanding(Option<XdgActivationToken>),
+    Waiting(Option<XdgActivationToken>),
+    Revealing(Instant),
 }
 
 impl Opening {
     pub fn new(
-        tile: [f32; 3],
-        index: usize,
-        request: Start,
-        ui: &crate::shell_ui::ShellUi,
+        source: Origin,
+        run: RunId,
+        grant: Option<XdgActivationToken>,
+        a: crate::shell_ui::Atlas,
         drawer: f64,
         raised: i32,
     ) -> Self {
-        let a = ui.atlas;
-        let [x, y, size_dp] = tile.map(f64::from);
-        let y = y * a.scale;
-        let screen_y = if y >= f64::from(a.top) {
-            y - f64::from(a.top) + f64::from(a.ph - a.shelf()) * (1. - drawer) - f64::from(raised)
-        } else {
-            y - 208. * a.scale + f64::from(a.pins_top())
+        let (origin, size_dp) = match source {
+            Origin::Card(center) => (center, 42.),
+            Origin::Tile(tile) => {
+                let [x, y, size_dp] = tile.map(f64::from);
+                let y = y * a.scale;
+                let screen_y = if y >= f64::from(a.top) {
+                    y - f64::from(a.top) + f64::from(a.ph - a.shelf()) * (1. - drawer)
+                        - f64::from(raised)
+                } else {
+                    y - 208. * a.scale + f64::from(a.pins_top())
+                };
+                (
+                    [x * a.scale / f64::from(a.pw), screen_y / f64::from(a.ph)],
+                    size_dp,
+                )
+            }
         };
         Self {
             start: Instant::now(),
-            expanded: false,
-            index,
-            pid: None,
-            start_request: Some(request),
+            run,
             size_dp,
-            origin: [x * a.scale / f64::from(a.pw), screen_y / f64::from(a.ph)],
-            reveal: None,
+            origin,
+            phase: Phase::Expanding(grant),
         }
-    }
-
-    /// A late reply belongs only to this launch. Dismissing its tile drops
-    /// the receiver without closing the application.
-    pub fn update_start(&mut self) -> Result<bool> {
-        if let Some(request) = &self.start_request
-            && let Some(pid) = request.poll()?
-        {
-            self.pid = Some(pid);
-            self.start_request = None;
-            return Ok(true);
-        }
-        Ok(false)
     }
 
     pub fn deadline(&self) -> Instant {
-        self.start + std::time::Duration::from_secs(8)
+        self.start + crate::lifecycle::LAUNCH_TIMEOUT
     }
     pub fn waiting(&self) -> bool {
-        self.reveal.is_none()
+        self.revealed_at().is_none()
     }
     pub fn expanding(&self) -> bool {
-        self.start.elapsed() < cheetah_look::LAUNCH_EXPAND
+        matches!(self.phase, Phase::Expanding(_))
+    }
+    pub fn animating(&self) -> bool {
+        !matches!(self.phase, Phase::Waiting(_))
+    }
+    pub fn grant(&self) -> Option<&XdgActivationToken> {
+        match &self.phase {
+            Phase::Expanding(grant) | Phase::Waiting(grant) => grant.as_ref(),
+            Phase::Revealing(_) => None,
+        }
+    }
+    pub fn finish_expansion(&mut self, now: Instant) -> bool {
+        if let Phase::Expanding(grant) = &mut self.phase
+            && now.saturating_duration_since(self.start) >= cheetah_look::LAUNCH_EXPAND
+        {
+            self.phase = Phase::Waiting(grant.take());
+            return true;
+        }
+        false
+    }
+    pub fn reveal(&mut self, now: Instant) {
+        debug_assert!(matches!(self.phase, Phase::Waiting(_)));
+        self.phase = Phase::Revealing(now);
+    }
+    pub fn revealed_at(&self) -> Option<Instant> {
+        match self.phase {
+            Phase::Revealing(t) => Some(t),
+            _ => None,
+        }
     }
 }
 
@@ -180,28 +240,18 @@ impl App {
         services: &crate::services::Services,
         socket: &OsStr,
         token: &str,
+        runner: Runner,
     ) -> Start {
         let app = self.clone();
         let socket = socket.to_owned();
         let token = token.to_owned();
-        let result = services.request(|_| async move {
-            let cmd = app.command(&socket, &token).await?;
-            let mut child = crate::services::spawn_process(cmd, false)
-                .await
-                .with_context(|| format!("launch {}", app.name))?;
-            let id = child.id().context("missing application PID")?;
-            tokio::spawn(async move {
-                if let Err(e) = child.wait().await {
-                    tracing::warn!(%e, id, "reap application");
-                }
-            });
-            Ok(id)
-        });
+        let result = services.request(|_| async move { app.spawn(&socket, &token, runner).await });
         Start { result }
     }
 
-    async fn command(&self, socket: &OsStr, token: &str) -> Result<Command> {
-        let mut cmd = Command::new(self.argv.first().context("missing application command")?);
+    async fn spawn(&self, socket: &OsStr, token: &str, runner: Runner) -> Result<Started> {
+        let program = self.argv.first().context("missing application command")?;
+        let (mut cmd, scope) = runner.command(program.as_ref()).await;
         // A running desktop instance accepts launches over its profile socket,
         // even when WAYLAND_DISPLAY points to our nested compositor.
         let executable = Path::new(&self.argv[0]).file_name().and_then(OsStr::to_str);
@@ -242,7 +292,15 @@ impl App {
         if let Some(dir) = &self.directory {
             cmd.current_dir(dir);
         }
-        Ok(cmd)
+        let child = crate::services::spawn_process(cmd, false)
+            .await
+            .with_context(|| format!("launch {}", self.name))?;
+        let pid = child.id().context("missing application PID")?;
+        let group = match scope {
+            Some(name) => Group::observe(pid, &name).await,
+            None => None,
+        };
+        Ok(Started { pid, child, group })
     }
 }
 
@@ -267,7 +325,12 @@ mod tests {
                 icon: None,
                 russian_name: None,
             };
-            let start = app.launch(&services, "private-test".as_ref(), "test-token");
+            let start = app.launch(
+                &services,
+                "private-test".as_ref(),
+                "test-token",
+                Runner::default(),
+            );
             events.dispatch(Duration::from_secs(5), &mut shell).unwrap();
             let result = start.poll();
             assert_eq!(matches!(result, Ok(Some(_))), success, "{result:?}");

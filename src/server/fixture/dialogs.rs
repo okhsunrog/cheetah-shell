@@ -13,6 +13,23 @@ struct Dialog {
     dialog: XdgDialogV1,
 }
 
+#[test]
+fn a_dialog_and_its_parent_suspend_together() {
+    let mut f = Fixture::new();
+    f.map_fullscreen();
+    let _dialog = f.dialog(false);
+    let id = f.submit();
+    assert!(f.server.frames.borrow_mut().complete(id));
+    f.publish_visibility();
+    f.client.suspended.clear();
+    f.input.toggle_screen_power();
+    f.publish_visibility();
+    assert_eq!(f.client.suspended, [true, true]);
+    f.input.toggle_screen_power();
+    f.publish_visibility();
+    assert_eq!(f.client.suspended, [true, true, false, false]);
+}
+
 impl Fixture {
     fn dialog(&mut self, modal: bool) -> Dialog {
         self.sync();

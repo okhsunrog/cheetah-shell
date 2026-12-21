@@ -19,7 +19,6 @@ pub struct Session {
     wake: preferences::Toggle,
     placement: preferences::Toggle,
     installed: Option<std::sync::Arc<std::collections::HashSet<String>>>,
-    launch_token: Option<smithay::wayland::xdg_activation::XdgActivationToken>,
     controls: controls::Controls,
     wifi: crate::wifi::Controller,
     power: crate::battery::Controller,
@@ -55,7 +54,6 @@ impl Session {
         let change = self.deliver(ui, input, now);
         let mut dirty = change == Change::Shell;
         dirty |= self.apply_preferences(services, ui, input);
-        self.revoke_launch(input, activation);
         dirty |= self.apply_actions(
             ui,
             input,
@@ -64,7 +62,7 @@ impl Session {
             services,
             input.motion_time(now),
         );
-        dirty |= self.finish_launch(ui, input, activation, now);
+        dirty |= self.finish_launch(ui, input, now);
 
         let visible = input.settings_active()
             && input.policy().view().is_some()

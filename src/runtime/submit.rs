@@ -107,6 +107,7 @@ impl Compositor {
             assert!(self.frames.borrow_mut().complete(id));
             self.sync_layer_focus();
             self.bar.access.update(&self.shell);
+            self.sync_visibility(false);
             self.server.update_inhibitors();
         }
         if locked {

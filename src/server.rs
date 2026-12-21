@@ -1,6 +1,7 @@
 //! Smithay protocol state for one display. The outer runtime owns the
 //! event loops. Only the seat adapter applies keyboard and selection focus.
 mod activation;
+mod activity;
 mod buffers;
 mod clients;
 pub(crate) mod layers;
@@ -12,6 +13,7 @@ mod windows;
 mod xdg;
 
 use crate::panel::Panel;
+pub use activation::Activation;
 use buffers::Buffers;
 use clients::Role;
 pub use lock::{Lock, LockView};

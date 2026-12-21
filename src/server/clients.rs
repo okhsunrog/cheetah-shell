@@ -32,6 +32,7 @@ pub(super) enum Role {
 
 pub(super) struct ClientState {
     role: Role,
+    connected: std::time::Instant,
     pub compositor: CompositorClientState,
 }
 
@@ -64,6 +65,7 @@ impl Role {
             socket,
             Arc::new(ClientState {
                 role: self,
+                connected: std::time::Instant::now(),
                 compositor: Default::default(),
             }),
         )?;
@@ -78,6 +80,21 @@ impl Role {
 }
 
 impl Server {
+    /// Only the kernel's connection credentials can associate a directly
+    /// launched child with its own windows. Helpers have separate roles.
+    pub fn application_peer(
+        &self,
+        surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+    ) -> Option<(u32, std::time::Instant)> {
+        use smithay::reexports::wayland_server::Resource;
+        let client = surface.client()?;
+        if !Role::desktop(&client) {
+            return None;
+        }
+        let pid = u32::try_from(client.get_credentials(&self.dh).ok()?.pid).ok()?;
+        Some((pid, client.get_data::<ClientState>()?.connected))
+    }
+
     pub fn accept(&mut self, listener: &ListeningSocket) -> io::Result<()> {
         while let Some(stream) = listener.accept()? {
             Role::Desktop.insert(&mut self.dh, stream)?;

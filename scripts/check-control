@@ -12,7 +12,9 @@ export XDG_RUNTIME_DIR="$runtime" XDG_CONFIG_HOME="$runtime/config"
 unset WAYLAND_DISPLAY DISPLAY WAYLAND_SOCKET
 "$target/cheetah-shell" --test-mode -- "$target/examples/frame-client" --pair >"$artifacts/session.log" 2>&1 &
 pid=$!
+nested=
 cleanup(){
+    if [[ -n $nested ]]; then kill "$nested" 2>/dev/null || true; wait "$nested" || true; fi
     if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" || true; fi
     rm -rf "$runtime"
 }
@@ -110,6 +112,7 @@ ctl touch up 0
 ctl inspect gesture | jq -e '.state == "completed" and .winner == "overview-hold"'
 ctl advance 1000ms
 ctl inspect | jq -e '.focus.active == null and .lift == 1'
+ctl inspect lifecycle | jq -e '(.tasks|length)==2 and (.tasks|all(.state=="visible"))'
 ctl record stop "$artifacts/overview-input.json"
 jq -e '.version == 1 and .tasks == 2 and .tuning[0] == 130 and .duration_us == 1210000
     and (any(.samples[]; .us == 60000 and (.event|type) == "object" and .event.move != null))' "$artifacts/overview-input.json"
@@ -164,6 +167,29 @@ ctl inspect textures | jq -e '.settings.resident|not'
 ctl scene settings
 ctl advance 1000ms | jq -e --argjson old "$settings" '.settings and .focus.task_id != $old'
 if ctl activate "$settings" 2>/dev/null; then exit 1; fi
+# Warm the cache, then put both the live client and Settings in the
+# background. The standalone server never reclaims from client processes.
+ctl scene shade
+ctl advance 1000ms
+ctl scene home
+ctl advance 1000ms
+ctl inspect lifecycle | jq -e 'any(.tasks[]; .state=="background") and .runs==0'
+ctl advance 31000ms
+ctl inspect lifecycle | jq -e 'any(.tasks[]; .state=="idle")'
+ctl inspect textures > "$artifacts/before-pressure.json"
+ctl pressure memory
+ctl inspect textures | jq -e --slurpfile old "$artifacts/before-pressure.json" '
+    $old[0].settings.resident and $old[0].shade.resident and
+    (.settings.resident|not) and (.shade.resident|not) and
+    .status.resident and .drawer.resident and .sprites.resident'
+ctl inspect lifecycle | jq -e '.memory.events==1 and .memory.evicted_texture_bytes>0 and .memory.reclaim_requested_bytes==0'
+ctl scene settings
+ctl advance 1000ms
+ctl inspect textures | jq -e --slurpfile old "$artifacts/before-pressure.json" '
+    .settings.resident and .settings.paints>$old[0].settings.paints'
+ctl activate "$second"
+ctl advance 1000ms
+ctl inspect lifecycle | jq -e --argjson live "$second" 'any(.tasks[]; .id==$live and .state=="foreground")'
 ctl resume | jq -e '.paused == false'
 ctl quit
 wait "$pid"
@@ -220,3 +246,31 @@ ctl quit
 wait "$pid"
 pid=
 [[ $(grep -c 'layout deadline reached' "$artifacts/stall.log") == 1 ]]
+
+# An independent nested shell has no parent-process guard. Losing the
+# Wayland display must terminate its event loop even without an XDG close.
+"$target/cheetah-shell" --test-mode >"$artifacts/outer.log" 2>&1 &
+pid=$!
+for _ in {1..200}; do
+    [[ -S $runtime/cheetah-test.sock && -S $runtime/cheetah-shell-0 ]] && break
+    kill -0 "$pid"
+    sleep .05
+done
+WAYLAND_DISPLAY=cheetah-shell-0 "$target/cheetah-shell" >"$artifacts/nested.log" 2>&1 &
+nested=$!
+for _ in {1..200}; do
+    if ctl inspect | jq -e '.tasks==1' >/dev/null; then break; fi
+    kill -0 "$nested"
+    sleep .05
+done
+ctl inspect | jq -e '.tasks==1'
+ctl quit
+wait "$pid"
+pid=
+for _ in {1..100}; do
+    kill -0 "$nested" 2>/dev/null || break
+    sleep .05
+done
+if kill -0 "$nested" 2>/dev/null; then echo 'Nested shell outlived its display' >&2; exit 1; fi
+wait "$nested"
+nested=

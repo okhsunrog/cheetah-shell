@@ -27,7 +27,12 @@ struct Press {
 struct Pending {
     surface: WlSurface,
     created: Instant,
-    external: bool,
+    external: Option<XdgActivationToken>,
+}
+
+pub enum Activation {
+    Client(TaskId),
+    Launch(TaskId),
 }
 
 #[derive(Default)]
@@ -62,7 +67,13 @@ impl Server {
         self.policy.press = None;
         self.activation
             .retain_tokens(|_, data| !all && data.client_id.is_none());
-        if all || self.policy.pending.as_ref().is_some_and(|p| !p.external) {
+        if all
+            || self
+                .policy
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.external.is_none())
+        {
             self.policy.pending = None;
         }
     }
@@ -83,9 +94,24 @@ impl Server {
             .retain_tokens(|_, data| data.timestamp.elapsed() < LIFETIME);
     }
 
-    pub fn take_activation(&mut self, wm: &WindowManager<WlSurface>) -> Option<TaskId> {
+    /// Keep the protocol registry in step with the launch that is still
+    /// waiting for a window. Regular client tokens follow seat policy.
+    pub fn sync_launch_grant(&mut self, grant: Option<&XdgActivationToken>) {
+        self.activation
+            .retain_tokens(|token, data| data.client_id.is_some() || Some(token) == grant);
+    }
+
+    pub fn take_activation(
+        &mut self,
+        wm: &WindowManager<WlSurface>,
+        grant: Option<&XdgActivationToken>,
+    ) -> Option<Activation> {
         let request = self.policy.pending.take()?;
-        if self.lock.held() || !request.surface.is_alive() || request.created.elapsed() >= LIFETIME
+        let external = request.external.is_some();
+        if request.external.as_ref().is_some_and(|t| Some(t) != grant)
+            || self.lock.held()
+            || !request.surface.is_alive()
+            || request.created.elapsed() >= LIFETIME
         {
             return None;
         }
@@ -101,7 +127,11 @@ impl Server {
             // recipient explicitly revokes this request, even on surface reuse.
             self.policy.pending = Some(request);
         }
-        task
+        task.map(if external {
+            Activation::Launch
+        } else {
+            Activation::Client
+        })
     }
 }
 
@@ -155,7 +185,7 @@ impl XdgActivationHandler for Server {
         self.policy.pending = Some(Pending {
             surface,
             created: data.timestamp,
-            external: data.client_id.is_none(),
+            external: data.client_id.is_none().then_some(token),
         });
         self.requests.request(Reason::Layout);
     }

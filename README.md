@@ -3,6 +3,7 @@
 A Smithay compositor for the Pixel 7 Pro. The native session drives the DSI panel and libinput devices through libseat. The same Slint home screen, shade, status bar and live Wayland cards run inside a desktop window for development.
 
 [Scene policy and ownership](docs/0020-scene-policy.md) maps each decision to its writer, the displayed frame and the checks a new layer needs.
+[Application lifecycle](docs/0021-application-lifecycle.md) covers foreground and background windows, pressure handling and manual reopening.
 [Architecture decision](docs/0005-shell-boundaries.md) — Smithay and the built-in Slint UI share one process. The compositor owns Overview, including card headers and menus. Blocking service calls run outside the frame loop.
 [Compositor rework and acceptance](docs/0014-compositor-completion.md) tracks the integration checks and the separate on-device checklist.
 [Architecture review](docs/0019-compositor-review.md) follows an interaction through the new code and ranks the remaining risks.
@@ -36,6 +37,8 @@ Home shows the clock, wallpaper and your shortcuts. Pull up on the workspace or 
 All Apps reads installed XDG desktop entries. Tap an icon to launch it on the private Wayland display. Tap Search to filter by name using Squeekboard on the phone or the host keyboard on the desktop, or browse pages with a sideways swipe or the page arrows. Press and hold an icon, then release to pin or unpin it. The home row holds five shortcuts and remembers them across restarts. The separate suggestions row prioritizes apps launched in this session.
 
 On a new launch the tile grows from its location into the work area. Its icon pulses until the first mapped window and fades into the live content. Tap to dismiss the waiting screen. A window that is already open returns directly from the deck.
+
+If a shell-launched app exits unexpectedly, its last card can offer **Tap to reopen**. On the phone, recents can also show apps from the previous session. Tap a saved card to start the installed app again, or swipe it away to forget it. These cards contain no screenshot or document data. The app decides which of its documents or tabs to restore.
 
 The native Google Chrome and VS Code launchers use Wayland and keep separate persistent user data under `$XDG_DATA_HOME/cheetah-shell/profiles/<socket>/` (default base `~/.local/share`). This lets them run alongside a desktop instance.
 
@@ -188,6 +191,10 @@ must also accept the buffer and plane configuration.
 The scene shortcuts operate on the first task. Changing scenes or rotating
 cancels the current input sequence.
 
+`inspect lifecycle` shows task activity and memory counters. In test mode
+`pressure memory` discards hidden shell textures and leaves applications
+alone. A visible card or a window about to be displayed cannot be idle.
+
 The virtual display starts at 1440 × 3120 upright and 3120 × 1440 in
 landscape. `mode 1080x2340` draws for the smaller panel mode and
 `mode 1440x3120` returns. The shell lays out again as after a resolution
@@ -223,6 +230,9 @@ menu carry the task ID. Only geometry and spring calculations use positions.
 - A `TaskId` belongs to a card and survives changes to its position.
   Closing and reopening Settings yields a new ID. IDs are local to the
   running compositor. Two windows with the same app ID have distinct IDs.
+- A `RunId` belongs to one launcher request. A process can have several
+  windows and can outlive its animation. A saved card has its own task ID.
+  Opening it produces a fresh live task only after the new window maps.
 - The view is derived from the current navigation state. During motion
   there may be no interactive task. The seat still determines actual
   keyboard focus, including dialogs, popup grabs and session lock.
@@ -233,6 +243,15 @@ Pass an entry's `id` to `cheetahctl activate ID` or `cheetahctl close ID`.
 If the clock is paused, advance it to settle the transition. A successful
 close request allows a Wayland client to prompt, defer or decline. Query
 the list again to observe actual removal. A stale ID is rejected.
+
+The NixOS module enables `services.cheetah-shell.restoreTasks` and
+`services.cheetah-shell.appScopes` by default. History holds at most
+twelve desktop IDs in `$XDG_STATE_HOME/cheetah-shell/tasks-v1.json`
+(default base `~/.local/state`). The launcher starts no apps from this
+file at login. Hidden windows receive an xdg-shell suspension hint where
+supported. Under memory pressure the compositor releases unused textures
+and can ask the kernel to reclaim cold file cache from an idle application
+in its own user scope. See [the lifecycle policy](docs/0021-application-lifecycle.md).
 
 ## Input ownership and focus
 

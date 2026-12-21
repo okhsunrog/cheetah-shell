@@ -1,7 +1,6 @@
 //! Resolve UI actions against the current task and service state.
 use super::Session;
 use crate::{
-    server::app_id,
     services::{Services, preferences::Edit},
     shell_ui::{Action, CardAction, LaunchNotice, Preferences, ShellUi},
     state::ShellState,
@@ -49,6 +48,11 @@ impl Session {
                     }
                 }
                 CardAction::Close => input.wm.request_close(task),
+                CardAction::Reopen => {
+                    if card.reopen {
+                        input.wm.activate(task, motion_now);
+                    }
+                }
                 CardAction::Menu => {}
             }
         }
@@ -71,7 +75,22 @@ impl Session {
         services: &Services,
         motion_now: Instant,
     ) -> bool {
-        let actions = std::mem::take(&mut *ui.actions.borrow_mut());
+        let mut actions = std::mem::take(&mut *ui.actions.borrow_mut());
+        if let Some((id, item)) = input.wm.take_reopen()
+            && input.playground.is_none()
+            && input.policy().scope() == crate::policy::Scope::Workspace
+            && input.opening.is_none()
+            && let Some(shown) = input.shown()
+            && let Some(origin) = shown
+                .shell
+                .as_ref()
+                .and_then(|f| crate::launcher::Origin::card(f, id))
+        {
+            // Re-enter through the normal launcher. Never execute data from
+            // the history file, or restore merely because a card moved.
+            let tile = ui.tile(item.app.0);
+            actions.push(Action::Launch(tile, origin));
+        }
         let changed = !actions.is_empty();
         for action in actions {
             if input.playground.is_some()
@@ -130,23 +149,29 @@ impl Session {
                     if app.id == crate::launcher::SETTINGS_ID {
                         input.show_settings(motion_now);
                         ui.launched(i);
-                    } else if let Some(task) = input
-                        .wm
-                        .find_window(|s| app_id(s).as_ref() == Some(&app.id))
+                    } else if let Some(task) =
+                        input.apps.task_for(&input.wm, crate::wm::AppKey(i), app)
                     {
                         ui.launched(i);
                         input.drawer = Default::default();
                         input.wm.activate(task, motion_now);
                         ui.bar.set_launch_notice(LaunchNotice::None);
                     } else if input.playground.is_none() && input.opening.is_none() {
-                        let token = activation.create_external_token(None).0.clone();
-                        let start = app.launch(services, socket, token.as_str());
-                        self.launch_token = Some(token);
+                        let key = crate::wm::AppKey(i);
+                        let (run, grant) = if let Some(pending) =
+                            input.apps.pending(key, Instant::now())
+                        {
+                            (pending, None)
+                        } else {
+                            let token = activation.create_external_token(None).0.clone();
+                            let run = input.apps.start(key, app, services, socket, token.as_str());
+                            (run, Some(token))
+                        };
                         input.opening = Some(crate::launcher::Opening::new(
                             origin,
-                            i,
-                            start,
-                            ui,
+                            run,
+                            grant,
+                            ui.atlas,
                             input.drawer.position,
                             ui.atlas.raised(&input.wm.lift, input.drawer.position),
                         ));

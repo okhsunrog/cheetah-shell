@@ -1,4 +1,5 @@
 //! Lifetime and ordering of the single-output compositor.
+mod applications;
 mod events;
 mod frame;
 mod locker;
@@ -21,7 +22,7 @@ use output::OutputState;
 use slint::ComponentHandle as _;
 use smithay::reexports::{
     calloop::{EventLoop, Interest, Mode, PostAction, generic::Generic},
-    wayland_server::{Display, DisplayHandle, ListeningSocket},
+    wayland_server::{Display, ListeningSocket},
     winit::{dpi::PhysicalSize, window::Window},
 };
 use std::{
@@ -49,7 +50,6 @@ pub struct Compositor {
     protocol_events: EventLoop<'static, Server>,
     listener: ListeningSocket,
     socket: OsString,
-    dh: DisplayHandle,
     display: Display<Server>,
     server: Server,
     shell: ShellState,
@@ -106,7 +106,7 @@ impl Compositor {
         let handle = events.handle();
         let services = crate::services::Services::new(&handle)?;
         let locker = locker::Locker::new(native, &handle, &services)?;
-        let monitor = crate::monitor::Monitor::start(&handle, &services)?;
+        let monitor = crate::monitor::Monitor::start(&handle, &services, native)?;
         let frames = presentation::DisplayedScene::default();
         let mut backend = if test_mode {
             backend::Backend::headless(matches!(
@@ -244,6 +244,9 @@ impl Compositor {
         tracing::info!(?rotation_mode, "restored rotation preference");
         shell.frames = Some(frames.clone());
         shell.lock = server.lock.view();
+        if !playground {
+            shell.apps.init(&mut shell.wm, &bar.apps, native);
+        }
         if playground {
             let mut session = input::Playground::new(Instant::now());
             if record_input.is_some() {
@@ -275,7 +278,6 @@ impl Compositor {
             protocol_events,
             listener,
             socket,
-            dh,
             display,
             server,
             shell,

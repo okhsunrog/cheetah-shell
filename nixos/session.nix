@@ -11,6 +11,16 @@ in {
     enable = lib.mkEnableOption "the Cheetah Wayland session on tty1";
     user = lib.mkOption { type = lib.types.str; description = "Local user that owns the session."; };
     package = lib.mkOption { type = lib.types.package; description = "Cheetah shell package."; };
+    appScopes = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Launch applications in per-session user scopes for targeted file cache reclaim and cleanup on logout.";
+    };
+    restoreTasks = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Keep launchable desktop entry IDs for manual reopening after session restart.";
+    };
     locker = lib.mkOption {
       type = lib.types.nullOr lib.types.path;
       default = null;
@@ -48,6 +58,8 @@ in {
       conflicts = [ "getty@tty1.service" "phosh.service" ];
       environment = {
         LIBSEAT_BACKEND = "logind";
+        CHEETAH_SYSTEMD_RUN = lib.mkIf cfg.appScopes "${pkgs.systemd}/bin/systemd-run";
+        CHEETAH_RESTORE_TASKS = if cfg.restoreTasks then "1" else "0";
         CHEETAH_LOCKER = lib.mkIf (cfg.locker != null) (toString cfg.locker);
         CHEETAH_LAYER_CLIENTS = lib.mkIf (cfg.layerClients != []) (lib.concatMapStringsSep ":" toString cfg.layerClients);
         XDG_SESSION_TYPE = "wayland";

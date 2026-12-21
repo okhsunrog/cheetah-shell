@@ -179,6 +179,17 @@ impl Lift {
         self.grab = None;
         self.settle(Destination::Home, self.row.round(), [0.; 2], now);
     }
+    /// History is inert. Creating the first saved card or removing the only
+    /// live window must not look like the user chose to open an application.
+    pub fn rest_at_home(&mut self) {
+        self.go_home(Instant::now());
+        self.row = self.row_spring.target;
+        self.progress = Destination::Home.progress();
+        self.tick = None;
+    }
+    pub fn app_target(&self) -> Option<usize> {
+        (self.mode == Destination::App).then_some(self.row_spring.target as usize)
+    }
     pub fn workspace_opacity(&self) -> f64 {
         let t = (self.progress / 0.85).clamp(0., 1.);
         t * t * (3. - 2. * t)

@@ -255,7 +255,7 @@ impl Control {
             ["inspect"]
             | [
                 "inspect",
-                "focus" | "tasks" | "scene" | "textures" | "gesture" | "surfaces",
+                "focus" | "tasks" | "scene" | "textures" | "gesture" | "surfaces" | "lifecycle",
             ] => {}
             ["overlay", mode] => {
                 input.playground.as_mut().unwrap().overlay = super::diagnostics::Mode::parse(mode)?
@@ -282,6 +282,9 @@ impl Control {
                 .set(name, value.parse()?)
                 .map_err(anyhow::Error::msg)?,
             ["status", "system"] => ui.test_status(None),
+            ["pressure", "memory"] => {
+                input.updates.pressure = Some(crate::lifecycle::Pressure::Critical)
+            }
             ["status", clock, battery] => {
                 let time = chrono::NaiveTime::parse_from_str(clock, "%H:%M")?;
                 let battery = battery.parse::<i32>()?;
@@ -567,12 +570,23 @@ impl Control {
         } else if request
             .command
             .split_ascii_whitespace()
+            .eq(["inspect", "lifecycle"])
+        {
+            input
+                .apps
+                .inspect(&input.wm, &ui.apps, input.motion_time(Instant::now()))
+        } else if request
+            .command
+            .split_ascii_whitespace()
             .eq(["inspect", "tasks"])
         {
             let tasks:Vec<_>=input.wm.tasks().iter().map(|task|{
                     match &task.content{
                         Content::Window(window,surface)=>serde_json::json!({
                             "id":task.id.0, "window_id":window.0, "app_id":crate::server::app_id(surface), "kind":"wayland"
+                        }),
+                        Content::Reopen(item)=>serde_json::json!({
+                            "id":task.id.0,"window_id":null,"app_id":ui.apps[item.app.0].id,"kind":"reopen"
                         }),
                         Content::Settings=>serde_json::json!({
                             "id":task.id.0,"window_id":null,"app_id":crate::launcher::SETTINGS_ID,"kind":"settings"

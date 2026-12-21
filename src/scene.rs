@@ -165,7 +165,7 @@ impl Plan {
                 Plane::LowerLayers => plan.steps.push(Paint::LowerLayers),
                 Plane::Applications => plan.steps.push(Paint::Windows),
                 Plane::Settings => plan.settings(layout),
-                Plane::Cards => plan.cards(layout, windows, blur),
+                Plane::Cards => plan.cards(layout, blur),
                 Plane::Drawer => {
                     if layout.drawer.size.h > 0 {
                         let dst = layout.drawer;
@@ -288,13 +288,43 @@ impl Plan {
         }
     }
 
-    fn cards<S>(&mut self, layout: &ShellFrame, windows: &[Window<S>], blur: f64) {
+    fn cards(&mut self, layout: &ShellFrame, blur: f64) {
         let panel = self.panel;
         let a = layout.atlas;
         let px = |dp: f64| (dp * a.scale).round() as i32;
-        // Mask the perimeter of each live tree using the cached backdrop.
+        // A saved task never reuses a client buffer, title or screenshot.
+        for placement in &layout.placements {
+            let crate::wm::Content::Reopen(item) = placement.content else {
+                continue;
+            };
+            let card = placement.bounds;
+            let Some(clipped) = card.intersection(panel.app) else {
+                continue;
+            };
+            self.steps
+                .push(Paint::Solid(clipped, [0.075, 0.159, 0.18, 1.]));
+            let x = match item.reason {
+                crate::wm::Recovery::PreviousSession => 216.,
+                crate::wm::Recovery::UnexpectedExit => 460.,
+            };
+            let w = px(236.).min(card.size.w);
+            let h = px(50.).min(card.size.h);
+            let dst = rect(
+                card.loc.x + (card.size.w - w) / 2,
+                card.loc.y + (card.size.h - h) / 2,
+                w,
+                h,
+            );
+            self.sprite(
+                rect(px(x), px(473.), px(236.), px(50.)),
+                dst,
+                1.,
+                Clip::Work,
+            );
+        }
+        // Mask the perimeter of every card, including saved and built-in tasks.
         if blur > 0. && layout.shade_position < 1. && layout.drawer_position < 1. {
-            for card in windows.iter().map(|w| w.card).chain(layout.settings) {
+            for card in layout.placements.iter().map(|p| p.bounds) {
                 let (w, h) = (card.size.w, card.size.h);
                 let (x, y) = (card.loc.x - panel.app.loc.x, card.loc.y - panel.app.loc.y);
                 let radius = px(22. * blur.sqrt()).min(w.min(h) / 3);

@@ -1,5 +1,6 @@
 //! Event-driven inputs for the shell. The frame loop only sees completed values.
 use crate::{
+    lifecycle::Pressure,
     services::Services,
     state::ShellState,
     status::{self, Gauge, Status},
@@ -24,12 +25,14 @@ use tokio::{
 
 #[derive(Default)]
 pub struct Updates {
+    pub pressure: Option<Pressure>,
     pub status: Option<Status>,
     pub memory: Option<(Gauge, Gauge)>,
     pub rules: Option<HashSet<String>>,
 }
 
 enum Update {
+    Pressure(Pressure),
     Status(Status),
     Memory(Gauge, Gauge),
     Rules(HashSet<String>),
@@ -42,12 +45,20 @@ pub struct Monitor {
 }
 
 impl Monitor {
-    pub fn start(handle: &LoopHandle<'_, ShellState>, services: &Services) -> Result<Self> {
+    pub fn start(
+        handle: &LoopHandle<'_, ShellState>,
+        services: &Services,
+        native: bool,
+    ) -> Result<Self> {
         let (tx, rx) = channel::channel();
         handle
             .insert_source(rx, |e, _, shell| {
                 if let channel::Event::Msg(update) = e {
                     match update {
+                        Update::Pressure(level) => {
+                            shell.updates.pressure =
+                                Some(shell.updates.pressure.map_or(level, |p| p.max(level)));
+                        }
                         Update::Status(s) => shell.updates.status = Some(s),
                         Update::Memory(ram, swap) => shell.updates.memory = Some((ram, swap)),
                         Update::Rules(rules) => shell.updates.rules = Some(rules),
@@ -56,6 +67,16 @@ impl Monitor {
             })
             .map_err(|e| anyhow!("register status source: {e}"))?;
         let (awake, screen) = watch::channel(true);
+        if native {
+            for level in [Pressure::High, Pressure::Critical] {
+                let sink = tx.clone();
+                services.spawn(async move {
+                    if let Err(e) = pressure_events(level, sink).await {
+                        tracing::warn!(?level,%e,"memory pressure notifications unavailable");
+                    }
+                });
+            }
+        }
         let (overview, cards) = watch::channel(false);
         let dirty = Arc::new(Notify::new());
         let power = dirty.clone();
@@ -87,6 +108,95 @@ impl Monitor {
         }
         if *self.overview.borrow() != overview {
             self.overview.send_replace(overview);
+        }
+    }
+}
+
+/// Unprivileged PSI watches can wake on stalls that predate registration.
+/// The kernel owns the sliding window. A wakeup also needs enough new
+/// stall time since the previous observation to justify the requested work.
+struct PressureTrigger {
+    level: Pressure,
+    last_us: u64,
+}
+
+impl PressureTrigger {
+    fn limits(level: Pressure) -> (&'static str, u64) {
+        match level {
+            Pressure::High => ("some", 200_000),
+            Pressure::Critical => ("full", 100_000),
+        }
+    }
+
+    fn total(level: Pressure, sample: &str) -> io::Result<u64> {
+        let (kind, _) = Self::limits(level);
+        sample
+            .lines()
+            .find_map(|line| {
+                let mut fields = line.split_ascii_whitespace();
+                if fields.next()? != kind {
+                    return None;
+                }
+                fields.find_map(|field| field.strip_prefix("total=")?.parse().ok())
+            })
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing PSI memory total"))
+    }
+
+    fn arm(level: Pressure, sample: &str) -> io::Result<Self> {
+        Ok(Self {
+            level,
+            last_us: Self::total(level, sample)?,
+        })
+    }
+
+    fn request(&self) -> String {
+        let (kind, threshold) = Self::limits(self.level);
+        // Unprivileged triggers need a two-second window. psi_write replaces
+        // the last byte with NUL, so the delimiter belongs in this write.
+        format!("{kind} {threshold} 2000000\n")
+    }
+
+    fn confirm(&mut self, sample: &str) -> io::Result<bool> {
+        let total = Self::total(self.level, sample)?;
+        let previous = std::mem::replace(&mut self.last_us, total);
+        let delta_us = total.saturating_sub(previous);
+        let (_, threshold_us) = Self::limits(self.level);
+        if delta_us < threshold_us {
+            tracing::debug!(level=?self.level, delta_us, threshold_us, "ignored early PSI wakeup");
+            return Ok(false);
+        }
+        Ok(true)
+    }
+}
+
+/// Each descriptor has its own baseline. Read counters at registration
+/// and on priority events only. There is no periodic poll on an idle phone.
+async fn pressure_events(level: Pressure, tx: Sink) -> io::Result<()> {
+    use std::{fs::OpenOptions, io::Write, os::unix::fs::OpenOptionsExt};
+    const PATH: &str = "/proc/pressure/memory";
+    let (file, mut trigger) = tokio::task::spawn_blocking(move || {
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(smithay::reexports::rustix::fs::OFlags::NONBLOCK.bits() as i32)
+            .open(PATH)?;
+        let trigger = PressureTrigger::arm(level, &std::fs::read_to_string(PATH)?)?;
+        file.write_all(trigger.request().as_bytes())?;
+        io::Result::Ok((file, trigger))
+    })
+    .await??;
+    // SAFETY: the registration owns the File and never replaces its descriptor.
+    let fd = unsafe { AsyncFd::register_with_interest(file, Interest::PRIORITY) }?;
+    loop {
+        let mut event = fd.ready(Interest::PRIORITY).await?;
+        if event.ready().is_error() || event.ready().is_read_closed() {
+            return Err(io::Error::other("PSI trigger closed"));
+        }
+        event.clear_ready();
+        if trigger.confirm(&tokio::fs::read_to_string(PATH).await?)?
+            && tx.send(Update::Pressure(level)).is_err()
+        {
+            return Ok(());
         }
     }
 }
@@ -285,6 +395,55 @@ async fn watch_rules(path: PathBuf, tx: Sink) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn historical_pressure_and_duplicate_wakeups_never_schedule_reclaim() {
+        let sample = |some: u64, full: u64| {
+            format!(
+                "some avg10=0.00 avg60=0.00 avg300=0.00 total={some}\nfull avg10=0.00 avg60=0.00 avg300=0.00 total={full}\n"
+            )
+        };
+        // Pixel 7 Pro, linux-cheetah 7.4. Both descriptors reported
+        // POLLPRI 274 ms after arming, with no growth in either counter.
+        let baseline = sample(4_962_407, 1_548_595);
+        let mut high = PressureTrigger::arm(Pressure::High, &baseline).unwrap();
+        let mut critical = PressureTrigger::arm(Pressure::Critical, &baseline).unwrap();
+        assert_eq!(high.request(), "some 200000 2000000\n");
+        assert_eq!(critical.request(), "full 100000 2000000\n");
+        for t in [&mut high, &mut critical] {
+            assert!(!t.confirm(&baseline).unwrap());
+        }
+        let partial = sample(5_162_407, 1_548_599);
+        assert!(high.confirm(&partial).unwrap());
+        assert!(!critical.confirm(&partial).unwrap());
+        let stalled = sample(5_362_406, 1_648_599);
+        assert!(!high.confirm(&stalled).unwrap());
+        assert!(critical.confirm(&stalled).unwrap());
+        assert!(!critical.confirm(&stalled).unwrap());
+    }
+
+    #[test]
+    fn first_real_pressure_event_counts_and_counter_resets_are_safe() {
+        let mut trigger = PressureTrigger::arm(Pressure::Critical, "full total=200000").unwrap();
+        assert!(trigger.confirm("full total=300000").unwrap());
+        assert!(!trigger.confirm("full total=12").unwrap());
+        assert!(
+            trigger
+                .confirm("some total=999999\nfull total=broken")
+                .is_err()
+        );
+        assert!(trigger.confirm("full total=100012").unwrap());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires permission to register a Linux memory PSI trigger"]
+    async fn psi_registration_can_sleep_without_polling() {
+        let (tx, _rx) = channel::channel();
+        let watcher = pressure_events(Pressure::Critical, tx);
+        let result = tokio::time::timeout(Duration::from_millis(200), watcher).await;
+        assert!(result.is_err(), "PSI watcher exited early: {result:?}");
+    }
+
     #[test]
     fn clock_is_aligned_to_wall_minutes() {
         assert_eq!(until_minute(UNIX_EPOCH), Duration::from_secs(60));

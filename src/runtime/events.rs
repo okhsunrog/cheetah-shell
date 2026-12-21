@@ -265,7 +265,13 @@ impl Compositor {
         Ok(())
     }
     pub(super) fn update_shell(&mut self) {
+        if self.shell.apps.poll(&self.services) {
+            self.scheduler.request(Reason::Layout);
+        }
         let updates = std::mem::take(&mut self.shell.updates);
+        if let Some(level) = updates.pressure {
+            self.shell.apps.memory.notify(level);
+        }
         if let Some(status) = updates.status {
             self.output.hour = display::current_hour();
             self.server.expire_tokens();
@@ -339,7 +345,16 @@ impl Compositor {
                 self.bar.reset_settings();
                 self.scheduler.request(Reason::Shell);
             }
-            Some(wm::Content::Window(_, surface)) => self.server.request_close(&surface),
+            Some(wm::Content::Window(window, surface)) => {
+                self.shell.apps.close_requested(window, Instant::now());
+                self.server.request_close(&surface);
+            }
+            Some(wm::Content::Reopen(_)) => {
+                self.shell.apps.history_changed();
+                self.shell
+                    .tasks_changed(self.shell.motion_time(Instant::now()));
+                self.scheduler.request(Reason::Shell);
+            }
             None => {}
         }
     }
@@ -367,6 +382,7 @@ impl Compositor {
         }
     }
     pub(super) fn dispatch_clients(&mut self) -> Result<()> {
+        self.server.sync_launch_grant(self.shell.launch_grant());
         self.server.accept(&self.listener)?;
         self.display.dispatch_clients(&mut self.server)?;
         // Revoke stale modal grants even during an output or layout wait.
@@ -376,7 +392,13 @@ impl Compositor {
                 .opening
                 .as_ref()
                 .is_some_and(crate::launcher::Opening::expanding);
+            let defer_first = self.shell.wm.tasks().is_empty() && self.shell.apps.awaiting_window();
             if self.server.sync_tasks(&mut self.shell.wm, expanding) {
+                // Mapping alone is not an activation grant. A tile that the
+                // user dismissed may still acquire its first window later.
+                if defer_first {
+                    self.shell.wm.lift.rest_at_home();
+                }
                 self.shell
                     .tasks_changed(self.shell.motion_time(Instant::now()));
                 self.scheduler.request(Reason::Layout);
@@ -392,6 +414,7 @@ impl Compositor {
             locker.update(&mut self.server, lost, &self.socket, &self.services);
         }
         self.server.import_buffers(self.backend.renderer());
+        self.sync_applications();
         self.display.flush_clients()?;
         self.collect_requests();
 

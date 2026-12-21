@@ -533,7 +533,7 @@ impl ShellState {
             Motion::None => {}
             Motion::ResetCover => self.pull = 0.,
             Motion::CancelDeck => self.wm.lift.cancel(now),
-            Motion::FinishDeck => self.wm.lift.up(now),
+            Motion::FinishDeck => self.wm.finish_deck(now),
             Motion::CancelDrawer => self.drawer.cancel(now),
             Motion::FinishDrawer(y) => self.drawer.end(y, now),
             Motion::CancelShade => self.shade.cancel(now),
