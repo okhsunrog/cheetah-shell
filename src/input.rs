@@ -28,7 +28,7 @@ pub enum ShellEvent {
     Volume(i32),
     VolumeTo(u32),
     Mute,
-    Banner(i32, i32),
+    Notice(crate::notifications::Request),
     Power(crate::power_menu::Choice),
     Key(String),
     #[cfg(feature = "phone")]
@@ -40,6 +40,7 @@ pub enum ClientEvent {
     // A joining contact may only reuse a target chosen by the first down.
     TouchJoin(TouchSlot, [f64; 2], u32),
     // Cancel and send Back only if the seat accepted the initial contact.
+    CaptureBack,
     TouchBack(u32),
     TouchMotion(TouchSlot, [f64; 2], u32),
     TouchUp(TouchSlot, u32),
@@ -69,9 +70,9 @@ impl Light {
 }
 enum Contact {
     Cover([f64; 2]),
-    Power(Option<usize>),
+    Power(Option<crate::power_menu::Choice>),
     Audio(bool),
-    Banner(i32, [f64; 2]),
+    Banner(crate::system::Banner, bool, [f64; 2]),
     Light {
         preview: bool,
     },
@@ -102,6 +103,7 @@ enum Contact {
     Shade {
         start: [f64; 2],
         open: bool,
+        revision: crate::notifications::Revision,
     },
 }
 /// Locations are normalized to the whole, unrotated output, as in libinput.
@@ -139,8 +141,15 @@ impl ShellState {
         let [l, t, w, h] = self.viewport;
         [(x - l) / w, (y - t) / h]
     }
+    fn fullscreen(&self, frame: Option<&crate::layout::ShellFrame>) -> bool {
+        #[cfg(test)]
+        if self.frames.is_none() && frame.is_none() {
+            return self.simulated_fullscreen;
+        }
+        frame.is_some_and(|f| f.immersive)
+    }
     fn top_shade_edge(&self, p: [f64; 2], frame: Option<&crate::layout::ShellFrame>) -> bool {
-        if frame.map_or(self.immersive, |f| f.immersive) {
+        if self.fullscreen(frame) {
             // content() uses the normal work area, even for pixels above it.
             // Measure the shade gesture from the physical top of the output.
             let [_, top, _, height] = self.viewport;
@@ -160,57 +169,41 @@ impl ShellState {
         }
         self.cards = Default::default();
     }
-    fn audio_hit(&self, p: [f64; 2], frame: Option<&crate::layout::ShellFrame>) -> bool {
-        if let Some(f) = frame {
-            return f.volume.is_some_and(|r| {
-                let p = f.pixel(p);
-                let scale = f.atlas.scale;
-                let top = f64::from(r.loc.y);
-                p.x >= f64::from(r.loc.x) - 10. * scale
-                    && p.x < f64::from(r.loc.x + r.size.w) + 12. * scale
-                    && (top - 6. * scale..top + 172. * scale).contains(&p.y)
-            });
+    fn system_hit(
+        &self,
+        p: [f64; 2],
+        frame: Option<&crate::layout::ShellFrame>,
+    ) -> Option<crate::system::Hit> {
+        if let Some(frame) = frame {
+            return frame.system_hit(p);
         }
-        self.volume_until.is_some()
-            && (0. ..=80.).contains(&((1. - p[0]) * self.light.width))
-            && (-6. ..=172.).contains(&(p[1] * self.height_dp - self.volume_top()))
-    }
-    fn banner_hit(&self, p: [f64; 2], frame: Option<&crate::layout::ShellFrame>) -> bool {
-        if let Some(f) = frame {
-            return f.banner.is_some_and(|(_, r)| {
-                let p = f.pixel(p);
-                let scale = f.atlas.scale;
-                (f64::from(r.loc.x)..f64::from(r.loc.x + r.size.w)).contains(&p.x)
-                    && (f64::from(r.loc.y) - 8. * scale..f64::from(r.loc.y + r.size.h) + 4. * scale)
-                        .contains(&p.y)
-            });
+        if self.frames.is_some() {
+            return None;
         }
-        self.banner != 0
-            && (0. ..110.).contains(&(p[1] * self.height_dp))
-            && ((p[0] - 0.5) * self.light.width).abs() <= self.banner_width() / 2.
+        // Gesture simulations have logical dimensions but no output.
+        let bounds = crate::panel::rect(
+            0,
+            0,
+            self.light.width.round() as i32,
+            self.height_dp.round() as i32,
+        );
+        crate::system::Stack::sample(self, bounds, bounds, 1.)
+            .hit((p[0] * self.light.width, p[1] * self.height_dp).into(), 1.)
     }
-    /// Without a displayed scene, as in gesture-only simulations.
-    fn power_hit(&self, p: [f64; 2]) -> Option<usize> {
-        crate::power_menu::hit_dp(
-            self.light.width,
-            self.height_dp,
-            [p[0] * self.light.width, p[1] * self.height_dp],
-        )
-    }
-    fn power_row(&self, p: [f64; 2]) -> Option<usize> {
-        match self.shown().as_ref().and_then(|s| s.shell.as_ref()) {
-            Some(frame) => frame.power_at(p),
-            None if self.frames.is_none() => self.power_hit(p),
-            None => None,
-        }
-    }
-    pub fn banner_width(&self) -> f64 {
-        (self.light.width - 24.).clamp(1., 396.)
+    fn displayed_hit(&self, p: [f64; 2]) -> Option<crate::system::Hit> {
+        self.system_hit(p, self.shown().as_ref().and_then(|s| s.shell.as_ref()))
     }
     fn audio_drag(&mut self, p: [f64; 2]) {
-        let percent = ((1. - (p[1] * self.height_dp - self.volume_top() - 9.) / 113.) * 100.)
-            .clamp(0., 100.)
-            .round() as u32;
+        let y = self
+            .shown()
+            .as_ref()
+            .and_then(|s| s.shell.as_ref())
+            .and_then(|f| {
+                let volume = f.layers.volume()?;
+                Some((f.pixel(p).y - f64::from(volume.loc.y)) / f.atlas.scale)
+            })
+            .unwrap_or_else(|| p[1] * self.height_dp - self.volume_top());
+        let percent = ((1. - (y - 9.) / 113.) * 100.).clamp(0., 100.).round() as u32;
         self.router.events.push(ShellEvent::VolumeTo(percent));
         self.requests.request(Reason::Shell);
     }
@@ -227,7 +220,8 @@ impl ShellState {
         }
     }
     pub fn show_volume(&mut self) {
-        self.volume_until = Some(Instant::now() + Duration::from_secs(3));
+        self.overlays.volume_until =
+            Some(self.motion_time(Instant::now()) + Duration::from_secs(3));
         self.requests.request(Reason::Shell);
     }
     pub fn audio_held(&self) -> bool {
@@ -238,10 +232,7 @@ impl ShellState {
     }
     fn over_app_in(&self, p: [f64; 2], shown: Option<&crate::snapshot::SceneSnapshot>) -> bool {
         let frame = shown.and_then(|s| s.shell.as_ref());
-        if self.covered || self.dark || self.audio_hit(p, frame) || self.banner_hit(p, frame) {
-            return false;
-        }
-        if self.shade.engaged() {
+        if !self.policy().accepts_layers() || self.system_hit(p, frame).is_some() {
             return false;
         }
         if self.frames.is_some() {
@@ -265,7 +256,7 @@ impl ShellState {
         }
         // Gesture-only simulations have no Wayland scene.
         let [left, top, width, height] = self.viewport;
-        let hit = if self.immersive {
+        let hit = if self.fullscreen(frame) {
             [left + p[0] * width, top + p[1] * height]
         } else {
             p
@@ -314,12 +305,14 @@ impl ShellState {
             }
             return;
         }
-        if !matches!(target, Target::Audio { .. }) && self.volume_until.take().is_some() {
+        if !matches!(target, Target::Audio { .. } | Target::Power(_))
+            && self.overlays.volume_until.take().is_some()
+        {
             self.requests.request(Reason::Shell);
         }
         if !matches!(
             target,
-            Target::Audio { .. } | Target::Cover | Target::Banner(_) | Target::Power(_)
+            Target::Audio { .. } | Target::Cover | Target::Banner(..) | Target::Power(_)
         ) {
             self.opening = None;
         }
@@ -338,7 +331,7 @@ impl ShellState {
             }
             Target::Cover => Contact::Cover(p),
             Target::Power(row) => Contact::Power(row),
-            Target::Banner(id) => Contact::Banner(id, p),
+            Target::Banner(banner, close) => Contact::Banner(banner, close, p),
             Target::SideBar => Contact::SideBar(p),
             Target::HomeEdge { shade, position } => {
                 self.router.client_events.push(ClientEvent::Leave);
@@ -358,13 +351,14 @@ impl ShellState {
                     preview: self.shade.position >= 0.99,
                 }
             }
-            Target::Shade(position) => {
+            Target::Shade(position, revision) => {
                 self.shade.position = position;
                 self.router.client_events.push(ClientEvent::Leave);
                 self.shade.begin(p[1], now);
                 Contact::Shade {
                     start: p,
                     open: position >= 0.99,
+                    revision,
                 }
             }
             Target::Card { hit, modal, index } => {
@@ -426,7 +420,9 @@ impl ShellState {
         if let Some(contact) = &self.router.contact
             && self.wm.lift.arena().is_none()
         {
-            self.router.arena.observe(contact, p);
+            self.router
+                .arena
+                .observe(contact, p, self.router.back.extent);
         }
         match self.router.contact {
             Some(Contact::Cover(start)) => {
@@ -470,7 +466,11 @@ impl ShellState {
                     ShellEvent::SettingsTouch(p, TouchPhase::Moved, now),
                 ]);
             }
-            Some(Contact::SettingsEdge { .. } | Contact::SideBar(_)) => {}
+            Some(Contact::SettingsEdge { start, .. } | Contact::SideBar(start)) => {
+                if self.router.arena.winner() == Some(Kind::Back) {
+                    self.router.back.drag(start, p);
+                }
+            }
             Some(Contact::Shade { .. }) => {
                 self.shade.motion(p[1]);
             }
@@ -511,6 +511,12 @@ impl ShellState {
             }
             self.router.arena = self.gesture();
             let finish = self.release(contact, now);
+            if self.router.arena.winner() == Some(Kind::Back) {
+                if !self.router.back.armed() {
+                    self.router.arena.cancel();
+                }
+                self.router.back.finish(now);
+            }
             self.router.arena.complete(Kind::Tap);
             self.apply_finish(finish, now, touch);
         }
@@ -536,7 +542,7 @@ impl ShellState {
         let p = self.router.pointer;
         match finish.action {
             Action::None => {}
-            Action::Uncover => self.covered = false,
+            Action::Uncover => self.uncover(),
             Action::Volume { mute } => {
                 if mute {
                     self.router.events.push(ShellEvent::Mute);
@@ -599,10 +605,13 @@ impl ShellState {
             let finish = release::Finish::cancel(contact, self.router.pointer, now);
             self.apply_finish(finish, now, None);
         }
+        if self.router.back.indicator().is_some() {
+            self.requests.request(Reason::Shell);
+        }
         self.router.cancel_touch();
     }
     pub fn touch(&mut self, sample: Touch, us: u64, now: Instant) {
-        if self.dark {
+        if self.dark() {
             return;
         }
         self.record_touch(now, sample);
@@ -617,10 +626,12 @@ impl ShellState {
         // Only a first finger can choose a target. Locked touch goes straight
         // to the lock surface, with shell gesture recognition disabled.
         let target = match sample {
-            Touch::Down(_, p) if !self.router.touching() && !self.locked => self.press_target(p),
+            Touch::Down(_, p) if !self.router.touching() && !self.lock.held() => {
+                self.press_target(p)
+            }
             _ => Target::Blocked,
         };
-        let protected = self.locked || matches!(target, Target::Layer);
+        let protected = self.lock.held() || matches!(target, Target::Layer);
         let client = protected || matches!(target, Target::Client);
         match self
             .router
@@ -642,6 +653,11 @@ impl ShellState {
                 self.finish_contact(now, Some((slot, down, (us / 1000) as u32)));
                 self.router.client_events.push(ClientEvent::Leave);
             }
+            Dispatch::BackMotion => self.requests.request(Reason::Shell),
+            Dispatch::BackUp => {
+                self.router.back.finish(now);
+                self.requests.request(Reason::Shell);
+            }
             Dispatch::Cancel => self.cancel(now),
             Dispatch::Consumed => {}
         }
@@ -649,7 +665,7 @@ impl ShellState {
 
     pub(crate) fn forward_key(&mut self, code: Keycode, state: KeyState, time: u32) {
         // The menu is modal for the keyboard too. Releases still pair up.
-        if self.power_menu.is_some() && state == KeyState::Pressed {
+        if self.overlays.power.is_some() && state == KeyState::Pressed {
             if code.raw() == 9 {
                 self.escape(self.motion_time(Instant::now()));
             }
@@ -671,7 +687,7 @@ impl ShellState {
     }
 
     fn escape(&mut self, now: Instant) {
-        if self.power_menu.is_some() {
+        if self.overlays.power.is_some() {
             self.close_power_menu();
         } else if self.cards.selected.is_some() {
             self.cards.selected = None;

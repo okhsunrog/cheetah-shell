@@ -13,8 +13,11 @@ or sending events. The first unlocked touch and a mouse press use the
 same selector. A stale hit can be blocked even when a client is directly
 underneath. The lock surface has its own touch route.
 
-The visible volume control, cover and banner take precedence over normal
-content. The side status strip and bottom navigation over an open sheet
+The [scene policy](0020-scene-policy.md) supplies the order of both
+painting and picking. Volume owns its right edge above the modal power
+menu. The menu consumes the rest of the screen including its backdrop.
+The wake cover suppresses the banner. The decorative Back indicator
+accepts no input. The side status strip and bottom navigation over an open sheet
 are evaluated before the sheet body. Fullscreen reserves a narrow strip
 measured from the physical top for the shade. The rest of the hidden
 status area can receive application input.
@@ -30,14 +33,26 @@ revokes that pending tap.
 
 [Recognition](../src/input/recognition.rs) tracks movement and the first
 decisive launcher axis. Moving back to the starting point does not restore
-a rejected tap. The recognizer for Back observes a single client touch
-from either edge. A vertical scroll or a second finger disarms Back for
-the rest of that sequence. The first down selects the seat target.
-Additional fingers may only join that route. A press that dismisses a
-popup never creates a route to its parent, even for later touches. If Back
-wins, the router requests a single handoff. The seat cancels the accepted
-touch before sending the Back key. It sends neither action when the initial
-press was consumed. The router ignores the rest of the sequence.
+a rejected tap. [Back](../src/gesture/back.rs) starts in the outer 20 logical pixels.
+It uses distances in logical pixels on both axes, including in landscape.
+A vertical scroll or a joining finger before capture gives the client
+the sequence. After 16 logical pixels of predominantly inward motion,
+the seat cancels the accepted client touch once. The original finger
+owns the gesture until release. Extra contacts cannot activate anything.
+
+At 56 logical pixels the arrow lights up and one pulse is requested.
+Returning inside 40 logical pixels disarms it. Crossing the threshold
+again on the same drag re-arms without another pulse. Releasing while
+armed delivers Back only if the original surface and keyboard recipient
+are still valid. A touch that only dismissed a popup has no such route.
+Cancelling never resumes the old client stream. The arrow retracts on
+the motion clock, using static atlas samples throughout.
+
+The notification list freezes its revision on press. A mutation before
+release invalidates that tap. The inbox checks again under its mutex
+before issuing a command. Replacing a notification while preserving its
+D-Bus ID still changes the revision. Buttons carry action keys rather
+than positions in the provider's action list.
 
 ## Release and execution
 

@@ -83,7 +83,7 @@ impl Session {
                         .set_level(v as i32);
                 }
                 ShellEvent::Mute => self.controls.push(Toggle::Sound),
-                ShellEvent::Banner(id, index) => input.notice_actions.push((id, index)),
+                ShellEvent::Notice(request) => input.notice_actions.push(request),
                 ShellEvent::Power(choice) => self.choose_power(input, choice),
                 ShellEvent::Key(text) => ui.key(text),
                 #[cfg(feature = "phone")]

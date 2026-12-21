@@ -1,5 +1,6 @@
 //! Deck animation and card transforms. Gesture decisions are in navigation.
 pub mod arena;
+pub mod back;
 mod navigation;
 use arena::Kind;
 use cheetah_look::Spring;

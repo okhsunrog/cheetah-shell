@@ -291,3 +291,39 @@ fn an_accepted_edge_drag_delivers_one_cancel_and_one_key_pair() {
     );
     assert_eq!(f.server.client_contacts(), 0);
 }
+
+#[test]
+fn retreating_from_back_never_sends_a_key_or_resumes_the_client_stream() {
+    for (edge, armed, retreat) in [(0.01, 0.23, 0.06), (0.99, 0.77, 0.94)] {
+        let mut f = Fixture::new();
+        f.map_fullscreen();
+        let frame = f.submit();
+        assert!(f.server.frames.borrow_mut().complete(frame));
+        let slot = Some(0).into();
+        f.send(1, Touch::Down(slot, [edge, 0.4]));
+        f.client.keys.clear();
+        f.send(2, Touch::Motion(slot, [armed, 0.4]));
+        assert!(f.input.router.back.armed());
+        assert_eq!(f.server.client_contacts(), 0);
+        assert!(f.client.keys.is_empty());
+        f.send(3, Touch::Motion(slot, [retreat, 0.4]));
+        assert!(!f.input.router.back.armed());
+        f.send(4, Touch::Up(slot));
+        assert!(f.client.keys.is_empty());
+        assert_eq!(f.input.router.back.pulses, 1);
+        assert_eq!(
+            f.client
+                .touch
+                .iter()
+                .filter(|e| matches!(e, wl_touch::Event::Cancel))
+                .count(),
+            1
+        );
+        assert!(
+            !f.client
+                .touch
+                .iter()
+                .any(|e| matches!(e, wl_touch::Event::Up { .. }))
+        );
+    }
+}

@@ -71,11 +71,11 @@ impl View {
             list_inset: frame.list_inset,
             shelf: frame.drawer.size.h + frame.raised,
             shade: frame.shade.size.h,
-            home: frame.view == crate::wm::View::Home,
-            empty_overview: frame.view == crate::wm::View::Overview && frame.empty,
+            home: frame.policy.view() == Some(crate::wm::View::Home),
+            empty_overview: frame.policy.view() == Some(crate::wm::View::Overview) && frame.empty,
             settings: frame.settings_active,
-            locked: frame.cover.is_some() || frame.immersive,
-            power: frame.power,
+            locked: frame.cover.is_some() || (frame.immersive && frame.layers.power().is_none()),
+            power: frame.layers.power().map(|(_, cells)| cells),
         }
     }
     // Slint draws into an atlas. Expose bounds in physical output coordinates.
@@ -241,7 +241,9 @@ impl Accessibility {
             self.visible.clear();
             return;
         };
-        view.locked |= shell.locked || shell.dark || shell.covered;
+        let live = shell.policy();
+        view.locked |= live.view().is_none()
+            || matches!(live.scope(), crate::policy::Scope::Power(_)) != view.power.is_some();
         let panel = view.panel;
         if !self.host.dirty.replace(false) && self.view == Some(view) {
             return;

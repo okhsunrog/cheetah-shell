@@ -6,7 +6,7 @@ fn fullscreen_top_edge_and_content_have_the_same_owner_for_touch_and_mouse() {
         let mut input = ShellState::new(false);
         input.wm.lift.reconcile(1, 0.);
         input.height_dp = 800.;
-        input.immersive = true;
+        input.simulated_fullscreen = true;
         input.viewport = [0., 0.05, 1., 0.95];
         let now = Instant::now();
         let p = input.content(0.5, y);
@@ -50,7 +50,7 @@ fn fullscreen_search_receives_taps_below_the_shade_gesture() {
     let search = input.content(1048. / 1440., 73. / 3120.);
     assert!(search[1] < 0.);
     assert!(input.top_shade_edge(search, None) && !input.over_app(search));
-    input.immersive = true;
+    input.simulated_fullscreen = true;
     assert!(input.over_app(search) && !input.top_shade_edge(search, None));
     assert!(input.top_shade_edge(input.content(0.5, 12. / 3120.), None));
     input.down(search, Instant::now());
@@ -68,7 +68,7 @@ fn hidden_side_status_strip_is_part_of_the_fullscreen_client() {
         input.viewport = [if left { 0.05 } else { 0. }, 0., 0.95, 1.];
         let p = input.content(if left { 0.02 } else { 0.98 }, 0.5);
         assert!(!input.over_app(p));
-        input.immersive = true;
+        input.simulated_fullscreen = true;
         assert!(input.over_app(p));
         input.down(p, Instant::now());
         assert!(matches!(input.router.contact, Some(Contact::Client)));
@@ -286,16 +286,16 @@ fn pressing_in_content_immediately_delivers_motion_and_button_and_cancel_release
 fn wake_screen_policy_applies_at_start_and_after_power_cycles() {
     for enabled in [false, true] {
         let mut input = ShellState::new(enabled);
-        assert_eq!(input.covered, enabled);
+        assert_eq!(input.covered(), enabled);
         for next in [enabled, !enabled] {
-            input.covered = false; // Swipe completed.
+            input.uncover(); // Swipe completed.
             input.wake_screen = next;
-            assert!(!input.covered);
-            input.toggle_screen_power(false);
-            assert!(input.dark && input.covered);
-            input.toggle_screen_power(false);
-            assert!(!input.dark);
-            assert_eq!(input.covered, next);
+            assert!(!input.covered());
+            input.toggle_screen_power();
+            assert!(input.dark() && input.covered());
+            input.toggle_screen_power();
+            assert!(!input.dark());
+            assert_eq!(input.covered(), next);
         }
     }
 }
@@ -303,10 +303,10 @@ fn wake_screen_policy_applies_at_start_and_after_power_cycles() {
 #[test]
 fn power_cannot_unlock_an_external_locker() {
     let mut input = ShellState::new(false);
-    input.locked = true;
-    input.toggle_screen_power(true);
-    input.toggle_screen_power(true);
-    assert!(input.locked && !input.covered && !input.dark);
+    input.lock = crate::server::LockView::sealed();
+    input.toggle_screen_power();
+    input.toggle_screen_power();
+    assert!(input.lock.held() && !input.covered() && !input.dark());
 }
 
 #[test]
@@ -314,14 +314,16 @@ fn cover_consumes_taps_and_rejects_short_or_sideways_swipes() {
     let mut input = ShellState::new(false);
     input.height_dp = 800.;
     input.light.width = 400.;
-    input.covered = true;
+    input.wake_screen = true;
+    input.toggle_screen_power();
+    input.toggle_screen_power();
     let now = Instant::now();
     for end in [[0.5, 0.9], [0.5, 0.83], [1., 0.72]] {
         input.down([0.5, 0.9], now);
         input.router.pointer = end;
         input.up(now);
         assert!(
-            input.covered
+            input.covered()
                 && input.router.client_events.is_empty()
                 && input.router.events.is_empty()
         );
@@ -329,7 +331,7 @@ fn cover_consumes_taps_and_rejects_short_or_sideways_swipes() {
     input.down([0.5, 0.9], now);
     input.router.pointer = [0.5, 0.55];
     input.up(now);
-    assert!(!input.covered);
+    assert!(!input.covered());
 }
 
 #[test]
@@ -339,14 +341,14 @@ fn a_held_power_key_opens_the_menu_and_a_short_press_still_toggles() {
     let t = Instant::now();
     input.power_key(true, t);
     input.poll_power_key(t + HOLD / 2);
-    assert!(input.power_menu.is_none() && !input.router.power_toggle);
+    assert!(input.overlays.power.is_none() && !input.router.power_toggle);
     input.power_key(false, t + HOLD / 2);
-    assert!(input.router.power_toggle && input.power_menu.is_none());
+    assert!(input.router.power_toggle && input.overlays.power.is_none());
 
     input.router.power_toggle = false;
     input.power_key(true, t);
     input.poll_power_key(t + HOLD);
-    assert!(input.power_menu.is_some());
+    assert!(input.overlays.power.is_some());
     input.power_key(false, t + 2 * HOLD);
     assert!(!input.router.power_toggle);
 
@@ -355,13 +357,13 @@ fn a_held_power_key_opens_the_menu_and_a_short_press_still_toggles() {
     input.power_key(true, t);
     input.power_key(false, t + HOLD / 4);
     assert!(input.router.power_toggle);
-    input.toggle_screen_power(false);
-    assert!(input.dark && input.power_menu.is_none());
+    input.toggle_screen_power();
+    assert!(input.dark() && input.overlays.power.is_none());
     input.router.power_toggle = false;
     input.power_key(true, t);
     assert!(input.router.power_toggle);
     input.poll_power_key(t + HOLD);
-    assert!(input.power_menu.is_none());
+    assert!(input.overlays.power.is_none());
 }
 
 #[test]
@@ -390,33 +392,40 @@ fn power_menu_is_modal_and_only_a_lift_on_the_pressed_row_chooses() {
     assert!(press(&mut input, row, row));
     assert!(matches!(
         input.router.events.as_slice(),
-        [ShellEvent::Power(Choice::Restart)]
+        [ShellEvent::Power(Choice::Shutdown(
+            crate::power_menu::ShutdownKind::Restart
+        ))]
     ));
-    assert!(input.power_menu.is_some());
+    assert!(input.overlays.power.is_some());
     // The application below never hears about any of it.
     assert!(input.router.client_events.is_empty());
 
     input.router.events.clear();
     assert!(press(&mut input, row, outside));
-    assert!(input.router.events.is_empty() && input.power_menu.is_some());
+    assert!(input.router.events.is_empty() && input.overlays.power.is_some());
 
     // A request on its way to logind blocks every press and Escape.
-    input.power_menu = Some(Menu { busy: true });
+    input.overlays.power = Some(Menu::Busy);
     assert!(!press(&mut input, row, row) && !press(&mut input, outside, outside));
     input.escape(now);
-    assert!(input.router.events.is_empty() && input.power_menu.is_some());
+    assert!(input.router.events.is_empty() && input.overlays.power.is_some());
 
-    input.power_menu = Some(Menu::default());
+    input.overlays.power = Some(Menu::Ready);
     assert!(press(&mut input, outside, row));
-    assert!(input.router.events.is_empty() && input.power_menu.is_none());
+    assert!(input.router.events.is_empty() && input.overlays.power.is_none());
 
     input.show_power_menu(now);
     input.escape(now);
-    assert!(input.power_menu.is_none());
+    assert!(input.overlays.power.is_none());
     for (dark, locked) in [(true, false), (false, true)] {
-        input.dark = dark;
-        input.locked = locked;
+        let mut input = ShellState::new(false);
+        if dark {
+            input.toggle_screen_power();
+        }
+        if locked {
+            input.lock = crate::server::LockView::sealed();
+        }
         input.show_power_menu(now);
-        assert!(input.power_menu.is_none());
+        assert!(input.overlays.power.is_none());
     }
 }

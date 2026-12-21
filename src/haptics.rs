@@ -7,6 +7,7 @@ pub struct Haptics {
     tap: FFEffect,
     paused: bool,
     menu: bool,
+    back_pulses: u64,
 }
 impl Haptics {
     pub fn connect() -> Option<Self> {
@@ -55,18 +56,23 @@ impl Haptics {
             tap,
             paused: false,
             menu: false,
+            back_pulses: 0,
         })
     }
 
     pub fn update(&mut self, input: &ShellState) {
         let now = input.wm.lift.paused();
-        let menu = input.power_menu.is_some();
-        if ((now && !self.paused && !input.locked && input.opening.is_none())
-            || (menu && !self.menu))
+        let menu = input.overlays.power.is_some();
+        if ((now && !self.paused && !input.lock.held() && input.opening.is_none())
+            || (menu && !self.menu)
+            || (input.router.back.pulses != self.back_pulses
+                && !input.dark()
+                && !input.lock.held()))
             && let Err(error) = self.tap.play(1)
         {
             tracing::warn!(%error,"gesture pulse failed");
         }
+        self.back_pulses = input.router.back.pulses;
         self.paused = now;
         self.menu = menu;
     }

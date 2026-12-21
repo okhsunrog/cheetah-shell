@@ -274,7 +274,7 @@ fn shell_only_motion_cannot_be_published_as_input_only_metadata() {
     shell.configure_geometry(&panel, atlas);
     let build = |s: &ShellState| {
         let mut frame = scene(None);
-        frame.shell = Some(ShellFrame::new(s, panel, atlas, 3, 0, 0));
+        frame.shell = Some(ShellFrame::new(s, panel, atlas, 3, 0, 0, false));
         frame
     };
     let mut frames = Presentation::default();

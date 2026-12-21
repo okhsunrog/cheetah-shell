@@ -24,7 +24,7 @@ shell_pid=
 cleanup() {
     if [[ -n $shell_pid ]]; then kill "$shell_pid" 2>/dev/null || true; fi
     if [[ -n $pointer_pid ]]; then kill "$pointer_pid" 2>/dev/null || true; fi
-    for pid in ${radio_pid:-} ${audio_pid:-} ${bus_pid:-}; do kill "$pid" 2>/dev/null || true; done
+    for pid in ${monitor_pid:-} ${radio_pid:-} ${audio_pid:-} ${bus_pid:-}; do kill "$pid" 2>/dev/null || true; done
     kill "$host_pid" 2>/dev/null || true
     wait "$host_pid" 2>/dev/null || true
     rm -rf "$runtime"
@@ -106,8 +106,8 @@ await_frame() {
             # The shelf also covers this pixel in Overview. The wallpaper
             # above the resting shelf must be visible at the same time.
             local upper
-            upper=$(magick "$artifacts/$name.png" -format '%[hex:p{18,656}]' info:)
-            [[ ${upper:0:6} == 203E4D ]] && return 0
+            upper=$(magick "$artifacts/$name.png" -format '%[hex:p{92,656}]' info:)
+            [[ ${upper:0:6} == 3E6F6E ]] && return 0
         fi
         if [[ $state == background ]]; then
             local wallpaper
@@ -223,6 +223,8 @@ if [[ ${2:-} == system ]]; then
             "Saved to Pictures" 4 default Open share Share 0 0
     }
     snapshot() { sleep .45; timeout 4s grim -o HEADLESS-1 "$artifacts/$1.png"; }
+    dbus-monitor --session "type='signal',interface='org.freedesktop.Notifications'" >"$artifacts/signals.log" 2>&1 &
+    monitor_pid=$!
     notify "Private photo"
     await_frame covered cover 14,12
     printf '%s\n' '160 500' press '160 468' release >&3
@@ -234,8 +236,20 @@ if [[ ${2:-} == system ]]; then
     printf '%s\n' '160 81' press '160 300' release >&3
     await_frame inbox notice 134,431
     snapshot inbox
+    # Press Share on id 2, insert id 3 into its slot, then release. Neither
+    # action may fire. A fresh tap on the replacement must still work.
+    printf '%s\n' '102 513' press >&3
+    snapshot pressed
+    notify "Arrived during touch"
+    snapshot replaced
+    echo release >&3
+    snapshot released
+    await_frame unchanged notice 134,431
+    if grep -q 'member=ActionInvoked' "$artifacts/signals.log"; then exit 1; fi
     printf '%s\n' '102 513' press release >&3
     await_frame after-action blue 14,96
+    grep -A2 'member=ActionInvoked' "$artifacts/signals.log" | grep 'uint32 3'
+    grep -A2 'member=ActionInvoked' "$artifacts/signals.log" | grep 'string "share"'
     printf '%s\n' '160 12' press '160 755' release >&3
     await_frame remaining notice 134,431
     snapshot remaining

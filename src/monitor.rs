@@ -78,11 +78,8 @@ impl Monitor {
         Ok(Self { awake, overview })
     }
     pub fn update(&self, shell: &mut ShellState) {
-        let awake = !shell.dark;
-        let overview = awake
-            && !shell.covered
-            && !shell.locked
-            && shell.wm.lift.in_overview()
+        let awake = !shell.dark();
+        let overview = shell.policy().view() == Some(crate::wm::View::Overview)
             && shell.drawer.position < 1.
             && shell.shade.position < 1.;
         if *self.awake.borrow() != awake {

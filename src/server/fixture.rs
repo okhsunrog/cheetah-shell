@@ -244,6 +244,7 @@ impl Fixture {
         server.configure_work_area(&panel);
         let mut input = ShellState::new(false);
         input.frames = Some(server.frames.clone());
+        input.lock = server.lock.view();
         input.configure_geometry(&panel, Atlas::new(&panel));
         server.enable_session_lock();
         smithay::wayland::presentation::PresentationState::new::<Server>(
@@ -337,10 +338,8 @@ impl Fixture {
         let active = self.input.wm.active().unwrap().surface().unwrap();
         let plan = self.input.focus_plan(self.server.dialogs(), None);
         self.server.apply_focus(&plan, 0);
-        self.input.immersive = self.server.layout.fullscreen(active);
-        assert!(self.input.immersive);
+        assert!(self.server.layout.fullscreen(active));
         let scene = SceneSnapshot::build(
-            &self.input,
             crate::layout::ShellFrame::new(
                 &self.input,
                 self.server.panel.unwrap(),
@@ -348,10 +347,12 @@ impl Fixture {
                 0,
                 0,
                 0,
+                true,
             ),
             self.server.dialogs(),
             self.server.placed_layers(),
-        );
+        )
+        .inspect_with(&self.input);
         self.server.frames.borrow_mut().begin(Rc::new(scene))
     }
 
@@ -539,7 +540,7 @@ fn a_pending_or_rejected_banner_cannot_steal_touch() {
     f.map_fullscreen();
     let first = f.submit();
     assert!(f.server.frames.borrow_mut().complete(first));
-    f.input.banner = 42;
+    f.input.notices.banner = Some(crate::notifications::NoticeId(42));
     let pending = f.submit();
     let slot = Some(0).into();
     let point = [0.5, 0.10];
@@ -559,11 +560,11 @@ fn a_pending_or_rejected_banner_cannot_steal_touch() {
     assert!(f.client.touch.is_empty());
     assert!(matches!(
         f.input.router.events.as_slice(),
-        [crate::input::ShellEvent::Banner(42, 0)]
+        [crate::input::ShellEvent::Notice(crate::notifications::Request::At(_, crate::notifications::Action::Invoke(crate::notifications::NoticeId(42),key)))] if key == "default"
     ));
     f.input.router.events.clear();
     // Do not click either the replacement banner or the client behind it.
-    f.input.banner = 43;
+    f.input.notices.banner = Some(crate::notifications::NoticeId(43));
     let _next = f.submit();
     f.send(5, Touch::Down(slot, point));
     f.send(6, Touch::Up(slot));

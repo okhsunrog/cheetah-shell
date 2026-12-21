@@ -67,7 +67,37 @@ pub struct Plan {
     pub steps: Vec<Paint>,
 }
 
+/// The KMS backend accepts only a root checked against both the actual
+/// paint commands and the frozen Wayland surface trees.
+pub struct DirectScanout<'a>(
+    &'a smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+);
+
+impl DirectScanout<'_> {
+    pub fn root(&self) -> &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface {
+        self.0
+    }
+}
+
 impl Plan {
+    pub fn direct<'a>(&self, snapshot: &'a SceneSnapshot) -> Option<DirectScanout<'a>> {
+        let shell = snapshot.shell.as_ref()?;
+        if !shell.immersive || !self.client_only() {
+            return None;
+        }
+        snapshot.scanout_candidate().map(DirectScanout)
+    }
+
+    /// A primary-plane-only submission cannot reproduce shell drawing.
+    /// The snapshot independently validates the visible Wayland trees.
+    fn client_only(&self) -> bool {
+        self.backdrop.is_none()
+            && matches!(
+                self.steps.as_slice(),
+                [Paint::LowerLayers, Paint::Windows, Paint::UpperLayers]
+            )
+    }
+
     pub fn build<S>(scene: &SceneSnapshot<S>) -> Option<Self> {
         scene.shell.as_ref().map(|layout| {
             Self::desktop(
@@ -101,32 +131,19 @@ impl Plan {
             backdrop: None,
             steps: Vec::with_capacity(24),
         };
-        if let Some(dst) = layout.cover {
-            plan.clear = [0.063, 0.137, 0.173, 1.];
-            plan.sprite(
-                rect(a.shade_x, a.shade_y, a.pw, a.ph),
-                dst,
-                1.,
-                Clip::Output,
-            );
-            plan.overlays(layout);
-            return plan;
-        }
-
         let home = (layout.progress - 1.).clamp(0., 1.);
         let blur = (layout.progress * 6.).min(1.) * (1. - home * home * (3. - 2. * home));
         let corner = (16. * a.scale).round() as i32 + 2;
         let opaque = rect(0, corner, a.pw, (a.ph - 2 * corner).max(0));
-        if !layers
+        if layout.cover.is_none()
+            && !layers
             && !layout.sliding
-            && layout.banner.is_none()
-            && layout.volume.is_none()
-            && layout.power.is_none()
+            && layout.layers.is_empty()
             && layout.opening.is_none()
             && layout.shade_position == 0.
         {
             if !layout.settings_active
-                && matches!(layout.view, View::Application(_))
+                && matches!(layout.policy.view(), Some(View::Application(_)))
                 && layout.progress == 0.
                 && layout.drawer_position == 0.
             {
@@ -141,29 +158,51 @@ impl Plan {
                 };
             }
         }
-        plan.background(layout, home, blur);
-        plan.steps.push(Paint::LowerLayers);
-        plan.steps.push(Paint::Windows);
-        plan.settings(layout);
-        plan.cards(layout, windows, blur);
-        if layout.drawer.size.h > 0 {
-            let dst = layout.drawer;
-            plan.blit(
-                rect(0, a.top, a.pw, dst.size.h),
-                dst,
-                1.,
-                Clip::Output,
-                Some(opaque),
-            );
-            if layout.raised > 0 {
-                let src = rect(0, (294. * a.scale).round() as i32, a.pw, layout.raised);
-                let raised = rect(dst.loc.x, dst.loc.y + dst.size.h, a.pw, layout.raised);
-                plan.sprite(src, raised, 1., Clip::Output);
+        use crate::policy::Plane;
+        for plane in layout.policy.planes() {
+            match plane {
+                Plane::Background => plan.background(layout, home, blur),
+                Plane::LowerLayers => plan.steps.push(Paint::LowerLayers),
+                Plane::Applications => plan.steps.push(Paint::Windows),
+                Plane::Settings => plan.settings(layout),
+                Plane::Cards => plan.cards(layout, windows, blur),
+                Plane::Drawer => {
+                    if layout.drawer.size.h > 0 {
+                        let dst = layout.drawer;
+                        plan.blit(
+                            rect(0, a.top, a.pw, dst.size.h),
+                            dst,
+                            1.,
+                            Clip::Output,
+                            Some(opaque),
+                        );
+                        if layout.raised > 0 {
+                            let src = rect(0, (294. * a.scale).round() as i32, a.pw, layout.raised);
+                            let raised =
+                                rect(dst.loc.x, dst.loc.y + dst.size.h, a.pw, layout.raised);
+                            plan.sprite(src, raised, 1., Clip::Output);
+                        }
+                    }
+                }
+                Plane::UpperLayers => plan.steps.push(Paint::UpperLayers),
+                Plane::Opening => plan.opening(layout),
+                Plane::Shade => plan.shade(layout),
+                Plane::Status => plan.status(layout),
+                Plane::Navigation => plan.handle(layout, windows.iter().any(|w| w.edge_to_edge)),
+                Plane::Cover => {
+                    if let Some(dst) = layout.cover {
+                        plan.clear = [0.063, 0.137, 0.173, 1.];
+                        plan.sprite(
+                            rect(a.shade_x, a.shade_y, a.pw, a.ph),
+                            dst,
+                            1.,
+                            Clip::Output,
+                        );
+                    }
+                }
+                Plane::System => plan.overlays(layout),
             }
         }
-        plan.steps.push(Paint::UpperLayers);
-        plan.chrome(layout, windows.iter().any(|w| w.edge_to_edge));
-        plan.overlays(layout);
         plan
     }
 
@@ -288,8 +327,7 @@ impl Plan {
         }
     }
 
-    fn chrome(&mut self, f: &ShellFrame, edge_to_edge: bool) {
-        let p = self.panel;
+    fn opening(&mut self, f: &ShellFrame) {
         let a = f.atlas;
         let px = |dp: f64| (dp * a.scale).round() as i32;
         if let Some(launch) = f.opening {
@@ -309,6 +347,10 @@ impl Plan {
                 Clip::Output,
             );
         }
+    }
+    fn shade(&mut self, f: &ShellFrame) {
+        let p = self.panel;
+        let a = f.atlas;
         if !p.status.is_empty() {
             self.steps
                 .push(Paint::Solid(p.status, [0.06, 0.10, 0.13, 1.]));
@@ -332,6 +374,10 @@ impl Plan {
                 Clip::Output,
             );
         }
+    }
+    fn status(&mut self, f: &ShellFrame) {
+        let p = self.panel;
+        let a = f.atlas;
         if !f.immersive {
             let mut strip = |x: i32, y: i32, w: i32, h: i32, dst: Rect| {
                 let px = |d: i32| (f64::from(d) * a.scale).round() as i32;
@@ -351,6 +397,10 @@ impl Plan {
             }
             strip(0, 64, 32, 32, p.camera);
         }
+    }
+    fn handle(&mut self, f: &ShellFrame, edge_to_edge: bool) {
+        let p = self.panel;
+        let shown = f.shade.size.h;
         let bounds = p.handle;
         if !bounds.is_empty() {
             let adaptive = edge_to_edge
@@ -397,28 +447,38 @@ impl Plan {
         let a = f.atlas;
         let px = |dp: f64| (dp * a.scale).round() as i32;
         let base = a.pw.max(px(240.));
-        let overlay = |plan: &mut Self, x: f64, dst: Option<Rect>| {
-            if let Some(dst) = dst {
-                plan.sprite(
-                    rect(base + px(x), px(298.), dst.size.w, dst.size.h),
-                    dst,
-                    1.,
-                    Clip::Output,
-                );
-            }
-        };
-        overlay(self, 70., f.banner.map(|(_, r)| r));
-        // The menu is modal: dim everything below it, status strip included.
-        if let Some(cells) = f.power {
-            self.steps.push(Paint::Solid(
-                Rectangle::from_size(self.panel.output_size),
-                [0., 0., 0., 0.55],
-            ));
-            for (src, dst) in crate::power_menu::sources(&a).into_iter().zip(cells) {
-                self.sprite(src, dst, 1., Clip::Output);
-            }
+        use crate::system::Layer;
+        for layer in f.layers.iter() {
+            let (x, dst) = match layer {
+                Layer::Back {
+                    source,
+                    dest,
+                    alpha,
+                    ..
+                } => {
+                    self.sprite(source, dest, alpha, Clip::Output);
+                    continue;
+                }
+                Layer::Banner(_, dst) => (70., dst),
+                Layer::Volume(dst) => (2., dst),
+                Layer::Power(_, cells) => {
+                    self.steps.push(Paint::Solid(
+                        Rectangle::from_size(self.panel.output_size),
+                        [0., 0., 0., 0.55],
+                    ));
+                    for (src, dst) in crate::power_menu::sources(&a).into_iter().zip(cells) {
+                        self.sprite(src, dst, 1., Clip::Output);
+                    }
+                    continue;
+                }
+            };
+            self.sprite(
+                rect(base + px(x), px(298.), dst.size.w, dst.size.h),
+                dst,
+                1.,
+                Clip::Output,
+            );
         }
-        overlay(self, 2., f.volume);
     }
 }
 
@@ -433,7 +493,7 @@ mod tests {
         let a = Atlas::new(&p);
         let mut shell = ShellState::new(true);
         shell.configure_geometry(&p, a);
-        let f = ShellFrame::new(&shell, p, a, 0, 0, 0);
+        let f = ShellFrame::new(&shell, p, a, 0, 0, 0, false);
         let plan = Plan::desktop::<()>(&f, &[], true);
         assert!(matches!(plan.steps.as_slice(), [Paint::Sprite(_)]));
         assert_eq!(
@@ -451,8 +511,8 @@ mod tests {
         for covered in [false, true] {
             let mut shell = ShellState::new(covered);
             shell.configure_geometry(&p, a);
-            shell.power_menu = Some(Default::default());
-            let f = ShellFrame::new(&shell, p, a, 0, 0, 0);
+            shell.show_power_menu(std::time::Instant::now());
+            let f = ShellFrame::new(&shell, p, a, 0, 0, 0, false);
             let plan = Plan::desktop::<()>(&f, &[], false);
             assert!(matches!(plan.reuse, Reuse::None));
             let dim = plan
@@ -469,7 +529,7 @@ mod tests {
                 .collect();
             let expected: Vec<_> = crate::power_menu::sources(&a)
                 .into_iter()
-                .zip(f.power.unwrap())
+                .zip(f.layers.power().unwrap().1)
                 .collect();
             assert_eq!(rows, expected);
         }
@@ -482,7 +542,7 @@ mod tests {
         let mut shell = ShellState::new(false);
         shell.configure_geometry(&p, a);
         shell.shade.position = 0.5;
-        let f = ShellFrame::new(&shell, p, a, 0, 0, 0);
+        let f = ShellFrame::new(&shell, p, a, 0, 0, 0, false);
         let plan = Plan::desktop::<()>(&f, &[], true);
         let order: Vec<_> = plan
             .steps

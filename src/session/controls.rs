@@ -59,7 +59,7 @@ impl Controls {
             self.pending.clear();
             return false;
         }
-        let visible = (!input.dark && !input.covered && input.shade.position > 0.)
+        let visible = (input.policy().view().is_some() && input.shade.position > 0.)
             || (settings_visible && uses_controls(ui.bar.global::<Preferences>().get_section()));
         if !visible {
             self.refresh = None;

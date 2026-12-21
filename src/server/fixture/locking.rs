@@ -61,6 +61,7 @@ impl Fixture {
         self.sync();
         assert_eq!(self.client.lock_configures, 1);
         assert!(self.server.lock.held());
+        assert_eq!(self.input.policy().scope(), crate::policy::Scope::Lock);
         assert!(!self.server.lock.needs_locker());
         assert!(!self.client.locked);
         lock
@@ -98,6 +99,7 @@ fn lock_confirmation_waits_for_matching_display_completion() {
     lock.unlock_and_destroy();
     f.sync();
     assert!(!f.server.lock.held());
+    assert!(!f.input.lock.held());
 }
 
 #[test]
@@ -143,5 +145,6 @@ fn locker_loss_stays_black_and_a_new_owner_needs_a_new_completion() {
         replacement.unlock_and_destroy();
         f.sync();
         assert!(!f.server.lock.held());
+        assert!(!f.input.lock.held());
     }
 }

@@ -223,7 +223,6 @@ fn passive_keyboard_receives_touches_over_the_open_drawer_but_never_keys() {
     assert!(f.server.frames.borrow_mut().complete(frame));
     f.input.drawer.open(f.start);
     f.input.drawer.tick(f.start + Duration::from_secs(2));
-    f.input.immersive = false;
     let panel_geometry = f.server.panel.unwrap();
     let layout = crate::layout::ShellFrame::new(
         &f.input,
@@ -232,13 +231,9 @@ fn passive_keyboard_receives_touches_over_the_open_drawer_but_never_keys() {
         0,
         0,
         0,
+        false,
     );
-    let scene = SceneSnapshot::build(
-        &f.input,
-        layout,
-        f.server.dialogs(),
-        f.server.placed_layers(),
-    );
+    let scene = SceneSnapshot::build(layout, f.server.dialogs(), f.server.placed_layers());
     let frame = f.server.frames.borrow_mut().begin(Rc::new(scene));
     assert!(f.server.frames.borrow_mut().complete(frame));
     f.send(5, Touch::Down(Some(0).into(), [0.25, 0.90]));

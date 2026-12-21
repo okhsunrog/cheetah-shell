@@ -67,8 +67,7 @@ impl Session {
         dirty |= self.finish_launch(ui, input, activation, now);
 
         let visible = input.settings_active()
-            && !input.dark
-            && !input.covered
+            && input.policy().view().is_some()
             && input.drawer.position < 1.
             && (input.shade.position < 1. || input.preview());
         dirty |= self.controls.update(ui, input, services, visible, now);

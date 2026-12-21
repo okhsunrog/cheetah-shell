@@ -2,6 +2,7 @@
 
 A Smithay compositor for the Pixel 7 Pro. The native session drives the DSI panel and libinput devices through libseat. The same Slint home screen, shade, status bar and live Wayland cards run inside a desktop window for development.
 
+[Scene policy and ownership](docs/0020-scene-policy.md) maps each decision to its writer, the displayed frame and the checks a new layer needs.
 [Architecture decision](docs/0005-shell-boundaries.md) — Smithay and the built-in Slint UI share one process. The compositor owns Overview, including card headers and menus. Blocking service calls run outside the frame loop.
 [Compositor rework and acceptance](docs/0014-compositor-completion.md) tracks the integration checks and the separate on-device checklist.
 [Architecture review](docs/0019-compositor-review.md) follows an interaction through the new code and ranks the remaining risks.
@@ -38,7 +39,7 @@ On a new launch the tile grows from its location into the work area. Its icon pu
 
 The native Google Chrome and VS Code launchers use Wayland and keep separate persistent user data under `$XDG_DATA_HOME/cheetah-shell/profiles/<socket>/` (default base `~/.local/share`). This lets them run alongside a desktop instance.
 
-Drag down from the status bar to open quick settings over an app, recents or home. Release midway to settle, or flick to open or close. Swipe up, tap the bottom handle or press Escape to dismiss. The Wi-Fi tile controls NetworkManager over D-Bus. The sound tile toggles the default PipeWire sink through its PulseAudio-compatible API. Both report availability from the machine running the shell. The notification area is a placeholder for this phase.
+Drag down from the status bar to open quick settings over an app, recents or home. Release midway to settle, or flick to open or close. Swipe up, tap the bottom handle or press Escape to dismiss. The Wi-Fi tile controls NetworkManager over D-Bus. The sound tile toggles the default PipeWire sink through its PulseAudio-compatible API. Both report availability from the machine running the shell. The [notification list](#wake-screen-sound-and-notifications) shows messages and actions from the shell’s session bus.
 
 `nix develop -c just demo` opens two Wayland toplevels with distinct colours. Pull up from the bottom edge and release to enter recents. A fast upward flick from an app goes home. You can also pause during the lift and slide sideways with the same finger to browse cards. A horizontal drag on the bottom handle switches directly to an adjacent app. On Home, a swipe from the bottom edge opens recents and a swipe higher on the wallpaper opens All Apps.
 
@@ -78,6 +79,14 @@ PNG captures have the size of the panel mode in use, 1440×3120 or 1080×2340. M
 Open Settings from All Apps or the gear in the shade. It has a single card in recents. The icon can be pinned like any other launcher entry. Swipe in from a side or use the back arrow to return to the previous section. On the desktop, Escape also goes back.
 
 Wi-Fi lists nearby networks and saved connections through NetworkManager. Select a network and confirm to connect. New networks support open, WPA/WPA2 Personal and SAE connections. Sound controls mute, the volume of the default output and the default output selection. Display controls automatic rotation and landscape status bar placement. Device details are read-only. [Battery](docs/battery.md) shows live power and health data, selects a power profile and controls charging on Cheetah. Rows marked “In development” are placeholders.
+
+The rotation tile and the Display page share a single preference. Turning
+off auto-rotate locks the angle of the displayed frame. The choice
+survives restarts in `$XDG_CONFIG_HOME/cheetah-shell/rotation-mode`
+(default base `~/.config`). Its value is `auto`, `0`, `90`, `180` or
+`270`. A missing file selects the accelerometer. The `auto` field of the
+separate `display` file controls adaptive brightness. Explicit
+`--rotation` and desktop window geometry retain their preview behavior.
 
 Settings → System → Shell language switches between the system default, English and Russian. The selection applies immediately and persists in `$XDG_CONFIG_HOME/cheetah-shell/language` (default `~/.config/cheetah-shell/language`). It affects the shell and launcher names. Applications inherit the session environment.
 
@@ -171,7 +180,11 @@ includes a touch frame. Pointer commands exercise the mouse path. Scroll
 targets an application under the pointer. Key codes are Linux evdev
 numbers for a press/release pair sent to the Wayland keyboard focus.
 `power press` and `power release` drive the power key on the animation
-clock: after `pause` and a press, `advance 500ms` opens its menu.
+clock. After `pause` and a press, `advance 500ms` opens its menu.
+`volume up` or `volume down` opens the slider without changing host audio.
+`inspect scene` shows both sets of bounds, the Back indicator and
+`direct_candidate`. The latter checks the scene only. A physical device
+must also accept the buffer and plane configuration.
 The scene shortcuts operate on the first task. Changing scenes or rotating
 cancels the current input sequence.
 
@@ -352,7 +365,7 @@ display power, sensors and real authentication require the device.
 
 The nested output advertises its scale through wl_output and fractional-scale-v1. Windows with a minimum size wider than the phone receive a larger logical work area with the same aspect ratio and a corresponding surface scale. Window placement and hit testing use the xdg window geometry.
 
-App content receives native Wayland touch and keyboard events. A desktop mouse uses the same shell gestures. The shell starts Squeekboard on its own socket for text-input-v3 clients. Swipe inward from either edge for Back. The default key is Escape. Set `CHEETAH_BACK_KEY=Alt+Left` for browser-style navigation. The rotation tile and Display page lock the displayed orientation across session restarts. The shell stores `auto`, `0`, `90`, `180` or `270` in `$XDG_CONFIG_HOME/cheetah-shell/rotation-mode`. A short Power press only toggles the display, on release. Hold the key for half a second to open the power menu beside it: Sleep, Restart and Power off. Tap outside the menu, press Escape or press Power again to leave it. On the phone, Sleep requests suspend through logind after the panel turns off. Disconnect USB and lift the phone off the pad first. Wireless detection can remain enabled. Restart and Power off go to logind as well, once, and their row shows the progress or a refusal. A nested shell shows the menu and closes it without acting on its host. With the panel off or a session locker on screen, the key acts on the press and opens no menu. The volume buttons change the default sink.
+App content receives native Wayland touch and keyboard events. A desktop mouse uses the same shell gestures. The shell starts Squeekboard on its own socket for text-input-v3 clients. Swipe inward from either edge for Back. Release when the arrow lights up and the phone ticks, or drag back to the edge to cancel. The default key is Escape. Set `CHEETAH_BACK_KEY=Alt+Left` for browser-style navigation. A short Power press only toggles the display, on release. Hold the key for half a second to open the centered power menu with Sleep, Restart and Power off. Tap outside the menu, press Escape or press Power again to leave it. On the phone, Sleep requests suspend through logind after the panel turns off. Disconnect USB and lift the phone off the pad first. Wireless detection can remain enabled. Restart and Power off go to logind as well, once, and their row shows the progress or a refusal. A nested shell shows the menu and closes it without acting on its host. With the panel off or a session locker on screen, the key acts on the press and opens no menu. The volume buttons change the default sink.
 
 ## Native phone session
 
@@ -452,7 +465,9 @@ an unlock from the protocol owner regardless of this preference.
 
 Volume keys change the default output by five percentage points. Hold to
 repeat, drag the right-hand slider, or tap its speaker icon to mute. The
-panel times out three seconds after the last operation.
+panel times out three seconds after the last operation. It remains
+interactive beside the power menu. Showing or hiding it leaves the menu
+buttons in place. Power actions still take a single tap.
 
 The shell owns `org.freedesktop.Notifications` on the session bus in DRM
 mode. Pull a banner down to see the list. Swipe it sideways to dismiss it

@@ -1,6 +1,6 @@
 //! The power key and the menu a hold opens: sleep, restart and power off.
 //! A short press still toggles the display, on release once a hold can
-//! follow. The menu is modal and sits by the key, like the volume panel.
+//! follow. The menu is modal below the volume panel.
 use crate::panel::{Rect, rect};
 use std::time::{Duration, Instant};
 
@@ -10,16 +10,30 @@ pub const HOLD: Duration = Duration::from_millis(500);
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Choice {
     Sleep,
+    Shutdown(ShutdownKind),
+}
+
+/// Only these actions can reach the one-shot logind shutdown path.
+/// Sleep must go through ManualSleep and its external power checks.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ShutdownKind {
     Restart,
     PowerOff,
 }
 
 impl Choice {
-    /// Top to bottom, in the order of the sprites and of `SystemUi.power-*`.
-    pub const ALL: [Self; 3] = [Self::Sleep, Self::Restart, Self::PowerOff];
+    pub const ALL: [Self; 3] = [
+        Self::Sleep,
+        Self::Shutdown(ShutdownKind::Restart),
+        Self::Shutdown(ShutdownKind::PowerOff),
+    ];
 
     pub fn index(self) -> i32 {
-        self as i32
+        match self {
+            Self::Sleep => 0,
+            Self::Shutdown(ShutdownKind::Restart) => 1,
+            Self::Shutdown(ShutdownKind::PowerOff) => 2,
+        }
     }
 }
 
@@ -72,32 +86,27 @@ impl Key {
 
 /// What input needs to know about the open menu.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
-pub struct Menu {
-    /// A choice is on its way to logind. Nothing can be pressed or dismissed.
-    pub busy: bool,
+pub enum Menu {
+    #[default]
+    Ready,
+    Busy,
 }
 
 // One sprite per choice, 2 dp of clear margin around each visible button.
 // Three of them fill the strip between the banner sprite and the drawer.
 const CELL: [f64; 2] = [136., 74.];
 const GAP: f64 = 6.;
-const EDGE: f64 = 10.;
 const HEIGHT: f64 = 3. * CELL[1] + 2. * GAP;
 
 /// The cells in dp from the top left corner of the work area: `[x, y]`.
 pub fn cells_dp(width: f64, height: f64) -> [[f64; 2]; 3] {
-    // Centre the column a third of the way down, beside the key.
-    let top = (height * 0.33 - HEIGHT / 2.)
-        .min(height - HEIGHT - 8.)
-        .max(8.);
-    let x = (width - CELL[0] - EDGE).max(0.);
+    // Reserve the right edge even with the slider hidden. A volume key
+    // cannot move a live power action under a finger.
+    let top = ((height - HEIGHT) / 2.).max(8.);
+    let x = ((width - CELL[0]) / 2.)
+        .min(width - CELL[0] - crate::system::VOLUME_RAIL_DP - GAP)
+        .max(0.);
     [0., 1., 2.].map(|i| [x, top + i * (CELL[1] + GAP)])
-}
-
-pub fn hit_dp(width: f64, height: f64, p: [f64; 2]) -> Option<usize> {
-    cells_dp(width, height)
-        .iter()
-        .position(|[x, y]| (*x..x + CELL[0]).contains(&p[0]) && (*y..y + CELL[1]).contains(&p[1]))
 }
 
 /// The cells on the output. Their size matches `sources` to the pixel.
@@ -128,12 +137,11 @@ type Reply = std::sync::mpsc::Receiver<anyhow::Result<()>>;
 /// Longer than logind's inhibitor delay and the stop of this session.
 const ACCEPTED: Duration = Duration::from_secs(30);
 
-fn request(choice: Choice, services: &crate::services::Services) -> Reply {
+fn request(choice: ShutdownKind, services: &crate::services::Services) -> Reply {
     services.request(move |bus| async move {
         let method = match choice {
-            Choice::Restart => "Reboot",
-            Choice::PowerOff => "PowerOff",
-            Choice::Sleep => anyhow::bail!("sleep has its own checks"),
+            ShutdownKind::Restart => "Reboot",
+            ShutdownKind::PowerOff => "PowerOff",
         };
         let connection = bus.get().await?;
         let manager = zbus::Proxy::new(
@@ -154,20 +162,20 @@ fn request(choice: Choice, services: &crate::services::Services) -> Reply {
 pub enum Shutdown {
     #[default]
     Idle,
-    Waiting(Choice, Reply),
+    Waiting(ShutdownKind, Reply),
     /// logind accepted. The menu stays as it is while the system goes down,
     /// and is released if that did not happen.
-    Accepted(Choice, Instant),
-    Failed(Choice, Instant),
+    Accepted(ShutdownKind, Instant),
+    Failed(ShutdownKind, Instant),
 }
 
 impl Shutdown {
-    pub fn start(&mut self, choice: Choice, services: &crate::services::Services) {
+    pub fn start(&mut self, choice: ShutdownKind, services: &crate::services::Services) {
         self.start_with(choice, |c| request(c, services));
     }
 
-    fn start_with(&mut self, choice: Choice, send: impl FnOnce(Choice) -> Reply) {
-        if matches!(self, Self::Idle | Self::Failed(..)) && choice != Choice::Sleep {
+    fn start_with(&mut self, choice: ShutdownKind, send: impl FnOnce(ShutdownKind) -> Reply) {
+        if matches!(self, Self::Idle | Self::Failed(..)) {
             *self = Self::Waiting(choice, send(choice));
         }
     }
@@ -205,14 +213,14 @@ impl Shutdown {
         }
     }
 
-    pub fn busy(&self) -> Option<Choice> {
+    pub fn busy(&self) -> Option<ShutdownKind> {
         match self {
             Self::Waiting(choice, _) | Self::Accepted(choice, _) => Some(*choice),
             _ => None,
         }
     }
 
-    pub fn failed(&self) -> Option<Choice> {
+    pub fn failed(&self) -> Option<ShutdownKind> {
         match self {
             Self::Failed(choice, _) => Some(*choice),
             _ => None,
@@ -273,10 +281,6 @@ mod tests {
                 assert!(cells[2][1] + CELL[1] <= h - 8.);
             }
         }
-        let [x, y] = cells_dp(411., 850.)[1];
-        assert_eq!(hit_dp(411., 850., [x + 1., y + 1.]), Some(1));
-        assert_eq!(hit_dp(411., 850., [x - 1., y + 1.]), None);
-        assert_eq!(hit_dp(411., 850., [x + 1., y - 1.]), None);
     }
 
     #[test]
@@ -310,28 +314,32 @@ mod tests {
         let now = Instant::now();
         let mut shutdown = Shutdown::default();
         let mut sent = vec![];
-        shutdown.start_with(Choice::Sleep, |_| panic!("sleep is not a shutdown"));
         assert!(shutdown.busy().is_none());
-        shutdown.start_with(Choice::Restart, |c| {
+        shutdown.start_with(ShutdownKind::Restart, |c| {
             sent.push(c);
             reply(Ok(()))
         });
-        shutdown.start_with(Choice::PowerOff, |_| panic!("already waiting"));
-        assert_eq!(shutdown.busy(), Some(Choice::Restart));
+        shutdown.start_with(ShutdownKind::PowerOff, |_| panic!("already waiting"));
+        assert_eq!(shutdown.busy(), Some(ShutdownKind::Restart));
         assert!(shutdown.step(now));
-        assert!(matches!(shutdown, Shutdown::Accepted(Choice::Restart, _)));
-        shutdown.start_with(Choice::PowerOff, |_| panic!("already accepted"));
+        assert!(matches!(
+            shutdown,
+            Shutdown::Accepted(ShutdownKind::Restart, _)
+        ));
+        shutdown.start_with(ShutdownKind::PowerOff, |_| panic!("already accepted"));
         assert!(!shutdown.step(now + ACCEPTED / 2));
-        assert_eq!(shutdown.busy(), Some(Choice::Restart));
-        assert_eq!(sent, [Choice::Restart]);
+        assert_eq!(shutdown.busy(), Some(ShutdownKind::Restart));
+        assert_eq!(sent, [ShutdownKind::Restart]);
         // Still running after all: the menu must not stay blocked.
         assert!(shutdown.step(now + ACCEPTED));
         assert!(shutdown.busy().is_none());
 
         let mut shutdown = Shutdown::default();
-        shutdown.start_with(Choice::PowerOff, |_| reply(Err(anyhow::anyhow!("denied"))));
+        shutdown.start_with(ShutdownKind::PowerOff, |_| {
+            reply(Err(anyhow::anyhow!("denied")))
+        });
         assert!(shutdown.step(now));
-        assert_eq!(shutdown.failed(), Some(Choice::PowerOff));
+        assert_eq!(shutdown.failed(), Some(ShutdownKind::PowerOff));
         assert_eq!(shutdown.timeout(now), Some(Duration::from_secs(3)));
         assert!(!shutdown.step(now + Duration::from_secs(2)));
         assert!(shutdown.step(now + Duration::from_secs(3)));

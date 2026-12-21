@@ -326,3 +326,121 @@ fn an_input_only_commit_changes_pixels_only_if_the_hit_map_is_painted() {
         assert!(empty.same_pixels(&f.show()));
     }
 }
+
+#[test]
+fn power_menu_blocks_direct_scanout_until_dismissed() {
+    use crate::scene::Plan;
+    let mut f = Fixture::new();
+    f.map_fullscreen();
+    let plain = f.show();
+    assert!(Plan::build(&plain).unwrap().direct(&plain).is_some());
+    f.input.show_power_menu(f.start);
+    let scene = f.show();
+    let frame = scene.shell.as_ref().unwrap();
+    assert!(frame.immersive && frame.layers.power().is_some());
+    assert!(scene.scanout_candidate().is_none());
+    assert!(Plan::build(&scene).unwrap().direct(&scene).is_none());
+    assert!(
+        f.input
+            .focus_plan(f.server.dialogs(), None)
+            .keyboard
+            .is_none()
+    );
+    f.input.close_power_menu();
+    let plain = f.show();
+    assert!(Plan::build(&plain).unwrap().direct(&plain).is_some());
+    assert!(
+        f.input
+            .focus_plan(f.server.dialogs(), None)
+            .keyboard
+            .is_some()
+    );
+}
+
+#[test]
+fn volume_and_power_share_the_display_but_never_a_press() {
+    use crate::{input::ShellEvent, scene::Plan};
+    let mut f = Fixture::new();
+    f.map_fullscreen();
+    f.input.show_power_menu(f.start);
+    let before = f.show();
+    let cells = before.shell.as_ref().unwrap().layers.power().unwrap().1;
+    f.input.show_volume();
+    let scene = f.show();
+    let frame = scene.shell.as_ref().unwrap();
+    assert_eq!(cells, frame.layers.power().unwrap().1);
+    let r = frame.layers.volume().unwrap();
+    assert!(Plan::build(&scene).unwrap().direct(&scene).is_none());
+    let center = |r: crate::panel::Rect| {
+        [
+            (r.loc.x + r.size.w / 2) as f64 / 1440.,
+            (r.loc.y + r.size.h / 2) as f64 / 3120.,
+        ]
+    };
+    let slot = Some(0).into();
+    f.send(1, Touch::Down(slot, center(r)));
+    f.send(2, Touch::Up(slot));
+    assert!(matches!(
+        f.input.router.events.as_slice(),
+        [ShellEvent::VolumeTo(_)]
+    ));
+    f.input.router.events.clear();
+    f.send(3, Touch::Down(slot, center(cells[1])));
+    f.send(4, Touch::Up(slot));
+    assert!(matches!(
+        f.input.router.events.as_slice(),
+        [ShellEvent::Power(crate::power_menu::Choice::Shutdown(
+            crate::power_menu::ShutdownKind::Restart
+        ))]
+    ));
+    assert!(f.client.touch.is_empty());
+    f.input.close_power_menu();
+    let after = f.show();
+    assert_eq!(after.shell.as_ref().unwrap().layers.volume(), Some(r));
+    assert!(Plan::build(&after).unwrap().direct(&after).is_none());
+}
+
+#[test]
+fn displayed_menu_and_live_revocation_guard_both_sides_of_a_flip() {
+    use crate::input::ShellEvent;
+    let mut f = Fixture::new();
+    f.map_fullscreen();
+    f.show();
+    f.input.show_power_menu(f.start);
+    let pending = f.submit();
+    let slot = Some(0).into();
+    let tap = |f: &mut Fixture, t| {
+        f.send(t, Touch::Down(slot, [0.5, 0.5]));
+        f.send(t + 1, Touch::Up(slot));
+    };
+    tap(&mut f, 1);
+    assert!(f.client.touch.is_empty() && f.input.router.events.is_empty());
+    assert!(f.server.frames.borrow_mut().complete(pending));
+    tap(&mut f, 3);
+    assert!(matches!(
+        f.input.router.events.as_slice(),
+        [ShellEvent::Power(_)]
+    ));
+    f.input.router.events.clear();
+    f.input.close_power_menu();
+    let rejected = f.submit();
+    f.server.frames.borrow_mut().reject(rejected);
+    tap(&mut f, 5);
+    assert!(f.client.touch.is_empty() && f.input.router.events.is_empty());
+    f.show();
+    tap(&mut f, 7);
+    assert!(!f.client.touch.is_empty());
+}
+
+#[test]
+fn a_new_paint_step_blocks_primary_plane_even_with_a_single_root() {
+    use crate::scene::{Paint, Plan};
+    let mut f = Fixture::new();
+    f.map_fullscreen();
+    let scene = f.show();
+    let mut plan = Plan::build(&scene).unwrap();
+    assert!(plan.direct(&scene).is_some());
+    plan.steps
+        .push(Paint::Solid(plan.panel.app, [0., 0., 0., 0.1]));
+    assert!(scene.scanout_candidate().is_some() && plan.direct(&scene).is_none());
+}

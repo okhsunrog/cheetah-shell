@@ -14,7 +14,7 @@ mod xdg;
 use crate::panel::Panel;
 use buffers::Buffers;
 use clients::Role;
-pub use lock::Lock;
+pub use lock::{Lock, LockView};
 use smithay::{
     backend::renderer::gles::GlesRenderer,
     input::{Seat, SeatState, pointer::PointerHandle},

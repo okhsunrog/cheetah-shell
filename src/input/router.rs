@@ -17,12 +17,15 @@ enum Sequence {
         start: [f64; 2],
     },
     Intercepted {
+        owner: Option<TouchSlot>,
+        start: [f64; 2],
         slots: Vec<TouchSlot>,
     },
 }
 
 #[derive(Default)]
 pub struct InputRouter {
+    pub back: crate::gesture::back::Back,
     sequence: Sequence,
     forwarded: std::collections::HashSet<super::Keycode>,
     pub(super) pointer: [f64; 2],
@@ -43,6 +46,8 @@ pub(super) enum Dispatch {
     Motion([f64; 2]),
     Up(TouchSlot, u32),
     Cancel,
+    BackMotion,
+    BackUp,
     Consumed,
 }
 
@@ -95,7 +100,7 @@ impl InputRouter {
         match &self.sequence {
             Sequence::Idle => &[],
             Sequence::Shell { slot, .. } => std::slice::from_ref(slot),
-            Sequence::Client { slots, .. } | Sequence::Intercepted { slots } => slots,
+            Sequence::Client { slots, .. } | Sequence::Intercepted { slots, .. } => slots,
         }
     }
 
@@ -104,7 +109,11 @@ impl InputRouter {
         if let Some(Contact::Navigation { tap_at }) = &mut self.contact {
             *tap_at = None;
         }
-        if matches!(self.sequence, Sequence::Client { .. }) {
+        if matches!(
+            self.sequence,
+            Sequence::Client { .. } | Sequence::Intercepted { .. }
+        ) {
+            self.back.cancel();
             self.arena.cancel();
             self.sequence = Sequence::Idle;
         }
@@ -112,7 +121,11 @@ impl InputRouter {
 
     pub(super) fn cancel_touch(&mut self) {
         self.arena.cancel();
-        if matches!(std::mem::take(&mut self.sequence), Sequence::Client { .. }) {
+        self.back.cancel();
+        if matches!(
+            std::mem::take(&mut self.sequence),
+            Sequence::Client { .. } | Sequence::Intercepted { .. }
+        ) {
             self.client_events.push(ClientEvent::TouchCancel);
         }
     }
@@ -133,13 +146,13 @@ impl InputRouter {
                         return Dispatch::Down(p);
                     }
                     Sequence::Idle => {
-                        self.arena = Arena::for_client(p, suppress_back);
+                        self.arena = Arena::for_client(p, suppress_back, self.back.extent);
                         self.sequence = Sequence::Client {
                             slots: vec![slot],
                             start: p,
                         };
                     }
-                    Sequence::Intercepted { slots } if !slots.contains(&slot) => {
+                    Sequence::Intercepted { slots, .. } if !slots.contains(&slot) => {
                         slots.push(slot);
                         return Dispatch::Consumed;
                     }
@@ -157,13 +170,24 @@ impl InputRouter {
             }
             Touch::Motion(slot, p) => match &mut self.sequence {
                 Sequence::Shell { slot: id, .. } if *id == slot => return Dispatch::Motion(p),
+                Sequence::Intercepted {
+                    start,
+                    owner: Some(id),
+                    ..
+                } if *id == slot => {
+                    self.back.drag(*start, p);
+                    return Dispatch::BackMotion;
+                }
                 Sequence::Client { slots, start } if slots.contains(&slot) => {
-                    if self.arena.intercept_back(*start, p) {
+                    if self.arena.intercept_back(*start, p, self.back.extent) {
+                        self.back.drag(*start, p);
                         self.sequence = Sequence::Intercepted {
+                            start: *start,
+                            owner: Some(slot),
                             slots: std::mem::take(slots),
                         };
-                        self.client_events.push(ClientEvent::TouchBack(time));
-                        return Dispatch::Consumed;
+                        self.client_events.push(ClientEvent::CaptureBack);
+                        return Dispatch::BackMotion;
                     }
                     self.client_events
                         .push(ClientEvent::TouchMotion(slot, p, time));
@@ -176,11 +200,24 @@ impl InputRouter {
                     self.sequence = Sequence::Idle;
                     return Dispatch::Up(slot, down);
                 }
-                Sequence::Intercepted { slots } => {
+                Sequence::Intercepted { slots, owner, .. } => {
+                    let finish = *owner == Some(slot);
+                    if finish {
+                        *owner = None;
+                        if self.back.armed() {
+                            self.client_events.push(ClientEvent::TouchBack(time));
+                            self.arena.complete(Kind::Back);
+                        } else {
+                            self.client_events.push(ClientEvent::TouchCancel);
+                            self.arena.cancel();
+                        }
+                    }
                     slots.retain(|s| *s != slot);
                     if slots.is_empty() {
                         self.sequence = Sequence::Idle;
-                        self.arena.complete(Kind::Back);
+                    }
+                    if finish {
+                        return Dispatch::BackUp;
                     }
                 }
                 Sequence::Client { slots, .. } => {
@@ -239,7 +276,11 @@ mod tests {
             router.route(Touch::Up(a), false, false, 4);
             assert!(matches!(
                 router.client_events.as_slice(),
-                [ClientEvent::TouchDown(_, _, 1), ClientEvent::TouchBack(2)]
+                [
+                    ClientEvent::TouchDown(_, _, 1),
+                    ClientEvent::CaptureBack,
+                    ClientEvent::TouchBack(4)
+                ]
             ));
         }
     }

@@ -22,42 +22,17 @@ impl ShellState {
     /// Consult current policy even between frames. The seat may still hold
     /// the previous focus until the next display submission.
     pub fn keyboard_target(&self) -> KeyboardTarget {
-        use KeyboardTarget::*;
-        if self.dark {
-            return Blocked;
-        }
-        if self.locked {
-            return Lock;
-        }
-        if self.covered {
-            return Blocked;
-        }
-        if self.shade.engaged() || self.cards.selected.is_some() {
-            return Shell;
-        }
-        if self.layer_focus.is_some() {
-            return Layer;
-        }
-        if self.drawer.engaged() || self.settings_active() {
-            if self.editing && (self.drawer.position >= 0.99 || self.settings_active()) {
-                return Editor;
-            }
-            return Shell;
-        }
-        if self.wm.active().is_some() {
-            Application
-        } else {
-            Shell
-        }
+        self.policy().keyboard()
     }
 
     pub fn focus_plan(&self, dialogs: &Dialogs, editor: Option<&WlSurface>) -> FocusPlan {
+        let policy = self.policy();
         let active = self
             .wm
             .active()
             .and_then(Task::surface)
-            .filter(|_| !self.dark && !self.covered && !self.locked);
-        let keyboard = match self.keyboard_target() {
+            .filter(|_| policy.view().is_some());
+        let keyboard = match policy.keyboard() {
             KeyboardTarget::Application => {
                 active.map(|root| dialogs.get(root).and_then(|d| d.last()).unwrap_or(root))
             }
@@ -87,11 +62,13 @@ mod tests {
         assert_eq!(shell.keyboard_target(), KeyboardTarget::Editor);
         shell.shade.open(t);
         assert_eq!(shell.keyboard_target(), KeyboardTarget::Shell);
-        shell.covered = true;
+        shell.wake_screen = true;
+        shell.toggle_screen_power();
+        shell.toggle_screen_power();
         assert_eq!(shell.keyboard_target(), KeyboardTarget::Blocked);
-        shell.locked = true;
+        shell.lock = crate::server::LockView::sealed();
         assert_eq!(shell.keyboard_target(), KeyboardTarget::Lock);
-        shell.dark = true;
+        shell.toggle_screen_power();
         assert_eq!(shell.keyboard_target(), KeyboardTarget::Blocked);
     }
 }

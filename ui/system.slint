@@ -1,6 +1,6 @@
 export struct Notice {
     id: int, app: string, title: string, body: string, urgent: bool,
-    primary: string, secondary: string,
+    primary: string, secondary: string, primary-key: string, secondary-key: string,
 }
 export global SystemUi {
     in property <bool> covered;
@@ -12,7 +12,9 @@ export global SystemUi {
     // Power menu rows by index: sleep, restart, power off.
     in property <int> power-busy: -1;
     in property <int> power-failed: -1;
-    callback notify-action(int, int);
+    callback invoke-notice(int, string);
+    callback dismiss-notice(int);
+    callback clear-notices();
     callback toggle-quiet();
     callback power-choice(int);
 }
@@ -124,11 +126,11 @@ export component NoticeCard inherits Rectangle {
         text: root.item.title; font-size: 16px; font-weight: 600; color: white; }
     Text { x: 16px; y: 54px; height: 35px; width: parent.width - 32px; overflow: elide;
         text: root.item.body; wrap: word-wrap; vertical-alignment: top; font-size: 14px; color: #c3d7d6; }
-    TouchArea { height: 92px; clicked => { SystemUi.notify-action(root.item.id, 0); } }
+    TouchArea { height: 92px; clicked => { SystemUi.invoke-notice(root.item.id, "default"); } }
     Rectangle { x: parent.width - 44px; y: 0; width: 44px; height: 44px;
         accessible-role: button; accessible-label: @tr("Dismiss");
         Image { width: 19px; height: 19px; source: @image-url("icons/material/navigation_close.svg"); colorize: #daeae6; }
-        TouchArea { clicked => { SystemUi.notify-action(root.item.id, -1); } }
+        TouchArea { clicked => { SystemUi.dismiss-notice(root.item.id); } }
     }
     if !root.floating : Rectangle {
         x: 10px; width: parent.width - 20px; y: 90px; height: 36px;
@@ -138,7 +140,7 @@ export component NoticeCard inherits Rectangle {
                 border-radius: 18px; background: #37565a;
                 Text { width: parent.width - 12px; text: label; overflow: elide; font-size: 14px;
                     font-weight: 600; color: #b7ebd8; horizontal-alignment: center; }
-                TouchArea { clicked => { SystemUi.notify-action(root.item.id, i+1); } }
+                TouchArea { clicked => { SystemUi.invoke-notice(root.item.id, i == 0 ? root.item.primary-key : root.item.secondary-key); } }
             }
         }
     }

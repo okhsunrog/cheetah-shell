@@ -63,7 +63,7 @@ impl Compositor {
             ),
             self.shell.hold_wait(now),
             self.probes.capture.as_ref().map(|_| Duration::from_secs(1)),
-            (!self.shell.locked)
+            (!self.shell.lock.held())
                 .then(slint::platform::duration_until_next_timer_update)
                 .flatten(),
             self.notices.timeout(),
@@ -72,15 +72,16 @@ impl Compositor {
                 .volume_key
                 .map(|(_, due, _)| due.saturating_duration_since(now)),
             self.shell
+                .overlays
                 .volume_until
-                .filter(|_| !self.shell.audio_held())
-                .map(|t| t.saturating_duration_since(now)),
+                .filter(|_| !self.shell.audio_held() && self.shell.motion_running())
+                .map(|t| t.saturating_duration_since(self.shell.motion_time(now))),
             self.shell
                 .opening
                 .as_ref()
                 .filter(|o| o.waiting())
                 .map(|o| o.deadline().saturating_duration_since(now)),
-            if self.shell.locked {
+            if self.shell.lock.held() {
                 None
             } else {
                 self.session.timeout(now)
@@ -145,7 +146,7 @@ impl Compositor {
         // Only the phone's own session sleeps, restarts or powers off. A
         // nested shell closes the menu and leaves its host alone.
         let choice = self.session.power_requested.take();
-        let allowed = self.output.native && !self.server.lock.held();
+        let allowed = self.output.native && !power && self.shell.policy().permits_power();
         if choice.is_some() && !allowed {
             self.shell.close_power_menu();
         }
@@ -154,23 +155,30 @@ impl Compositor {
             now,
             choice == Some(Choice::Sleep),
             power,
-            self.shell.dark,
+            self.shell.dark(),
             |op| op.request(&self.services),
         );
-        if let Some(choice) = choice {
+        if let Some(Choice::Shutdown(choice)) = choice {
             self.shutdown.start(choice, &self.services);
         }
         self.shutdown.step(now);
         let busy = self
             .shutdown
             .busy()
+            .map(Choice::Shutdown)
             .or(self.sleep.waiting().then_some(Choice::Sleep));
         let failed = self
             .shutdown
             .failed()
+            .map(Choice::Shutdown)
             .or(self.sleep.failed().then_some(Choice::Sleep));
-        if let Some(menu) = &mut self.shell.power_menu {
-            menu.busy = busy.is_some();
+        if let Some(menu) = &mut self.shell.overlays.power {
+            use crate::power_menu::Menu;
+            *menu = if busy.is_some() {
+                Menu::Busy
+            } else {
+                Menu::Ready
+            };
         }
         let sys = self.bar.bar.global::<shell_ui::SystemUi>();
         let (busy, failed) = (
@@ -184,8 +192,8 @@ impl Compositor {
             self.scheduler.request(Reason::Shell);
         }
         if toggle {
-            if !self.shell.dark && !self.server.lock.held() {
-                self.shell.volume_until = None;
+            if !self.shell.dark() && !self.server.lock.held() {
+                self.shell.overlays.volume_until = None;
                 self.shell.cancel(Instant::now());
                 self.shell.router.events.clear();
                 self.shell.router.reset_client();
@@ -201,11 +209,11 @@ impl Compositor {
             self.server.layout.cancel_wait();
             self.backend.toggle_power();
             self.frames.borrow_mut().invalidate();
-            self.shell.toggle_screen_power(self.server.lock.held());
+            self.shell.toggle_screen_power();
             // The panel came back because sleep failed: show the reason
             // where it was asked for.
-            if self.sleep.failed() && !self.shell.dark && !self.server.lock.held() {
-                self.shell.power_menu = Some(Default::default());
+            if self.sleep.failed() && !self.shell.dark() && !self.server.lock.held() {
+                self.shell.show_power_menu(now);
             }
             self.scheduler.invalidate();
         }
@@ -213,19 +221,23 @@ impl Compositor {
             .lock
             .confirm_shown(self.frames.borrow().shown_id());
         self.shell.repeat_volume(Instant::now());
-        if self.covered != self.shell.covered {
-            self.covered = self.shell.covered;
+        if self.bar.bar.global::<shell_ui::SystemUi>().get_covered() != self.shell.covered() {
             self.bar
                 .bar
                 .global::<shell_ui::SystemUi>()
-                .set_covered(self.covered);
+                .set_covered(self.shell.covered());
             self.bar.invalidate_chrome();
             self.composition.invalidate();
             self.scheduler.request(Reason::Shell);
         }
-        if !self.shell.audio_held() && self.shell.volume_until.is_some_and(|t| Instant::now() >= t)
+        if !self.shell.audio_held()
+            && self
+                .shell
+                .overlays
+                .volume_until
+                .is_some_and(|t| self.shell.motion_time(now) >= t)
         {
-            self.shell.volume_until = None;
+            self.shell.overlays.volume_until = None;
             self.composition.invalidate();
             self.scheduler.request(Reason::Shell);
         }
@@ -239,12 +251,12 @@ impl Compositor {
             self.server.notify_activity();
         }
         self.bar.access.update(&self.shell);
+        let covered = self.shell.covered();
         for e in self.shell.router.access.drain(..) {
-            self.bar
-                .access_event(e, self.server.lock.held() || self.covered);
+            self.bar.access_event(e, self.server.lock.held() || covered);
         }
         for event in self.shell.router.client_events.drain(..) {
-            if !self.covered || self.server.lock.held() {
+            if !covered || self.server.lock.held() {
                 self.server
                     .client_event(event, self.start.elapsed().as_millis() as u32);
             }
@@ -280,10 +292,11 @@ impl Compositor {
                 && self.scheduler.sample_animation(now, self.backend.refresh());
         if animate {
             let now = self.shell.motion_time(now);
+            self.shell.router.back.tick(now);
             self.shell.drawer.tick_on_output(now, self.bar.atlas.ph);
             self.shell.shade.tick_on_output(now, self.bar.atlas.ph);
         }
-        if self.covered {
+        if self.shell.covered() {
             self.shell.router.events.retain(|e| {
                 matches!(
                     e,
@@ -336,7 +349,7 @@ impl Compositor {
     }
 
     fn sync_lock(&mut self, lost: bool) {
-        if lost || self.shell.locked != self.server.lock.held() {
+        if self.server.lock.take_changed() || lost {
             self.bar.reset_settings();
             self.bar.invalidate_settings();
             self.shell.opening = None;
@@ -345,12 +358,10 @@ impl Compositor {
             self.shell.router.events.clear();
             self.shell.router.access.clear();
             self.shell.router.volume_key = None;
-            self.shell.volume_until = None;
-            self.shell.power_menu = None;
+            self.shell.overlays = Default::default();
             self.bar.actions.borrow_mut().clear();
             self.shell.notice_actions.clear();
             self.shell.router.reset_client();
-            self.shell.locked = self.server.lock.held();
             self.bar.access.update(&self.shell);
             self.scheduler.request(Reason::Output);
         }

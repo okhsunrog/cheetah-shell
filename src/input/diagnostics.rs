@@ -48,8 +48,8 @@ impl Target {
         match self {
             Self::Blocked | Self::Cover | Self::DismissOpening => [78, 12, 16, 96],
             Self::Audio { .. } | Self::Light => [16, 108, 68, 124],
-            Self::Banner(_) => [105, 42, 18, 120],
-            Self::SideBar | Self::Shade(_) => [18, 38, 116, 132],
+            Self::Banner(..) => [105, 42, 18, 120],
+            Self::SideBar | Self::Shade(..) => [18, 38, 116, 132],
             Self::Card { .. } | Self::Power(_) => [118, 10, 78, 144],
             Self::Launcher { .. } => [65, 48, 100, 112],
             Self::SettingsEdge => [110, 32, 8, 128],
@@ -66,7 +66,7 @@ impl ShellState {
     pub fn diagnostic_overlay(&self, scene: &SceneSnapshot) -> Option<Overlay> {
         let mode = self.playground.as_ref()?.overlay;
         let f = scene.shell.as_ref()?;
-        if mode == Mode::Off || f.cover.is_some() || self.locked || self.dark {
+        if mode == Mode::Off || f.cover.is_some() || self.lock.held() || self.dark() {
             return None;
         }
         let mut batches: BTreeMap<Rgba, Vec<Rect>> = BTreeMap::new();

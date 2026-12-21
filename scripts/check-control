@@ -184,6 +184,36 @@ for _ in {1..300}; do
     sleep .05
 done
 ctl pause | jq -e '.fullscreen'
+# A single fullscreen client stays mapped while overlays revoke direct
+# scanout. A primary-only backend must see every visible paint command.
+ctl inspect scene | jq -e '.direct_candidate'
+ctl touch down 0 12 1500
+ctl touch move 0 115 1500
+ctl inspect scene | jq -e '.back.armed==false and (.direct_candidate|not)'
+ctl touch move 0 270 1500
+ctl inspect scene | jq -e '.back.armed and .back.bounds[0] > 0'
+ctl touch move 0 35 1500
+ctl touch up 0
+ctl advance 250ms
+ctl inspect scene | jq -e '.back==null and .direct_candidate'
+ctl power press
+ctl advance 550ms
+ctl power release
+ctl inspect scene >"$artifacts/power.json"
+jq -e '(.power|length)==3 and (.direct_candidate|not)' "$artifacts/power.json"
+ctl inspect focus | jq -e '.keyboard==null and .active!=null'
+ctl volume up
+ctl inspect scene | jq -e --slurpfile before "$artifacts/power.json" '
+    .power==$before[0].power and .volume!=null and (.direct_candidate|not)
+    and (.power[1][0]+.power[1][2])<.volume[0]'
+ctl inspect hit 1296 1550 | jq -e '.target=="volume" and .candidate==null'
+ctl touch down 0 1296 1550
+ctl touch up 0
+ctl inspect scene | jq -e '.power!=null and .volume!=null'
+ctl advance 3100ms
+ctl inspect scene | jq -e '.power!=null and .volume==null and (.direct_candidate|not)'
+ctl key 1
+ctl inspect scene | jq -e '.power==null and .direct_candidate'
 timeout 5s "$target/cheetahctl" rotate 90 | jq -e '.paused and .width == 3120'
 ctl inspect scene | jq -e '.output == [3120,1440]'
 ctl quit

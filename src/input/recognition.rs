@@ -3,29 +3,26 @@
 use super::Contact;
 use crate::gesture::arena::{Arena, Kind};
 
-pub(super) fn at_edge(p: [f64; 2]) -> bool {
-    !(0.045..=0.955).contains(&p[0])
-}
-pub(super) fn inward(start: [f64; 2], p: [f64; 2]) -> bool {
-    (p[0] - start[0]) * if start[0] < 0.5 { 1. } else { -1. } > 0.15
-}
+use crate::gesture::back::{Direction, Extent};
 
 impl Arena {
-    pub(super) fn for_client(start: [f64; 2], suppress_back: bool) -> Self {
-        if !suppress_back && at_edge(start) {
+    pub(super) fn for_client(start: [f64; 2], suppress_back: bool, extent: Extent) -> Self {
+        if !suppress_back && extent.at_edge(start) {
             Self::new(&[Kind::Client, Kind::Back])
         } else {
             Self::exclusive(Kind::Client)
         }
     }
-    pub(super) fn intercept_back(&mut self, start: [f64; 2], p: [f64; 2]) -> bool {
-        if (p[1] - start[1]).abs() > 0.04 {
-            self.claim(Kind::Client);
-            return false;
+    pub(super) fn intercept_back(&mut self, start: [f64; 2], p: [f64; 2], extent: Extent) -> bool {
+        match extent.direction(start, p) {
+            Direction::Scroll => {
+                self.claim(Kind::Client);
+                false
+            }
+            Direction::Inward => self.claim(Kind::Back),
+            Direction::Pending => false,
         }
-        inward(start, p) && self.claim(Kind::Back)
     }
-
     pub(super) fn for_contact(contact: &Contact) -> Self {
         use Contact::*;
         match contact {
@@ -47,7 +44,7 @@ impl Arena {
         }
     }
 
-    pub(super) fn observe(&mut self, contact: &Contact, p: [f64; 2]) {
+    pub(super) fn observe(&mut self, contact: &Contact, p: [f64; 2], extent: Extent) {
         if !self.pending() {
             return;
         }
@@ -80,15 +77,20 @@ impl Arena {
                     self.claim(Kind::Page);
                 }
             }
-            SettingsEdge { .. } if dy > 0.04 && dy > dx => {
-                self.claim(Kind::Settings);
-            }
-            SettingsEdge { .. } | SideBar(_) if drag => {
-                self.reject(Kind::Tap);
-                if inward(start, p) && dy < 0.10 {
+            SettingsEdge { .. } | SideBar(_) => match extent.direction(start, p) {
+                Direction::Scroll => {
+                    if matches!(contact, SettingsEdge { .. }) {
+                        self.claim(Kind::Settings);
+                    } else {
+                        self.cancel();
+                    }
+                }
+                Direction::Inward => {
                     self.claim(Kind::Back);
                 }
-            }
+                Direction::Pending if drag => self.reject(Kind::Tap),
+                _ => {}
+            },
             Shade { .. } if drag => {
                 self.claim(Kind::Shade);
             }
@@ -108,12 +110,18 @@ mod tests {
     fn scroll_rejects_back_even_after_returning_to_the_edge() {
         for x in [0.01, 0.99] {
             let start = [x, 0.5];
-            let mut race = Arena::for_client(start, false);
-            assert!(!race.intercept_back(start, [0.5, 0.6]));
-            assert!(!race.intercept_back(start, [0.5, 0.5]));
+            let mut race = Arena::for_client(start, false, Extent::default());
+            assert!(!race.intercept_back(start, [0.5, 0.6], Extent::default()));
+            assert!(!race.intercept_back(start, [0.5, 0.5], Extent::default()));
             assert_eq!(race.winner(), Some(Kind::Client));
-            assert!(Arena::for_client(start, false).intercept_back(start, [0.5, 0.5]));
-            assert!(!Arena::for_client(start, true).accepts(Kind::Back));
+            assert!(
+                Arena::for_client(start, false, Extent::default()).intercept_back(
+                    start,
+                    [0.5, 0.5],
+                    Extent::default()
+                )
+            );
+            assert!(!Arena::for_client(start, true, Extent::default()).accepts(Kind::Back));
         }
     }
 
@@ -125,11 +133,11 @@ mod tests {
             down: std::time::Instant::now(),
         };
         let mut race = Arena::for_contact(&c);
-        race.observe(&c, [0.485, 0.5]);
+        race.observe(&c, [0.485, 0.5], Extent::default());
         assert!(race.accepts(Kind::Tap));
         assert!(!race.accepts(Kind::Drawer));
         for p in [[0.4, 0.5], [0.5, 0.1], [0.5, 0.5]] {
-            race.observe(&c, p);
+            race.observe(&c, p, Extent::default());
             assert_eq!(race.winner(), Some(Kind::Page));
             assert!(!race.accepts(Kind::Tap));
         }
@@ -220,7 +228,7 @@ mod sequences {
         }
         assert!(matches!(
             s.router.client_events.as_slice(),
-            [TouchDown(..), TouchBack(_)]
+            [TouchDown(..), CaptureBack, TouchBack(_)]
         ));
         assert!(!s.router.touching());
         assert_eq!(s.gesture().winner(), Some(Kind::Back));

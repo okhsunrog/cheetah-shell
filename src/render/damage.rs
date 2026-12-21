@@ -201,7 +201,7 @@ mod tests {
         let mut shell = ShellState::new(false);
         shell.configure_geometry(&p, a);
         shell.drawer.position = position;
-        let f = ShellFrame::new(&shell, p, a, 0, 0, 0);
+        let f = ShellFrame::new(&shell, p, a, 0, 0, 0, false);
         Plan::desktop::<()>(&f, &[], false)
     }
 

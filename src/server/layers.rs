@@ -185,12 +185,7 @@ impl Server {
     /// The current protocol state can revoke access immediately. New access
     /// requires the matching layer to have reached a displayed frame.
     pub fn sync_layer_focus(&mut self, shell: &mut crate::state::ShellState, time: u32) {
-        let blocked = self.lock.held()
-            || shell.dark
-            || shell.covered
-            || shell.shade.engaged()
-            || shell.cards.selected.is_some()
-            || shell.opening.is_some();
+        let blocked = self.lock.held() || !shell.policy().accepts_layers();
         let visible = |surface: &WlSurface, mode| {
             self.stack.entries.iter().any(|entry| {
                 entry.mapped.is_some()

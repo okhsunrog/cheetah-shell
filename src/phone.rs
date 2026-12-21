@@ -684,7 +684,7 @@ impl Phone {
     pub fn try_scanout(
         &mut self,
         id: FrameId,
-        root: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+        candidate: crate::scene::DirectScanout<'_>,
         feedback: impl FnOnce() -> crate::presentation::Batch,
         touch_us: Option<u64>,
     ) -> bool {
@@ -693,6 +693,7 @@ impl Phone {
             renderer::{buffer_has_alpha, utils::with_renderer_surface_state},
         };
         use smithay::utils::{Rectangle, Transform};
+        let root = candidate.root();
         let geometry = crate::server::window_geometry(root);
         let dst = Rectangle::from_size(self.mode().size);
         let candidate = with_renderer_surface_state(root, |state| {

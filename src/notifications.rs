@@ -19,6 +19,49 @@ const BUS: &str = "org.freedesktop.Notifications";
 const PATH: &str = "/org/freedesktop/Notifications";
 const LIMIT: usize = 64;
 
+/// Incremented under the inbox lock, including replacements with the same
+/// public D-Bus id. The displayed list is a capability for this revision only.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Revision(u64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoticeId(pub u32);
+
+#[derive(Clone, Copy, Default)]
+pub struct Model {
+    pub revision: Revision,
+    pub banner: Option<NoticeId>,
+}
+
+impl Model {
+    pub fn contains(self, banner: crate::system::Banner) -> bool {
+        self.banner == Some(banner.id) && self.revision == banner.revision
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Action {
+    Clear,
+    Dismiss(NoticeId),
+    Expand(NoticeId),
+    Hide(NoticeId),
+    Invoke(NoticeId, String),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Request {
+    ToggleQuiet,
+    At(Revision, Action),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Effect {
+    Ignore,
+    Stay,
+    Open,
+    Close,
+}
+
 struct Entry {
     id: u32,
     owner: String,
@@ -37,15 +80,19 @@ impl Entry {
             .actions
             .iter()
             .filter(|(k, _)| k != "default")
-            .map(|(_, label)| label.as_str());
+            .map(|(key, label)| (key.as_str(), label.as_str()));
+        let (primary_key, primary) = labels.next().unwrap_or_default();
+        let (secondary_key, secondary) = labels.next().unwrap_or_default();
         Notice {
             id: self.id as i32,
             app: self.app.as_str().into(),
             title: self.title.as_str().into(),
             body: self.body.as_str().into(),
             urgent: self.urgent,
-            primary: labels.next().unwrap_or_default().into(),
-            secondary: labels.next().unwrap_or_default().into(),
+            primary: primary.into(),
+            primary_key: primary_key.into(),
+            secondary: secondary.into(),
+            secondary_key: secondary_key.into(),
         }
     }
 }
@@ -54,6 +101,7 @@ enum Signal {
     Action(u32, String),
 }
 struct Inbox {
+    revision: Revision,
     next: u32,
     entries: Vec<Entry>,
     banner: Option<(u32, Instant)>,
@@ -63,6 +111,7 @@ struct Inbox {
 impl Inbox {
     fn remove(&mut self, id: u32, reason: u32) {
         if let Some(i) = self.entries.iter().position(|e| e.id == id) {
+            self.revision.0 = self.revision.0.wrapping_add(1);
             self.entries.remove(i);
             if self.banner.is_some_and(|(b, _)| b == id) {
                 self.banner = None;
@@ -100,6 +149,7 @@ impl Inbox {
                 Instant::now() + Duration::from_secs(if entry.urgent { 8 } else { 5 }),
             ));
         }
+        self.revision.0 = self.revision.0.wrapping_add(1);
         self.entries.insert(0, entry);
         self.dirty = true;
         id
@@ -117,43 +167,45 @@ impl Inbox {
             self.remove(e.id, 1);
         }
     }
-    fn act(&mut self, id: u32, index: i32) -> bool {
-        if index == -1 {
-            if id == 0 {
+    fn act(&mut self, revision: Revision, action: Action) -> Effect {
+        // A D-Bus message may already have changed the inbox even though
+        // the Slint model has not been refreshed by the event loop yet.
+        if revision != self.revision {
+            return Effect::Ignore;
+        }
+        let id = match &action {
+            Action::Clear => {
                 while let Some(e) = self.entries.last() {
                     self.remove(e.id, 2);
                 }
-            } else {
-                self.remove(id, 2);
+                return Effect::Stay;
             }
-            return false;
-        }
+            Action::Dismiss(id) => {
+                self.remove(id.0, 2);
+                return Effect::Stay;
+            }
+            Action::Expand(id) | Action::Hide(id) | Action::Invoke(id, _) => id.0,
+        };
+        let Some(e) = self.entries.iter().find(|e| e.id == id) else {
+            return Effect::Ignore;
+        };
         if self.banner.is_some_and(|(b, _)| b == id) {
             self.banner = None;
             self.dirty = true;
         }
-        let Some(e) = self.entries.iter().find(|e| e.id == id) else {
-            return false;
-        };
-        if index < 0 {
-            return index == -2;
-        }
-        let action = if index == 0 {
-            e.actions.iter().find(|(k, _)| k == "default")
-        } else {
-            e.actions
-                .iter()
-                .filter(|(k, _)| k != "default")
-                .nth(index as usize - 1)
-        };
-        if let Some((key, _)) = action {
-            let _ = self.out.send(Signal::Action(id, key.clone()));
-            if !e.resident {
-                self.remove(id, 2);
+        match action {
+            Action::Expand(_) => Effect::Open,
+            Action::Hide(_) => Effect::Stay,
+            Action::Invoke(_, key) if e.actions.iter().any(|(k, _)| *k == key) => {
+                let _ = self.out.send(Signal::Action(id, key));
+                if !e.resident {
+                    self.remove(id, 2);
+                }
+                Effect::Close
             }
-            return false;
+            Action::Invoke(_, key) if key == "default" => Effect::Open,
+            _ => Effect::Ignore,
         }
-        true
     }
 }
 
@@ -266,6 +318,7 @@ impl Hub {
     ) -> anyhow::Result<Self> {
         let (out, mut rx) = mpsc::unbounded_channel();
         let inbox = Arc::new(Mutex::new(Inbox {
+            revision: Revision::default(),
             next: 0,
             entries: vec![],
             banner: None,
@@ -339,22 +392,27 @@ impl Hub {
         let mut inbox = self.inbox.lock().unwrap();
         let now = Instant::now();
         inbox.expire(now);
-        for (id, index) in input.notice_actions.drain(..) {
-            if input.covered || input.locked {
+        let policy = input.policy();
+        for request in input.notice_actions.drain(..) {
+            if !policy.accepts_notices() {
                 continue;
             }
-            if id == 0 && index == 1 {
-                self.quiet = !self.quiet;
-                services.save(crate::services::preferences::Edit::Quiet(self.quiet));
-                inbox.dirty = true;
-            } else if inbox.act(id as u32, index) {
-                input.shade.open(now);
-            } else if index >= 0 {
-                input.shade.close(now);
+            match request {
+                Request::ToggleQuiet => {
+                    self.quiet = !self.quiet;
+                    services.save(crate::services::preferences::Edit::Quiet(self.quiet));
+                    inbox.dirty = true;
+                }
+                Request::At(revision, action) => match inbox.act(revision, action) {
+                    Effect::Ignore => continue,
+                    Effect::Open => input.shade.open(now),
+                    Effect::Close => input.shade.close(now),
+                    Effect::Stay => {}
+                },
             }
             input.requests.request(crate::scheduler::Reason::Shell);
         }
-        if (input.covered || input.locked || self.quiet || input.shade.position > 0.)
+        if (input.covered() || input.lock.held() || self.quiet || input.shade.position > 0.)
             && inbox.banner.take().is_some()
         {
             inbox.dirty = true;
@@ -384,7 +442,10 @@ impl Hub {
             .find(|e| Some(e.id) == inbox.banner.map(|b| b.0))
             .map(Entry::row)
             .unwrap_or_default();
-        input.banner = banner.id;
+        input.notices = Model {
+            revision: inbox.revision,
+            banner: inbox.banner.map(|(id, _)| NoticeId(id)),
+        };
         sys.set_banner(banner);
         if changed {
             ui.invalidate_settings();
@@ -401,6 +462,7 @@ mod tests {
         let (out, rx) = mpsc::unbounded_channel();
         (
             Inbox {
+                revision: Revision::default(),
                 next: 0,
                 entries: vec![],
                 banner: None,
@@ -434,7 +496,7 @@ mod tests {
         assert_eq!(i.put(entry("a"), id, true), id);
         assert_ne!(i.put(entry("b"), id, false), id);
         assert_eq!(i.entries.len(), 2);
-        i.act(id, 1);
+        i.act(i.revision, Action::Invoke(NoticeId(id), "reply".into()));
         assert!(matches!(rx.try_recv().unwrap(),Signal::Action(n,key) if n==id && key=="reply"));
         assert!(matches!(rx.try_recv().unwrap(),Signal::Closed(n,2) if n==id));
         assert!(i.banner.is_none());
@@ -446,7 +508,7 @@ mod tests {
         item.resident = true;
         item.expires = Some(Instant::now());
         let id = i.put(item, 0, true);
-        i.act(id, 0);
+        i.act(i.revision, Action::Invoke(NoticeId(id), "default".into()));
         assert!(matches!(rx.try_recv().unwrap(),Signal::Action(n,key) if n==id && key=="default"));
         assert_eq!(i.entries.len(), 1);
         i.expire(Instant::now());
@@ -460,7 +522,39 @@ mod tests {
             i.put(entry("a"), 0, true);
         }
         assert_eq!(i.entries.len(), LIMIT);
-        i.act(0, -1);
+        i.act(i.revision, Action::Clear);
         assert!(i.entries.is_empty() && i.banner.is_none());
+    }
+
+    #[test]
+    fn no_action_on_a_replaced_or_expired_row_before_the_ui_refreshes() {
+        let (mut i, mut rx) = inbox();
+        let id = i.put(entry("a"), 0, true);
+        let displayed = i.revision;
+        let mut next = entry("a");
+        next.actions = vec![("delete".into(), "Delete".into())];
+        assert_eq!(i.put(next, id, true), id);
+        for action in [
+            Action::Clear,
+            Action::Dismiss(NoticeId(id)),
+            Action::Invoke(NoticeId(id), "delete".into()),
+        ] {
+            assert_eq!(i.act(displayed, action), Effect::Ignore);
+        }
+        assert!(rx.try_recv().is_err());
+        let displayed = i.revision;
+        assert_eq!(
+            i.act(displayed, Action::Invoke(NoticeId(id), "reply".into())),
+            Effect::Ignore
+        );
+        assert!(rx.try_recv().is_err());
+        i.entries[0].expires = Some(Instant::now());
+        i.expire(Instant::now());
+        assert_eq!(
+            i.act(displayed, Action::Invoke(NoticeId(id), "delete".into())),
+            Effect::Ignore
+        );
+        assert!(matches!(rx.try_recv().unwrap(),Signal::Closed(n,1) if n==id));
+        assert!(rx.try_recv().is_err());
     }
 }

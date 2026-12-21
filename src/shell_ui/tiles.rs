@@ -291,23 +291,29 @@ mod tests {
         let atlas = Atlas::new(&panel);
         let mut shell = ShellState::new(false);
         shell.configure_geometry(&panel, atlas);
-        let visible = |s: &ShellState| {
-            let f = crate::layout::ShellFrame::new(s, panel, atlas, 0, 0, 0);
+        let visible = |s: &ShellState, fullscreen| {
+            let f = crate::layout::ShellFrame::new(s, panel, atlas, 0, 0, 0, fullscreen);
             let plan = Plan::desktop::<()>(&f, &[], false);
             Tile::ALL
                 .into_iter()
                 .filter(|t| plan.sources().any(|src| Tile::source(atlas, src) == *t))
                 .collect::<Vec<_>>()
         };
-        assert_eq!(visible(&shell), [Tile::Status, Tile::Sprites, Tile::Drawer]);
+        assert_eq!(
+            visible(&shell, false),
+            [Tile::Status, Tile::Sprites, Tile::Drawer]
+        );
         shell.wm.lift.reconcile(1, 0.);
-        assert_eq!(visible(&shell), [Tile::Status]);
-        shell.immersive = true;
-        assert!(visible(&shell).is_empty());
-        shell.immersive = false;
+        assert_eq!(visible(&shell, false), [Tile::Status]);
+        assert!(visible(&shell, true).is_empty());
         shell.shade.position = 0.5;
-        assert_eq!(visible(&shell), [Tile::Status, Tile::Sprites, Tile::Shade]);
-        shell.covered = true;
-        assert_eq!(visible(&shell), [Tile::Shade]);
+        assert_eq!(
+            visible(&shell, false),
+            [Tile::Status, Tile::Sprites, Tile::Shade]
+        );
+        shell.wake_screen = true;
+        shell.toggle_screen_power();
+        shell.toggle_screen_power();
+        assert_eq!(visible(&shell, false), [Tile::Shade]);
     }
 }

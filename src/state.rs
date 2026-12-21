@@ -9,6 +9,15 @@ use crate::{
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use std::time::Instant;
 
+/// Physical blanking and the unauthenticated wake cover. The independent
+/// Wayland lock has a single writer in server::lock and always takes priority.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Screen {
+    Workspace,
+    Cover,
+    Blank { require_swipe: bool },
+}
+
 pub struct ShellState {
     pub updates: crate::monitor::Updates,
     pub frames: Option<crate::presentation::DisplayedScene>,
@@ -28,22 +37,21 @@ pub struct ShellState {
     pub height_dp: f64,
     pub handle_top: f64,
     pub side_status: bool,
-    pub immersive: bool,
+    #[cfg(test)]
+    pub simulated_fullscreen: bool,
     pub requests: Requests,
     #[cfg(feature = "phone")]
     pub presented: Option<crate::phone::Flip>,
     pub layer_focus: Option<WlSurface>,
     pub editing: bool,
-    pub locked: bool,
+    pub lock: crate::server::LockView,
     pub lock_requested: bool,
     pub wake_screen: bool,
-    pub covered: bool,
-    pub dark: bool,
+    screen: Screen,
     pub pull: f64,
-    pub volume_until: Option<Instant>,
-    pub power_menu: Option<crate::power_menu::Menu>,
-    pub banner: i32,
-    pub notice_actions: Vec<(i32, i32)>,
+    pub overlays: crate::system::Overlays,
+    pub notices: crate::notifications::Model,
+    pub notice_actions: Vec<crate::notifications::Request>,
     pub orientation: crate::panel::Rotation,
     pub rotation_mode: crate::display::RotationMode,
     pub close: bool,
@@ -69,21 +77,24 @@ impl ShellState {
             height_dp: 1.,
             handle_top: 1.,
             side_status: false,
-            immersive: false,
+            #[cfg(test)]
+            simulated_fullscreen: false,
             requests: Requests::default(),
             #[cfg(feature = "phone")]
             presented: None,
             layer_focus: None,
             editing: false,
-            locked: false,
+            lock: Default::default(),
             lock_requested: false,
             wake_screen,
-            covered: wake_screen,
-            dark: false,
+            screen: if wake_screen {
+                Screen::Cover
+            } else {
+                Screen::Workspace
+            },
             pull: 0.,
-            volume_until: None,
-            power_menu: None,
-            banner: 0,
+            overlays: Default::default(),
+            notices: Default::default(),
             notice_actions: vec![],
             orientation: crate::panel::Rotation::Upright,
             rotation_mode: Default::default(),
@@ -109,9 +120,12 @@ impl ShellState {
             .map(|x| f64::from(x - panel.app.loc.x) / f64::from(panel.app.size.w));
         self.height_dp = f64::from(panel.app.size.h) / panel.pixels_per_logical;
         self.light.width = panel.app.size.w as f64 / panel.pixels_per_logical;
+        self.router.back.extent = crate::gesture::back::Extent {
+            width: self.light.width,
+            height: self.height_dp,
+        };
         self.handle_top = 1. - crate::gesture::NAVIGATION_HEIGHT_DP / self.height_dp;
         self.side_status = panel.side_status;
-        self.immersive = false;
         self.viewport = [
             panel.app.loc.x as f64 / size.w as f64,
             panel.app.loc.y as f64 / size.h as f64,
@@ -119,24 +133,49 @@ impl ShellState {
             panel.app.size.h as f64 / size.h as f64,
         ];
     }
-    pub fn toggle_screen_power(&mut self, session_locked: bool) {
-        self.dark = !self.dark;
-        self.power_menu = None;
-        // Block desktop input while blank even when no swipe is required.
-        // An external session lock owns its own surfaces and unlock path.
-        if self.dark {
-            if !session_locked {
-                self.covered = true;
-            }
-        } else {
-            self.covered &= self.wake_screen;
+    pub fn dark(&self) -> bool {
+        matches!(self.screen, Screen::Blank { .. })
+    }
+
+    pub fn covered(&self) -> bool {
+        matches!(
+            self.screen,
+            Screen::Cover
+                | Screen::Blank {
+                    require_swipe: true
+                }
+        )
+    }
+
+    pub fn uncover(&mut self) {
+        if self.screen == Screen::Cover && !self.lock.held() {
+            self.screen = Screen::Workspace;
         }
     }
 
+    pub fn toggle_screen_power(&mut self) {
+        self.screen = match self.screen {
+            Screen::Workspace => Screen::Blank {
+                require_swipe: !self.lock.held(),
+            },
+            Screen::Cover => Screen::Blank {
+                require_swipe: true,
+            },
+            Screen::Blank {
+                require_swipe: true,
+            } if self.wake_screen => Screen::Cover,
+            Screen::Blank { .. } => Screen::Workspace,
+        };
+        self.overlays = Default::default();
+    }
+
     pub fn animating(&self, ui: &crate::shell_ui::ShellUi) -> bool {
-        !self.locked
+        !self.lock.held()
             && ((self.motion_running()
-                && (self.wm.lift.animating() || self.drawer.animating() || self.shade.animating()))
+                && (self.router.back.animating()
+                    || self.wm.lift.animating()
+                    || self.drawer.animating()
+                    || self.shade.animating()))
                 || (self.settings_active() && ui.animating())
                 || self
                     .opening
@@ -156,22 +195,21 @@ impl ShellState {
     /// The menu covers every scene, including the wake cover. A locker owns
     /// the display it protects, and a dark panel has nothing to show.
     pub fn show_power_menu(&mut self, now: Instant) {
-        if self.dark || self.locked || self.power_menu.is_some() {
+        if self.dark() || self.lock.held() || self.overlays.power.is_some() {
             return;
         }
         self.cancel(now);
-        self.volume_until = None;
-        self.power_menu = Some(Default::default());
+        self.overlays.power = Some(crate::power_menu::Menu::Ready);
         self.requests.request(Reason::Shell);
     }
     /// A choice on its way to logind can no longer be withdrawn.
     pub fn close_power_menu(&mut self) {
-        if self.power_menu.is_some_and(|menu| !menu.busy) {
-            self.power_menu = None;
+        if self.overlays.power == Some(crate::power_menu::Menu::Ready) {
+            self.overlays.power = None;
             self.requests.request(Reason::Shell);
         }
     }
     pub fn volume_top(&self) -> f64 {
-        (self.height_dp * 0.23).min((self.height_dp - 178.).max(0.))
+        ((self.height_dp - 166.) / 2.).max(0.)
     }
 }

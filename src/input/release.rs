@@ -77,7 +77,7 @@ impl ShellState {
             Contact::Cover(start) => {
                 let up = (start[1] - p[1]) * self.height_dp;
                 let uncover =
-                    !self.dark && up >= 68. && up > ((p[0] - start[0]) * self.light.width).abs();
+                    !self.dark() && up >= 68. && up > ((p[0] - start[0]) * self.light.width).abs();
                 return Finish::new(
                     Motion::ResetCover,
                     if uncover {
@@ -89,28 +89,36 @@ impl ShellState {
             }
             Contact::Audio(mute) => Action::Volume {
                 mute: mute
-                    && self.audio_hit(p, self.shown().as_ref().and_then(|s| s.shell.as_ref())),
+                    && matches!(
+                        self.displayed_hit(p),
+                        Some(crate::system::Hit::Volume { mute: true })
+                    ),
             },
-            Contact::Banner(id, start) if id == self.banner => {
+            Contact::Banner(banner, close, start) if self.notices.contains(banner) => {
+                use crate::notifications::{Action as Notice, Request};
                 let dx = ((p[0] - start[0]) * self.light.width).abs();
-                let close = (start[0] - 0.5) * self.light.width > self.banner_width() / 2. - 44.
-                    && start[1] * self.height_dp < 55.;
                 let action = if close || dx > 54. {
-                    -1
+                    Notice::Dismiss(banner.id)
                 } else if (p[1] - start[1]) * self.height_dp > 35. {
-                    -2
+                    Notice::Expand(banner.id)
                 } else if (start[1] - p[1]) * self.height_dp > 20. {
-                    -3
+                    Notice::Hide(banner.id)
                 } else {
-                    0
+                    Notice::Invoke(banner.id, "default".into())
                 };
-                Action::Shell(ShellEvent::Banner(id, action))
+                Action::Shell(ShellEvent::Notice(Request::At(banner.revision, action)))
             }
             Contact::Banner(..) => Action::None,
             // Lift on the row that took the press. Anywhere else on the
             // dimmed scene dismisses, a slide off a row does nothing.
-            Contact::Power(Some(row)) if self.power_row(p) == Some(row) => {
-                Action::Shell(ShellEvent::Power(crate::power_menu::Choice::ALL[row]))
+            Contact::Power(Some(choice))
+                if self.displayed_hit(p)
+                    == Some(crate::system::Hit::Power(
+                        crate::power_menu::Menu::Ready,
+                        Some(choice),
+                    )) =>
+            {
+                Action::Shell(ShellEvent::Power(choice))
             }
             Contact::Power(Some(_)) => Action::None,
             Contact::Power(None) => Action::ClosePowerMenu,
@@ -149,7 +157,7 @@ impl ShellState {
                 Action::Shell(ShellEvent::SettingsTouch(p, TouchPhase::Ended, now))
             }
             Contact::SettingsEdge { start, down } => {
-                if self.router.arena.winner() == Some(Kind::Back) {
+                if self.router.arena.winner() == Some(Kind::Back) && self.router.back.armed() {
                     Action::Shell(ShellEvent::SettingsBack)
                 } else if !moved {
                     Action::SettingsTap(start, down)
@@ -158,8 +166,10 @@ impl ShellState {
                 }
             }
             Contact::SideBar(start) => self.side_action(start, p),
-            Contact::Shade { open, .. } => {
-                let action = if open && !moved && p[1] >= 0. {
+            Contact::Shade { open, revision, .. } => {
+                // A tap is synthesized at release. Never let Slint hit a newly
+                // inserted or reordered button at the original coordinates.
+                let action = if open && !moved && p[1] >= 0. && revision == self.notices.revision {
                     Action::Shell(ShellEvent::Tap(p, Layer::Shade, false))
                 } else {
                     Action::None
@@ -195,7 +205,10 @@ impl ShellState {
                 Action::OpenShade
             };
         }
-        if self.router.arena.winner() != Some(Kind::Back) || self.shade.engaged() {
+        if self.router.arena.winner() != Some(Kind::Back)
+            || !self.router.back.armed()
+            || self.shade.engaged()
+        {
             return Action::None;
         }
         if self.settings_active() {
@@ -248,8 +261,18 @@ mod tests {
     #[test]
     fn replacement_banner_cannot_receive_an_old_press() {
         let mut input = ShellState::new(false);
-        input.banner = 22;
-        let result = input.release(Contact::Banner(11, [0.5, 0.1]), Instant::now());
+        input.notices.banner = Some(crate::notifications::NoticeId(22));
+        let result = input.release(
+            Contact::Banner(
+                crate::system::Banner {
+                    id: crate::notifications::NoticeId(11),
+                    revision: input.notices.revision,
+                },
+                false,
+                [0.5, 0.1],
+            ),
+            Instant::now(),
+        );
         assert!(matches!(result.action, Action::None));
     }
 
@@ -260,6 +283,7 @@ mod tests {
         for contact in [
             Contact::Shade {
                 open: true,
+                revision: Default::default(),
                 start: p,
             },
             Contact::Launcher {
@@ -291,9 +315,15 @@ mod tests {
             top: 0.,
         };
         input.router.arena = super::super::Arena::for_contact(&contact);
-        input.router.arena.observe(&contact, [0.5, 0.4]);
+        input
+            .router
+            .arena
+            .observe(&contact, [0.5, 0.4], Default::default());
         input.router.pointer = [0.1, 0.5];
-        input.router.arena.observe(&contact, input.router.pointer);
+        input
+            .router
+            .arena
+            .observe(&contact, input.router.pointer, Default::default());
         let result = input.release(contact, now);
         assert!(matches!(result.motion, Motion::FinishDrawer(_)));
         assert!(matches!(result.action, Action::None));

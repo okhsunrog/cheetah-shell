@@ -6,13 +6,14 @@ use crate::{
     recents::Overlay,
     shell_ui::Atlas,
     state::ShellState,
-    wm::{TaskId, View},
+    wm::TaskId,
 };
 use std::time::Instant;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct CardPlacement {
     pub task: TaskId,
+    pub surface: Option<smithay::reexports::wayland_server::protocol::wl_surface::WlSurface>,
     pub bounds: Rect,
 }
 
@@ -32,9 +33,10 @@ pub struct ShellFrame {
     pub revision: u64,
     pub list_offset: i32,
     pub list_inset: i32,
-    pub view: View,
+    pub policy: crate::policy::Policy,
     pub cards: Overlay,
     pub placements: Vec<CardPlacement>,
+    pub card_scale: f64,
     pub settings: Option<Rect>,
     pub settings_active: bool,
     pub cover: Option<Rect>,
@@ -52,9 +54,8 @@ pub struct ShellFrame {
     pub brightness: f64,
     pub settings_light: Option<f64>,
     pub shade_light: i32,
-    pub volume: Option<Rect>,
-    pub power: Option<[Rect; 3]>,
-    pub banner: Option<(i32, Rect)>,
+    pub layers: crate::system::Stack,
+    pub notices: crate::notifications::Revision,
     pub immersive: bool,
 }
 
@@ -66,13 +67,12 @@ impl ShellFrame {
         revision: u64,
         list_offset: i32,
         list_inset: i32,
+        fullscreen: bool,
     ) -> Self {
+        let immersive =
+            fullscreen && s.opening.is_none() && s.shade.position == 0. && s.drawer.position == 0.;
         let work = panel.app;
-        let panel = if s.immersive {
-            panel.fullscreen()
-        } else {
-            panel
-        };
+        let panel = if immersive { panel.fullscreen() } else { panel };
         let app = panel.app;
         let px = |dp: f64| (dp * a.scale).round() as i32;
         let lift = &s.wm.lift;
@@ -88,32 +88,12 @@ impl ShellFrame {
             app.size.w,
             (shade_position * f64::from(app.size.h)).round() as i32,
         );
-        let cover = s.covered.then(|| {
+        let cover = s.covered().then(|| {
             let mut dst = app;
             dst.loc.y -= px(s.pull * 0.52);
             dst
         });
-        let banner = (s.banner != 0 && !s.covered).then(|| {
-            let w = px(s.banner_width());
-            (
-                s.banner,
-                rect(
-                    app.loc.x + (app.size.w - w) / 2,
-                    app.loc.y + px(8.),
-                    w,
-                    px(98.),
-                ),
-            )
-        });
-        let volume = s.volume_until.map(|_| {
-            rect(
-                app.loc.x + app.size.w - px(70.),
-                app.loc.y + px(s.volume_top()),
-                px(58.),
-                px(166.),
-            )
-        });
-        let power = s.power_menu.map(|_| crate::power_menu::cells(app, a.scale));
+        let layers = crate::system::Stack::sample(s, app, work, a.scale);
         let mut settings = None;
         let mut placements = Vec::new();
         for (index, task) in s.wm.tasks().iter().enumerate() {
@@ -124,6 +104,7 @@ impl ShellFrame {
                 }
                 placements.push(CardPlacement {
                     task: task.id,
+                    surface: task.surface().cloned(),
                     bounds,
                 });
             }
@@ -163,9 +144,10 @@ impl ShellFrame {
             revision,
             list_offset,
             list_inset,
-            view: s.wm.view(),
+            policy: s.policy(),
             cards: s.cards,
             placements,
+            card_scale: lift.scale(),
             settings,
             settings_active: s.settings_active(),
             cover,
@@ -183,10 +165,13 @@ impl ShellFrame {
             brightness: s.light.value,
             settings_light: s.light.settings_y,
             shade_light: px(Light::shade_y(s.height_dp)),
-            volume,
-            power,
-            banner,
-            immersive: s.immersive,
+            layers,
+            notices: if shade_position > 0. {
+                s.notices.revision
+            } else {
+                Default::default()
+            },
+            immersive,
         }
     }
 
@@ -200,11 +185,8 @@ impl ShellFrame {
     pub fn drawer_top(&self) -> f64 {
         f64::from(self.drawer.loc.y - self.work.loc.y) / f64::from(self.work.size.h)
     }
-    pub fn power_at(&self, p: [f64; 2]) -> Option<usize> {
-        let pixel = self.pixel(p);
-        self.power?
-            .iter()
-            .position(|cell| cell.to_f64().contains(pixel))
+    pub fn system_hit(&self, p: [f64; 2]) -> Option<crate::system::Hit> {
+        self.layers.hit(self.pixel(p), self.atlas.scale)
     }
     pub fn card_at(&self, p: [f64; 2]) -> Option<TaskId> {
         let pixel = self.pixel(p);
@@ -221,7 +203,7 @@ impl ShellState {
         let lift = &self.wm.lift;
         let zoom = lift.scale();
         let center = lift.center_x(index);
-        !self.covered
+        !self.covered()
             && (self.preview() || self.shade.position < 1.)
             && self.drawer.position < 1.
             && zoom >= 0.001

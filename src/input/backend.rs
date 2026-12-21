@@ -95,7 +95,9 @@ impl ShellState {
         let at = self.motion_time(at);
         let action = if pressed {
             self.router.volume_key = None;
-            self.router.power_key.press(at, self.dark || self.locked)
+            self.router
+                .power_key
+                .press(at, self.dark() || self.lock.held())
         } else {
             self.router.power_key.release(at)
         };

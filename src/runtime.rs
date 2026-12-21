@@ -60,7 +60,6 @@ pub struct Compositor {
     locker: Option<locker::Locker>,
     #[cfg(feature = "phone")]
     feedback: Option<haptics::Haptics>,
-    covered: bool,
     start: Instant,
     monitor: crate::monitor::Monitor,
     scheduler: FrameScheduler,
@@ -244,6 +243,7 @@ impl Compositor {
             .set_rotation_locked(rotation_mode != crate::display::RotationMode::Sensor);
         tracing::info!(?rotation_mode, "restored rotation preference");
         shell.frames = Some(frames.clone());
+        shell.lock = server.lock.view();
         if playground {
             let mut session = input::Playground::new(Instant::now());
             if record_input.is_some() {
@@ -285,7 +285,6 @@ impl Compositor {
             shutdown: Default::default(),
             #[cfg(feature = "phone")]
             feedback,
-            covered: false,
             start,
             monitor,
             locker,

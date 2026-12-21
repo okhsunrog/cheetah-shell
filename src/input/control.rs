@@ -181,7 +181,7 @@ impl Control {
         }
         if args == ["screenshot"] {
             let reply = if input.shown().is_some_and(|s| s.shell.is_some())
-                && !input.locked
+                && !input.lock.held()
                 && !server.lock.held()
             {
                 match backend.test_pixels() {
@@ -461,6 +461,10 @@ impl Control {
                     _ => bail!("invalid pointer command or target"),
                 }
             }
+            ["volume", direction @ ("up" | "down")] => {
+                let steps = if *direction == "up" { 1 } else { -1 };
+                input.router.events.push(super::ShellEvent::Volume(steps));
+            }
             ["power", op @ ("press" | "release")] => input.power_key(*op == "press", wall),
             ["key", code] => {
                 let code = code.parse::<u32>()?;
@@ -549,6 +553,14 @@ impl Control {
                     let mut scene = describe_scene(shown.shell.as_ref()?);
                     scene["frame"] = frame_id(input).into();
                     scene["single_root"] = shown.scanout_candidate().is_some().into();
+                    // Scene eligibility only. KMS still validates the actual buffer.
+                    scene["direct_candidate"] = crate::scene::Plan::build(shown)
+                        .and_then(|p| p.direct(shown))
+                        .is_some_and(|candidate| {
+                            use smithay::reexports::wayland_server::Resource;
+                            candidate.root().is_alive()
+                        })
+                        .into();
                     Some(scene)
                 })
                 .unwrap_or_default()
@@ -578,7 +590,7 @@ impl Control {
             serde_json::json!({
                 "width":size.w,"height":size.h,"scale":server.panel.unwrap().pixels_per_logical,"rotation":rotation.degrees(),
                 "view":view,"focus":focus,"paused":!input.motion_running(),"tasks":input.wm.tasks().len(),
-                "settings":input.settings_active(),"fullscreen":input.immersive,
+                "settings":input.settings_active(),"fullscreen":input.shown().is_some_and(|s| s.shell.as_ref().is_some_and(|f|f.immersive)),
                 "rotation_mode":input.rotation_mode.encode(),
                 "lift":input.wm.lift.progress,"row":input.wm.lift.row,"drawer":input.drawer.position,"shade":input.shade.position,
                 "wayland_display":self.display, "frame":frame_id(input),
@@ -619,8 +631,13 @@ fn describe_scene(f: &crate::layout::ShellFrame) -> serde_json::Value {
         "work":bounds(f.work),"app":bounds(f.panel.app),
         "shade":bounds(f.shade),"drawer":bounds(f.drawer),
         "cards":cards,"controls":controls,
-        "volume":f.volume.map(bounds),"banner":f.banner.map(|(_,r)|bounds(r)),
-        "power":f.power.map(|cells|cells.map(bounds)),
+        "back":f.layers.iter().find_map(|layer|match layer{
+            crate::system::Layer::Back {dest,armed,..}=>Some(json!({"bounds":bounds(dest),"armed":armed})), _=>None
+        }),
+        "volume":f.layers.volume().map(bounds),"banner":f.layers.iter().find_map(|l| match l {
+            crate::system::Layer::Banner(_,r) => Some(bounds(r)), _ => None
+        }),
+        "power":f.layers.power().map(|(_,cells)|cells.map(bounds)),
         "cover":f.cover.map(bounds),"opening":f.opening.map(|v|bounds(v.card)),
     })
 }

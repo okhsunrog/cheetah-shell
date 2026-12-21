@@ -57,7 +57,7 @@ impl Session {
     /// Only a row of the open, idle menu can arm a request. The runtime
     /// still decides whether this session may carry it out.
     pub(super) fn choose_power(&mut self, input: &ShellState, choice: crate::power_menu::Choice) {
-        if input.power_menu.is_some_and(|menu| !menu.busy) && !input.dark {
+        if input.policy().permits_power() && self.power_requested.is_none() {
             self.power_requested = Some(choice);
         }
     }
@@ -160,7 +160,12 @@ impl Session {
                 Action::ToggleBar => {
                     services.save(Edit::SideBar(self.placement.next(self.beside_camera)))
                 }
-                Action::Notification(id, index) => input.notice_actions.push((id, index)),
+                Action::Notification(action) => input.notice_actions.push(
+                    crate::notifications::Request::At(input.notices.revision, action),
+                ),
+                Action::ToggleQuiet => input
+                    .notice_actions
+                    .push(crate::notifications::Request::ToggleQuiet),
                 Action::Rotate => {
                     let Some(shown) = input.shown() else { continue };
                     let Some(frame) = shown.shell.as_ref() else {
@@ -190,16 +195,23 @@ mod tests {
     fn only_an_open_idle_menu_on_a_lit_display_arms_a_power_request() {
         let mut session = Session::default();
         let mut input = ShellState::new(false);
-        session.choose_power(&input, Choice::PowerOff);
+        session.choose_power(
+            &input,
+            Choice::Shutdown(crate::power_menu::ShutdownKind::PowerOff),
+        );
         assert_eq!(session.power_requested, None);
-        input.power_menu = Some(Menu { busy: true });
-        session.choose_power(&input, Choice::PowerOff);
+        input.overlays.power = Some(Menu::Busy);
+        session.choose_power(
+            &input,
+            Choice::Shutdown(crate::power_menu::ShutdownKind::PowerOff),
+        );
         assert_eq!(session.power_requested, None);
-        input.power_menu = Some(Menu::default());
-        input.dark = true;
+        input.overlays.power = Some(Menu::Ready);
+        input.toggle_screen_power();
         session.choose_power(&input, Choice::Sleep);
         assert_eq!(session.power_requested, None);
-        input.dark = false;
+        input.toggle_screen_power();
+        input.show_power_menu(Instant::now());
         session.choose_power(&input, Choice::Sleep);
         assert_eq!(session.power_requested, Some(Choice::Sleep));
     }

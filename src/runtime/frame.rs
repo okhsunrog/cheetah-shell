@@ -15,10 +15,46 @@ use std::{rc::Rc, time::Instant};
 
 pub(super) struct PreparedFrame {
     pub started: Instant,
-    pub panel: Panel,
     pub requests: Requests,
-    pub snapshot: Rc<SceneSnapshot>,
-    pub paint: Option<Plan>,
+    content: Content,
+}
+
+enum Content {
+    Protected {
+        panel: Panel,
+        snapshot: Rc<SceneSnapshot>,
+    },
+    Desktop {
+        snapshot: Rc<SceneSnapshot>,
+        paint: Plan,
+    },
+}
+
+impl PreparedFrame {
+    pub fn panel(&self) -> Panel {
+        match &self.content {
+            Content::Protected { panel, .. } => *panel,
+            Content::Desktop { paint, .. } => paint.panel,
+        }
+    }
+
+    pub fn snapshot(&self) -> &Rc<SceneSnapshot> {
+        match &self.content {
+            Content::Protected { snapshot, .. } | Content::Desktop { snapshot, .. } => snapshot,
+        }
+    }
+
+    pub fn paint(&self) -> Option<&Plan> {
+        match &self.content {
+            Content::Protected { .. } => None,
+            Content::Desktop { paint, .. } => Some(paint),
+        }
+    }
+
+    #[cfg(feature = "phone")]
+    pub fn direct(&self) -> Option<crate::scene::DirectScanout<'_>> {
+        self.paint()?.direct(self.snapshot())
+    }
 }
 
 impl Compositor {
@@ -57,10 +93,11 @@ impl Compositor {
             self.shell.router.events.clear();
             return Ok(Some(PreparedFrame {
                 started,
-                panel,
                 requests,
-                paint: None,
-                snapshot: Rc::new(SceneSnapshot::lock(self.server.lock.surface(), &panel)),
+                content: Content::Protected {
+                    panel,
+                    snapshot: Rc::new(SceneSnapshot::lock(self.server.lock.surface(), &panel)),
+                },
             }));
         }
         let mut snapshot = self.desktop_scene(&panel);
@@ -80,10 +117,11 @@ impl Compositor {
         }
         Ok(Some(PreparedFrame {
             started,
-            panel,
             requests,
-            snapshot: Rc::new(snapshot),
-            paint: Some(paint),
+            content: Content::Desktop {
+                snapshot: Rc::new(snapshot),
+                paint,
+            },
         }))
     }
 
@@ -128,11 +166,7 @@ impl Compositor {
             self.shell.wm.lift.progress = 0.5
                 - 0.5 * (self.probes.intervals.len() as f64 * std::f64::consts::TAU / 120.).cos();
         }
-        let immersive = active.is_some_and(|s| self.server.layout.fullscreen(s))
-            && self.shell.opening.is_none()
-            && self.shell.shade.position == 0.
-            && self.shell.drawer.position == 0.;
-        self.shell.immersive = immersive;
+        let fullscreen = active.is_some_and(|s| self.server.layout.fullscreen(s));
         let layout = layout::ShellFrame::new(
             &self.shell,
             *panel,
@@ -140,12 +174,9 @@ impl Compositor {
             self.bar.revision,
             self.bar.list_offset(),
             self.bar.list_inset,
+            fullscreen,
         );
-        SceneSnapshot::build(
-            &self.shell,
-            layout,
-            self.server.dialogs(),
-            self.server.placed_layers(),
-        )
+        SceneSnapshot::build(layout, self.server.dialogs(), self.server.placed_layers())
+            .inspect_with(&self.shell)
     }
 }

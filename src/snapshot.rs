@@ -483,18 +483,18 @@ impl SceneSnapshot {
     }
 
     pub fn build(
-        input: &ShellState,
         layout: crate::layout::ShellFrame,
         dialogs: &Dialogs,
         layers: &[crate::server::layers::Placement],
     ) -> Self {
         let panel = layout.panel;
         let mut scene = Self::blocked();
+        let policy = layout.policy;
         scene.shell = Some(layout);
-        if input.covered {
+        if policy.view().is_none() {
             return scene;
         }
-        if !input.shade.engaged() {
+        if policy.accepts_layers() {
             scene.access = Access::Desktop(None);
         }
         let scale = panel.pixels_per_logical;
@@ -529,11 +529,10 @@ impl SceneSnapshot {
         }
         let layout = scene.shell.as_ref().unwrap();
         for placement in &layout.placements {
-            let Some(index) = input.wm.index(placement.task) else {
+            let Some(root) = &placement.surface else {
                 continue;
             };
-            let task = &input.wm.tasks()[index];
-            let Some(root) = task.surface() else { continue };
+            let task = placement.task;
             let bounds = window_geometry(root);
             if bounds.is_empty() {
                 continue;
@@ -541,7 +540,7 @@ impl SceneSnapshot {
             let card = placement.bounds;
             let edge_to_edge = edge_to_edge(root);
             let available = panel.client_area(edge_to_edge).size;
-            let placement = Placement::fit(card, input.wm.lift.scale(), available, bounds.size);
+            let placement = Placement::fit(card, layout.card_scale, available, bounds.size);
             let mut trees = Vec::new();
             let mut nodes = Vec::new();
             let mut modal = None;
@@ -557,16 +556,13 @@ impl SceneSnapshot {
                 }
                 trees.push(window);
             }
-            if layout.view == crate::wm::View::Application(task.id)
-                && !input.shade.engaged()
-                && !input.drawer.engaged()
-            {
+            if policy.permits_task(task) {
                 scene.access = Access::Desktop(Some(root.clone()));
             }
             scene.windows.push(Window {
                 modal,
                 root: root.clone(),
-                task: Some(task.id),
+                task: Some(task),
                 card,
                 edge_to_edge,
                 placement,
@@ -575,13 +571,24 @@ impl SceneSnapshot {
             });
         }
         scene.classify(Rectangle::from_size(panel.output_size));
-        if input.playground.is_some() {
-            scene.links = scene.collect_links();
+        scene
+    }
+
+    /// Diagnostic projections may inspect live input but never change the
+    /// window tree, transforms, access or display policy of the sampled frame.
+    pub fn inspect_with(mut self, input: &ShellState) -> Self {
+        if input.playground.is_some()
+            && self
+                .shell
+                .as_ref()
+                .is_some_and(|f| f.policy.view().is_some())
+        {
+            self.links = self.collect_links();
             // The input map itself becomes visible when diagnostics are
             // enabled. A client can change it without changing its buffer.
-            scene.overlay = input.diagnostic_overlay(&scene);
+            self.overlay = input.diagnostic_overlay(&self);
         }
-        scene
+        self
     }
 
     pub fn input_at(

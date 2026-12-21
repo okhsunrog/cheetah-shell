@@ -101,7 +101,7 @@ export component GestureBar inherits Window {
         action(task, action) => {root.card-action(task,action);}
     }
     in property <length> page-h: 850px;
-    in property <length> page-y: 472px;
+    in property <length> page-y: 524px;
     in property <string> ram-label;
     in property <string> swap-label;
     in property <float> ram-used;
@@ -208,6 +208,20 @@ export component GestureBar inherits Window {
         apps:root.apps; suggestions:root.suggestions; shelf-height:root.shelf-height; expand => {root.expand();} columns:root.columns; page:root.page; pages:root.pages;
         query <=> root.query; message:root.launch-message;
         search(s) => {root.search(s);} turn(n) => {root.turn(n);} launch(app,x,y,size) => {root.launch(app,x,y,size);}
+    }
+    // Four constant samples for the compositor's non-interactive Back layer.
+    for index in 4 : Rectangle {
+        x: index * 52px + 2px; y: 475px; width: 46px; height: 46px;
+        border-radius: 23px; border-width: 1px;
+        border-color: index >= 2 ? #d5fff1 : #679389;
+        background: index >= 2 ? #abeed8 : #0e292e;
+        Path {
+            x: 16px; y: 14px; width: 14px; height: 18px;
+            viewbox-width: 14; viewbox-height: 18;
+            commands: mod(index,2) == 0 ? "M 11 1 L 3 9 L 11 17" : "M 3 1 L 11 9 L 3 17";
+            stroke: index >= 2 ? #123633 : #e1fff5; stroke-width: 3px;
+            stroke-line-cap: round; stroke-line-join: round;
+        }
     }
     VolumePanel { x: max(root.page-w,240px) + 2px; y: 298px; width: 58px; height: 166px; }
     // The power menu, one sprite per row. src/power_menu.rs has the same cells.

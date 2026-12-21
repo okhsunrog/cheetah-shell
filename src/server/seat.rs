@@ -23,7 +23,30 @@ type InputPoint = smithay::utils::Point<f64, Logical>;
 type PixelPoint = smithay::utils::Point<f64, smithay::utils::Physical>;
 type Focus = (WlSurface, InputPoint);
 
-pub(super) struct TouchRoute {
+/// After takeover no wl_touch sequence is live. Retain both identities
+/// so releasing cannot navigate a new task, popup or keyboard recipient.
+pub(super) enum TouchRoute {
+    Client(Contacts),
+    Back {
+        origin: WlSurface,
+        keyboard: WlSurface,
+    },
+}
+impl TouchRoute {
+    fn surface(&self) -> &WlSurface {
+        match self {
+            Self::Client(c) => &c.focus.0,
+            Self::Back { origin, .. } => origin,
+        }
+    }
+    fn contacts(&self) -> Option<&Contacts> {
+        match self {
+            Self::Client(c) => Some(c),
+            Self::Back { .. } => None,
+        }
+    }
+}
+pub(super) struct Contacts {
     coords: Coordinates,
     focus: Focus,
     slots: Vec<smithay::backend::input::TouchSlot>,
@@ -41,7 +64,7 @@ impl Server {
         if self
             .touch_route
             .as_ref()
-            .is_some_and(|route| &route.focus.0 == surface)
+            .is_some_and(|route| route.surface() == surface)
         {
             self.touch_revoked = true;
             self.cancel_touch();
@@ -79,6 +102,7 @@ impl Server {
     pub fn client_contacts(&self) -> usize {
         self.touch_route
             .as_ref()
+            .and_then(TouchRoute::contacts)
             .map_or(0, |route| route.slots.len())
     }
     pub fn cancel_touch(&mut self) {
@@ -163,6 +187,7 @@ impl Server {
                     let route = if matches!(event, ClientEvent::TouchJoin(..)) {
                         self.touch_route
                             .as_ref()
+                            .and_then(TouchRoute::contacts)
                             .map(|r| (r.coords, Some(r.focus.clone())))
                     } else {
                         self.input_at(pixel)
@@ -180,11 +205,15 @@ impl Server {
                         self.select_layer(Some(&focus.0));
                     }
                     self.note_press(serial, Some(&focus.0));
-                    let route = self.touch_route.get_or_insert_with(|| TouchRoute {
-                        coords,
-                        focus: focus.clone(),
-                        slots: Vec::new(),
-                    });
+                    let TouchRoute::Client(route) = self.touch_route.get_or_insert_with(|| {
+                        TouchRoute::Client(Contacts {
+                            coords,
+                            focus: focus.clone(),
+                            slots: Vec::new(),
+                        })
+                    }) else {
+                        return;
+                    };
                     route.slots.push(slot);
                     let location = coords.local(pixel);
                     touch.down(
@@ -197,7 +226,7 @@ impl Server {
                             serial,
                         },
                     );
-                } else if let Some(route) = &self.touch_route
+                } else if let Some(TouchRoute::Client(route)) = &self.touch_route
                     && route.slots.contains(&slot)
                 {
                     let location = route.coords.local(pixel);
@@ -215,7 +244,7 @@ impl Server {
                 return;
             }
             ClientEvent::TouchUp(slot, time) => {
-                let Some(route) = &mut self.touch_route else {
+                let Some(TouchRoute::Client(route)) = &mut self.touch_route else {
                     return;
                 };
                 let Some(index) = route.slots.iter().position(|s| *s == slot) else {
@@ -243,12 +272,33 @@ impl Server {
                 self.key(code, state, time);
                 return;
             }
+            ClientEvent::CaptureBack => {
+                let Some(TouchRoute::Client(route)) = self.touch_route.take() else {
+                    return;
+                };
+                self.cancel_touch();
+                if let Some(keyboard) = self.focus.clone()
+                    && !self.lock.held()
+                {
+                    self.touch_route = Some(TouchRoute::Back {
+                        origin: route.focus.0,
+                        keyboard,
+                    });
+                }
+                return;
+            }
             ClientEvent::TouchBack(time) | ClientEvent::Back(time) => {
                 if matches!(event, ClientEvent::TouchBack(_)) {
-                    if self.touch_route.is_none() {
+                    let Some(TouchRoute::Back { origin, keyboard }) = self.touch_route.take()
+                    else {
+                        return;
+                    };
+                    if !origin.is_alive()
+                        || self.focus.as_ref() != Some(&keyboard)
+                        || self.lock.held()
+                    {
                         return;
                     }
-                    self.cancel_touch();
                 }
                 use smithay::backend::input::KeyState::{Pressed, Released};
                 let alt_left = std::env::var("CHEETAH_BACK_KEY").as_deref() == Ok("Alt+Left");

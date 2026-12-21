@@ -138,7 +138,7 @@ impl Server {
                             .is_some_and(|children| children.contains(surface)))
             })
         };
-        let interactive = shell.covered
+        let interactive = shell.covered()
             || lift.animating()
             || shell.shade.animating()
             || shell.drawer.animating()

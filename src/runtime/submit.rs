@@ -31,8 +31,8 @@ enum Submission {
 }
 impl Compositor {
     pub(super) fn submit(&mut self, frame: PreparedFrame) -> Result<()> {
-        let snapshot = &frame.snapshot;
-        let locked = snapshot.shell.is_none();
+        let snapshot = frame.snapshot();
+        let locked = frame.paint().is_none();
         let Some(id) = self.scheduler.begin(
             &self.frames,
             snapshot,
@@ -72,7 +72,7 @@ impl Compositor {
                     (path, *rendered, *repair_px)
                 }
             };
-            let size = frame.panel.output_size;
+            let size = frame.panel().output_size;
             timeline.record(crate::timeline::Measurement {
                 id,
                 path,
@@ -125,23 +125,20 @@ impl Compositor {
     }
 
     fn submit_pixels(&mut self, frame: &PreparedFrame, id: FrameId) -> Result<Submission> {
-        let snapshot = &frame.snapshot;
+        let snapshot = frame.snapshot();
         let output = &self.output.wayland;
         let touch = self.shell.router.touch_time_us.take();
         #[cfg(feature = "phone")]
-        if snapshot.shell.as_ref().is_some_and(|s| {
-            s.immersive && s.banner.is_none() && s.volume.is_none() && s.cover.is_none()
-        }) && self.output.rotation == Rotation::Upright
+        if self.output.rotation == Rotation::Upright
             && !self.probes.bench
             && self.probes.capture.is_none()
-            && let (Some(root), Backend::Phone(phone)) =
-                (snapshot.scanout_candidate(), &mut self.backend)
+            && let (Some(root), Backend::Phone(phone)) = (frame.direct(), &mut self.backend)
             && phone.try_scanout(id, root, || snapshot.feedback(output, &[]), touch)
         {
             self.composition.invalidate();
             return Ok(Submission::Direct);
         }
-        let locked = snapshot.shell.is_none();
+        let locked = frame.paint().is_none();
         let mode = self.backend.size();
         let full = Rectangle::from_size(mode);
         let transform = if self.output.native {
@@ -160,11 +157,11 @@ impl Compositor {
             &mut target,
             render::Request {
                 snapshot,
-                plan: frame.paint.as_ref(),
+                plan: frame.paint(),
                 textures: &self.bar,
                 transform,
                 mode,
-                scale: frame.panel.pixels_per_logical,
+                scale: frame.panel().pixels_per_logical,
                 age,
                 timing: self.probes.timeline.as_mut().map(|t| (t, id)),
             },
@@ -182,7 +179,7 @@ impl Compositor {
             && self.probes.capture.is_some()
             && frame.requests.has(Reason::Client)
             && !snapshot.windows.is_empty();
-        let size = frame.panel.output_size;
+        let size = frame.panel().output_size;
         let mapping = if readback {
             Some(renderer.copy_framebuffer(
                 &target,

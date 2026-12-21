@@ -83,7 +83,7 @@ impl Atlas {
     pub fn new(p: &Panel) -> Self {
         let scale = p.pixels_per_logical;
         let (pw, ph) = (p.app.size.w, p.app.size.h);
-        let top = (472. * scale).ceil() as i32;
+        let top = (524. * scale).ceil() as i32;
         let (shade_x, shade_y) = if pw < ph { (pw, top) } else { (0, top + ph) };
         Self {
             side_status: p.side_status,
@@ -162,7 +162,8 @@ impl Atlas {
     }
 }
 pub enum Action {
-    Notification(i32, i32),
+    Notification(crate::notifications::Action),
+    ToggleQuiet,
     Card(crate::wm::TaskId, CardAction),
     Settings,
     LeaveSettings,
@@ -338,11 +339,31 @@ pub fn render_bar(
         }
         let sys = bar.global::<SystemUi>();
         let queue = actions.clone();
-        sys.on_notify_action(move |id, action| {
-            queue.borrow_mut().push(Action::Notification(id, action))
+        use crate::notifications::{Action as NoticeAction, NoticeId};
+        sys.on_invoke_notice(move |id, key| {
+            queue
+                .borrow_mut()
+                .push(Action::Notification(NoticeAction::Invoke(
+                    NoticeId(id as u32),
+                    key.to_string(),
+                )))
         });
         let queue = actions.clone();
-        sys.on_toggle_quiet(move || queue.borrow_mut().push(Action::Notification(0, 1)));
+        sys.on_dismiss_notice(move |id| {
+            queue
+                .borrow_mut()
+                .push(Action::Notification(NoticeAction::Dismiss(NoticeId(
+                    id as u32,
+                ))))
+        });
+        let queue = actions.clone();
+        sys.on_clear_notices(move || {
+            queue
+                .borrow_mut()
+                .push(Action::Notification(NoticeAction::Clear))
+        });
+        let queue = actions.clone();
+        sys.on_toggle_quiet(move || queue.borrow_mut().push(Action::ToggleQuiet));
         let queue = actions.clone();
         sys.on_power_choice(move |row| {
             if let Some(choice) = crate::power_menu::Choice::ALL.get(row as usize) {

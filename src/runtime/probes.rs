@@ -56,9 +56,9 @@ impl Compositor {
         frame: &PreparedFrame,
         mapping: Option<GlesMapping>,
     ) -> Result<()> {
-        let panel = frame.panel;
+        let panel = frame.panel();
         let size = panel.output_size;
-        let visible = &frame.snapshot.windows;
+        let visible = &frame.snapshot().windows;
         let committed = frame.requests.has(Reason::Client);
         if self.probes.bench && committed && !visible.is_empty() {
             let now = Instant::now();

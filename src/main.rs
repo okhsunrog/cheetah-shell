@@ -18,6 +18,7 @@ mod notifications;
 mod panel;
 #[cfg(feature = "phone")]
 mod phone;
+mod policy;
 mod power_menu;
 mod presentation;
 mod recents;
@@ -32,6 +33,7 @@ mod sleep;
 mod snapshot;
 mod state;
 mod status;
+mod system;
 mod timeline;
 #[cfg(feature = "phone")]
 mod transaction;
