@@ -42,7 +42,6 @@ pub struct Panel {
     pub output_size: Size<i32, Physical>,
     pub app: Rect,
     pub pixels_per_logical: f64,
-    pub reduced_buffers: bool,
     pub status: Rect,
     pub side_status: bool,
     pub clock: Rect,
@@ -54,15 +53,6 @@ pub struct Panel {
 }
 
 impl Panel {
-    /// Only the preferred raster scale changes. Keep geometry, output,
-    /// pointer, touch and shell coordinates in native panel space.
-    pub fn client_scale(self, logical_scale: f64) -> f64 {
-        if self.reduced_buffers {
-            (logical_scale * 0.75).max(1.).min(logical_scale)
-        } else {
-            logical_scale
-        }
-    }
     pub fn fullscreen(mut self) -> Self {
         self.app = Rectangle::from_size(self.output_size);
         self.navigation_height = 0;
@@ -114,6 +104,11 @@ impl Panel {
     pub fn new(size: Size<i32, Physical>, rotation: Rotation, beside_camera: bool) -> Self {
         Self::scaled(size, rotation, beside_camera, DEVICE_SCALE)
     }
+    /// `size` is the output in its current orientation: the panel mode on
+    /// the phone, the host window in the preview. `density` is the number of
+    /// pixels per logical unit at the native 1440 × 3120. A smaller mode
+    /// scales it and all native measurements by the same factor, so the
+    /// logical layout and its place on the glass stay the same.
     pub fn scaled(
         size: Size<i32, Physical>,
         rotation: Rotation,
@@ -216,7 +211,6 @@ impl Panel {
             navigation_height: dp(24.),
             layer_zone: Rectangle::from_size(size),
             pixels_per_logical: density,
-            reduced_buffers: false,
             app: rect(
                 left,
                 bar_h,
@@ -240,16 +234,128 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    const FULL: (i32, i32) = (1440, 3120);
+    const SMALL: (i32, i32) = (1080, 2340);
+    fn turned((w, h): (i32, i32), rotation: Rotation) -> Size<i32, Physical> {
+        if matches!(rotation, Rotation::Right | Rotation::Left) {
+            (h, w).into()
+        } else {
+            (w, h).into()
+        }
+    }
     #[test]
-    fn client_resolution_preserves_layout() {
-        let p = Panel::new((1440, 3120).into(), Rotation::Upright, true);
-        let reduced = Panel {
-            reduced_buffers: true,
-            ..p
-        };
-        assert_eq!(p.app, reduced.app);
-        assert_eq!(reduced.client_scale(3.5), 2.625);
-        assert_eq!(p.client_scale(3.5), 3.5);
+    fn output_scale_follows_the_mode_width() {
+        for (density, small) in [(3.5, 2.625), (3., 2.25), (4., 3.)] {
+            for rotation in [Rotation::Upright, Rotation::Right, Rotation::Left] {
+                let scale = |mode| {
+                    Panel::scaled(turned(mode, rotation), rotation, true, density)
+                        .pixels_per_logical
+                };
+                assert_eq!(scale(FULL), density);
+                assert_eq!(scale(SMALL), small);
+            }
+        }
+    }
+    #[test]
+    fn native_measurements_scale_with_the_mode() {
+        let p = Panel::new(SMALL.into(), Rotation::Upright, true);
+        // The stock cutout (677, 29)–(763, 115) and exclusion (653, 0)–(798, 144)
+        // at three quarters, rounded outwards.
+        assert_eq!(p.camera, rect(507, 21, 66, 66));
+        assert_eq!(p.status, rect(0, 0, 1080, 108));
+        assert_eq!(p.app, rect(0, 108, 1080, 2232));
+        // 120 native pixels of corner radius become 90.
+        assert_eq!(p.clock, rect(90, 12, 205, 84));
+        assert_eq!(p.indicators, rect(722, 12, 268, 84));
+        assert_eq!(p.handle, rect(408, 2305, 263, 11));
+        assert_eq!(p.navigation_height, 63);
+        // Every rectangle is the full-resolution one within a pixel of rounding.
+        for rotation in [
+            Rotation::Upright,
+            Rotation::Right,
+            Rotation::Down,
+            Rotation::Left,
+        ] {
+            for beside_camera in [false, true] {
+                let full = Panel::new(turned(FULL, rotation), rotation, beside_camera);
+                let small = Panel::new(turned(SMALL, rotation), rotation, beside_camera);
+                assert_eq!(small.side_status, full.side_status);
+                for (a, b) in [
+                    (small.app, full.app),
+                    (small.status, full.status),
+                    (small.clock, full.clock),
+                    (small.indicators, full.indicators),
+                    (small.handle, full.handle),
+                    (small.camera, full.camera),
+                ] {
+                    let near = |a: i32, b: i32| (f64::from(a) - f64::from(b) * 0.75).abs() <= 1.;
+                    assert!(
+                        near(a.loc.x, b.loc.x) && near(a.loc.y, b.loc.y),
+                        "{a:?} {b:?}"
+                    );
+                    assert!(near(a.loc.x + a.size.w, b.loc.x + b.size.w), "{a:?} {b:?}");
+                    assert!(near(a.loc.y + a.size.h, b.loc.y + b.size.h), "{a:?} {b:?}");
+                }
+                for item in [small.clock, small.indicators, small.handle, small.app] {
+                    assert!(item.intersection(small.camera).is_none());
+                }
+            }
+        }
+    }
+    #[test]
+    fn resolution_keeps_the_logical_layout_and_the_touch_viewport() {
+        for rotation in [Rotation::Upright, Rotation::Right, Rotation::Left] {
+            let full = Panel::new(turned(FULL, rotation), rotation, true);
+            let small = Panel::new(turned(SMALL, rotation), rotation, true);
+            // The size configured for a maximized and a fullscreen client.
+            let logical = |p: &Panel, px: i32| (f64::from(px) / p.pixels_per_logical).round();
+            for edge in [false, true] {
+                assert_eq!(
+                    logical(&small, small.client_height(edge)),
+                    logical(&full, full.client_height(edge))
+                );
+            }
+            assert_eq!(
+                logical(&small, small.app.size.w),
+                logical(&full, full.app.size.w)
+            );
+            for (a, b) in [
+                (small.output_size.w, full.output_size.w),
+                (small.output_size.h, full.output_size.h),
+            ] {
+                assert_eq!(logical(&small, a), logical(&full, b));
+            }
+            // Slint lays out the same logical page.
+            let page = |p: &Panel| {
+                let a = crate::shell_ui::Atlas::new(p);
+                [a.pw, a.ph, a.top, a.shelf()].map(|px| f64::from(px) / a.scale)
+            };
+            for (a, b) in page(&small).into_iter().zip(page(&full)) {
+                assert!((a - b).abs() < 0.5, "{a} {b}");
+            }
+            // libinput reports touches as fractions of the panel. The work
+            // area must be the same fraction of both modes.
+            let viewport = |p: &Panel| {
+                [
+                    f64::from(p.app.loc.x) / f64::from(p.output_size.w),
+                    f64::from(p.app.loc.y) / f64::from(p.output_size.h),
+                    f64::from(p.app.size.w) / f64::from(p.output_size.w),
+                    f64::from(p.app.size.h) / f64::from(p.output_size.h),
+                ]
+            };
+            for (a, b) in viewport(&small).into_iter().zip(viewport(&full)) {
+                // Within half a pixel of the smaller mode.
+                assert!((a - b).abs() < 0.5 / 1080., "{a} {b}");
+            }
+        }
+        // Other densities can differ by the rounding of one physical pixel.
+        for density in [3., 3.25, 3.5, 3.75, 4.] {
+            let logical = |mode: (i32, i32)| {
+                let p = Panel::scaled(mode.into(), Rotation::Upright, true, density);
+                f64::from(p.client_height(false)) / p.pixels_per_logical
+            };
+            assert!((logical(SMALL) - logical(FULL)).abs() < 0.5, "{density}");
+        }
     }
     #[test]
     fn side_bar_reclaims_the_top_inset_in_both_landscape_directions() {

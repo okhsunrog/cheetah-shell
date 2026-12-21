@@ -232,6 +232,15 @@ impl Server {
         &self.stack.placements
     }
 
+    /// Every live layer surface, placed or still waiting for its buffer.
+    pub(super) fn layer_roots(&self) -> impl Iterator<Item = WlSurface> + '_ {
+        self.stack
+            .entries
+            .iter()
+            .filter(|entry| entry.surface.alive())
+            .map(|entry| entry.surface.wl_surface().clone())
+    }
+
     pub(super) fn remove_layer(&mut self, root: &WlSurface) {
         let Some(index) = self
             .stack

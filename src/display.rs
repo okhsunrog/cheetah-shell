@@ -42,7 +42,95 @@ options! {
     hz: 0, 0, 2;
     density: 350, 300, 400;
     depth: 8, 8, 10;
-    reduced: 0, 0, 1;
+    // Pixel size of the panel mode. Zero selects the largest size offered.
+    // Older files may carry `reduced`, which only asked apps for smaller
+    // buffers and never changed the mode. It is ignored like any unknown key
+    // and dropped at the next save.
+    width: 0, 0, 16384;
+    height: 0, 0, 16384;
+}
+
+/// Pixel size of a connector mode.
+#[cfg(any(feature = "phone", test))]
+pub type Size = (u16, u16);
+
+/// Distinct sizes among the connector modes, largest first. Each mode is its
+/// size and nominal refresh rate in Hz.
+#[cfg(any(feature = "phone", test))]
+pub fn sizes(modes: &[(Size, i32)]) -> Vec<Size> {
+    let mut sizes = Vec::new();
+    for (size, _) in modes {
+        if !sizes.contains(size) {
+            sizes.push(*size);
+        }
+    }
+    sizes.sort_by_key(|&(w, h)| std::cmp::Reverse(u32::from(w) * u32::from(h)));
+    sizes
+}
+
+/// The saved size if the connector offers it, otherwise full resolution.
+#[cfg(any(feature = "phone", test))]
+pub fn resolution(p: &ScreenPrefs, offered: &[Size]) -> Option<Size> {
+    offered
+        .iter()
+        .find(|&&(w, h)| (i32::from(w), i32::from(h)) == (p.width, p.height))
+        .or(offered.first())
+        .copied()
+}
+
+/// What the connector's link-status asks of the output.
+#[cfg(any(feature = "phone", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Link {
+    Good,
+    /// The panel did not take the last size. Return to this one.
+    Return(Size),
+    /// The link failed and no other size is known to work.
+    Lost,
+}
+
+/// gs-decon accepts a size switch before the panel has taken it. If the
+/// panel then fails, the kernel keeps the old size running with a black
+/// frame, sets link-status to BAD and sends a hotplug uevent. Remember the
+/// size that ran before a requested switch, to return to it once.
+#[cfg(any(feature = "phone", test))]
+pub struct Fallback(Option<Size>);
+
+#[cfg(any(feature = "phone", test))]
+impl Fallback {
+    /// A session that starts below full resolution can still fall back to it.
+    pub fn starting(size: Size, full: Size) -> Self {
+        Self((size != full).then_some(full))
+    }
+
+    /// A requested switch leaves this size.
+    pub fn switched(&mut self, from: Size) {
+        self.0 = Some(from);
+    }
+
+    /// The way back is not a requested switch. A second failure finds
+    /// nothing to return to, so two sizes cannot alternate.
+    pub fn check(&mut self, bad: bool, current: Size) -> Link {
+        if !bad {
+            return Link::Good;
+        }
+        match self.0.take() {
+            Some(size) if size != current => Link::Return(size),
+            _ => Link::Lost,
+        }
+    }
+}
+
+/// Index of the mode of one size for the rate the refresh policy asks for.
+/// A size without that rate gets its nearest one, the faster on a tie.
+#[cfg(any(feature = "phone", test))]
+pub fn pick(modes: &[(Size, i32)], size: Size, hz: i32) -> Option<usize> {
+    modes
+        .iter()
+        .enumerate()
+        .filter(|(_, mode)| mode.0 == size)
+        .min_by_key(|(_, mode)| ((mode.1 - hz).abs(), -mode.1))
+        .map(|(index, _)| index)
 }
 
 pub fn load() -> ScreenPrefs {
@@ -94,6 +182,86 @@ mod tests {
             (3, 4800, 50, 0, 325)
         );
         assert_eq!(parse(&encode(&p)), p);
+    }
+    #[test]
+    fn files_from_before_the_resolution_switch_still_load() {
+        // The old key never changed the panel mode. Do not turn it into one.
+        let p = parse("hz=2\nreduced=1\ndensity=325");
+        assert_eq!((p.hz, p.density, p.width, p.height), (2, 325, 0, 0));
+        assert!(!encode(&p).contains("reduced"));
+        assert_eq!(parse(&encode(&p)), p);
+        let p = parse("reduced=1\nwidth=1080\nheight=2340");
+        assert_eq!((p.width, p.height), (1080, 2340));
+        assert_eq!(parse(&encode(&p)), p);
+        let p = parse("width=-5\nheight=99999");
+        assert_eq!((p.width, p.height), (0, 0));
+    }
+    const FULL: Size = (1440, 3120);
+    const SMALL: Size = (1080, 2340);
+    // The order gs-decon reports is not part of the contract.
+    const MODES: [(Size, i32); 4] = [(SMALL, 60), (FULL, 60), (FULL, 120), (SMALL, 120)];
+    #[test]
+    fn saved_resolution_applies_only_if_the_connector_offers_it() {
+        assert_eq!(sizes(&MODES), [FULL, SMALL]);
+        let both = sizes(&MODES);
+        let only = sizes(&MODES[1..3]);
+        assert_eq!(only, [FULL]);
+        let saved = parse("width=1080\nheight=2340");
+        assert_eq!(resolution(&saved, &both), Some(SMALL));
+        assert_eq!(resolution(&saved, &only), Some(FULL));
+        assert_eq!(resolution(&parse(""), &both), Some(FULL));
+        assert_eq!(
+            resolution(&parse("width=1440\nheight=3120"), &both),
+            Some(FULL)
+        );
+        // Both dimensions must name an offered mode.
+        assert_eq!(
+            resolution(&parse("width=1080\nheight=3120"), &both),
+            Some(FULL)
+        );
+        assert_eq!(resolution(&saved, &[]), None);
+    }
+    #[test]
+    fn refresh_policy_picks_a_mode_of_the_selected_size() {
+        let mode = |size, hz| pick(&MODES, size, hz).map(|i| MODES[i]);
+        for size in [FULL, SMALL] {
+            for hz in [60, 120] {
+                assert_eq!(mode(size, hz), Some((size, hz)));
+            }
+        }
+        assert_eq!(mode((720, 1560), 60), None);
+        // A size listed at one rate keeps it. Never leave the size for a rate.
+        let modes = [(FULL, 60), (FULL, 120), (SMALL, 60)];
+        assert_eq!(pick(&modes, SMALL, 120), Some(2));
+        assert_eq!(pick(&modes, FULL, 120), Some(1));
+        assert_eq!(pick(&[(FULL, 60), (FULL, 120)], FULL, 90), Some(1));
+        assert_eq!(pick(&[(FULL, 120), (FULL, 120)], FULL, 120), Some(0));
+    }
+    #[test]
+    fn a_bad_link_returns_once_to_the_size_before_the_switch() {
+        let mut fallback = Fallback::starting(FULL, FULL);
+        assert_eq!(fallback.check(false, FULL), Link::Good);
+        // FULL to SMALL was accepted. Other hotplug events leave it alone.
+        fallback.switched(FULL);
+        assert_eq!(fallback.check(false, SMALL), Link::Good);
+        assert_eq!(fallback.check(true, SMALL), Link::Return(FULL));
+        // Back at FULL the failed size is no fallback.
+        assert_eq!(fallback.check(true, FULL), Link::Lost);
+        assert_eq!(fallback.check(false, FULL), Link::Good);
+        // Each requested switch replaces the size to return to.
+        fallback.switched(FULL);
+        fallback.switched(SMALL);
+        assert_eq!(fallback.check(true, FULL), Link::Return(SMALL));
+        // A session that started at the saved smaller size has the native one.
+        assert_eq!(
+            Fallback::starting(SMALL, FULL).check(true, SMALL),
+            Link::Return(FULL)
+        );
+        assert_eq!(Fallback::starting(FULL, FULL).check(true, FULL), Link::Lost);
+        // Never return to the size that is failing.
+        let mut same = Fallback::starting(FULL, FULL);
+        same.switched(SMALL);
+        assert_eq!(same.check(true, SMALL), Link::Lost);
     }
     #[test]
     fn overnight() {

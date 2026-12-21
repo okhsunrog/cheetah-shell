@@ -82,6 +82,24 @@ impl Backend {
         }
         Ok(())
     }
+    /// Draw for another mode of the virtual panel, in the current orientation.
+    /// The shell lays out for it as for a resolution switch on the phone.
+    pub fn set_test_mode(&mut self, (width, height): (i32, i32)) -> Result<()> {
+        let Self::Headless(b) = self else {
+            anyhow::bail!("requires --test-mode")
+        };
+        let old = b.texture.size();
+        let size = if old.w > old.h {
+            (height, width)
+        } else {
+            (width, height)
+        };
+        if (old.w, old.h) != size {
+            b.painted = false;
+            b.texture = b.renderer.create_buffer(Fourcc::Abgr8888, size.into())?;
+        }
+        Ok(())
+    }
     // A client driven by wl_surface.frame would otherwise spin at GPU speed.
     pub fn frame_wait(&self, now: std::time::Instant) -> Option<std::time::Duration> {
         match self {
@@ -145,6 +163,18 @@ impl Backend {
             Self::Headless(_) | Self::Nested(_) => Transform::Flipped180,
             #[cfg(feature = "phone")]
             Self::Phone(_) => Transform::Normal,
+        }
+    }
+    /// Whether the output runs the resolution these preferences ask for.
+    /// Only the panel has modes to choose from.
+    pub fn shows(&self, prefs: &crate::shell_ui::ScreenPrefs) -> bool {
+        match self {
+            Self::Headless(_) | Self::Nested(_) => {
+                let _ = prefs;
+                true
+            }
+            #[cfg(feature = "phone")]
+            Self::Phone(b) => b.shows(prefs),
         }
     }
     pub fn toggle_power(&mut self) {

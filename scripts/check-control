@@ -62,6 +62,23 @@ ctl key 1
 ctl screenshot "$artifacts/app.png"
 # The simulated camera is at the top. A vertical readback inversion puts it at the bottom.
 [[ $(magick "$artifacts/app.png" -format '%[hex:p{720,72}]' info:) == 000000* ]]
+# The smaller panel mode keeps the tasks and the layout at three quarters of
+# the scale. The camera and the navigation handle move with it.
+pixel(){ magick "$artifacts/$1.png" -format "%[hex:p{$2}]" info:; }
+ctl inspect | jq -e '.scale == 3.5'
+ctl mode 1080x2340 | jq -e '.width == 1080 and .height == 2340 and .scale == 2.625 and .tasks == 2'
+ctl inspect focus | jq -e '.active == "org.cheetah.FrameProbe" and .contacts == 0'
+ctl screenshot "$artifacts/small.png"
+[[ $(magick identify -format '%wx%h' "$artifacts/small.png") == 1080x2340 ]]
+[[ $(pixel small 540,54) == 000000* ]]
+[[ $(pixel small 540,2310) == "$(pixel app 720,3081)" ]]
+[[ $(pixel small 540,2290) == "$(pixel app 720,3054)" ]]
+ctl touch down 0 540 600 | jq -e '.focus.client_contacts == 1'
+ctl touch up 0
+if ctl mode 720x1560 2>/dev/null; then exit 1; fi
+ctl mode 1440x3120 | jq -e '.width == 1440 and .height == 3120 and .scale == 3.5'
+ctl screenshot "$artifacts/restored.png"
+[[ $(pixel restored 720,72) == 000000* && $(pixel restored 720,3081) == "$(pixel app 720,3081)" ]]
 ctl scene shade | jq -e '.focus.keyboard == null and .focus.active == "org.cheetah.FrameProbe"'
 ctl key 30 | jq -e '.focus.keyboard == null'
 ctl advance 50ms > "$artifacts/step.json"
@@ -118,6 +135,10 @@ ctl advance 1000ms | jq -e '.settings'
 ctl rotate 90 | jq -e '.rotation == 90 and .width == 3120'
 ctl screenshot "$artifacts/landscape.png"
 [[ $(magick identify -format '%wx%h' "$artifacts/landscape.png") == 3120x1440 ]]
+ctl mode 1080x2340 | jq -e '.rotation == 90 and .width == 2340 and .height == 1080 and .scale == 2.625'
+ctl screenshot "$artifacts/small-landscape.png"
+[[ $(magick identify -format '%wx%h' "$artifacts/small-landscape.png") == 2340x1080 ]]
+ctl mode 1440x3120 | jq -e '.width == 3120 and .scale == 3.5'
 [[ $(magick identify -format '%wx%h' "$artifacts/app.png") == 1440x3120 ]]
 ctl rotate 270 | jq -e '.rotation == 270 and .height == 1440'
 # Both Wayland windows have the same app_id. Removing one changes two

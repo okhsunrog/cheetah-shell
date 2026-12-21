@@ -49,7 +49,7 @@ impl CompositorHandler for Server {
         }
         if let Some(panel) = self.panel {
             with_states(surface, |data| {
-                send_scale(surface, data, panel.client_scale(panel.pixels_per_logical))
+                send_scale(surface, data, panel.pixels_per_logical)
             });
         }
     }

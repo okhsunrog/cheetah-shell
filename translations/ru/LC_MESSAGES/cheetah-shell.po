@@ -349,8 +349,8 @@ msgstr "Исходный"
 msgid "Custom"
 msgstr "Свой профиль"
 
-msgid "Display scale and refresh rate"
-msgstr "Масштаб и частота обновления"
+msgid "Resolution, scale and refresh rate"
+msgstr "Разрешение, масштаб и частота обновления"
 
 msgid "HDR video"
 msgstr "Видео HDR"
@@ -448,17 +448,11 @@ msgstr "Текущий буфер · {} бит"
 msgid "Takes effect next session if the GPU supports it. The panel link stays 8-bit."
 msgstr "Применится в следующем сеансе при поддержке GPU. На панель по-прежнему передаётся 8 бит."
 
-msgid "App resolution"
-msgstr "Разрешение приложений"
+msgid "Full resolution"
+msgstr "Полное разрешение"
 
-msgid "Reduced · 1080 × 2340"
-msgstr "Пониженное · 1080 × 2340"
-
-msgid "Full · 1440 × 3120"
-msgstr "Полное · 1440 × 3120"
-
-msgid "Requests smaller buffers from compatible apps. The shell stays at full resolution."
-msgstr "Оболочка просит приложения уменьшить буферы, если они это поддерживают. Сама оболочка сохраняет полное разрешение."
+msgid "Changes the panel mode for the shell and all apps. The panel scales a lower resolution to full size and the interface keeps its size."
+msgstr "Режим панели меняется для оболочки и всех приложений. Пониженное разрешение панель сама растягивает на весь экран, размеры интерфейса не меняются."
 
 msgid "Swipe up to unlock"
 msgstr "Проведите вверх для разблокировки"

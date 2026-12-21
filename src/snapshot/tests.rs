@@ -74,6 +74,41 @@ fn clip_letterbox_and_subsurface_input_hole() {
 }
 
 #[test]
+fn a_contact_on_the_glass_reaches_the_same_client_point_at_either_resolution() {
+    use crate::panel::{Panel, Rotation};
+    let route = |mode: (i32, i32), contact: [f64; 2]| {
+        let panel = Panel::new(mode.into(), Rotation::Upright, true);
+        let app = panel.app;
+        let mut shell = ShellState::new(false);
+        shell.configure_geometry(&panel, crate::shell_ui::Atlas::new(&panel));
+        let [x, y] = shell.content(contact[0], contact[1]);
+        let pixel: PixelPoint = (
+            x * f64::from(app.size.w) + f64::from(app.loc.x),
+            y * f64::from(app.size.h) + f64::from(app.loc.y),
+        )
+            .into();
+        // A maximized client as the server configures and the scene places it.
+        let available: Size<i32, Physical> = (app.size.w, panel.client_height(false)).into();
+        let client = available
+            .to_f64()
+            .to_logical(panel.pixels_per_logical)
+            .to_i32_round();
+        let card = Rectangle::new(app.loc, available);
+        let placement = Placement::fit(card, 1., available, client);
+        (client, placement.coords.local(pixel))
+    };
+    for contact in [[0.5, 0.5], [0.08, 0.9], [0.97, 0.06]] {
+        let (full_size, full) = route((1440, 3120), contact);
+        let (small_size, small) = route((1080, 2340), contact);
+        assert_eq!(full_size, (411, 826).into());
+        assert_eq!(small_size, full_size);
+        // Within half a logical pixel, less than one pixel of either mode.
+        assert!((full.x - small.x).abs() < 0.5, "{full:?} {small:?}");
+        assert!((full.y - small.y).abs() < 0.5, "{full:?} {small:?}");
+    }
+}
+
+#[test]
 fn animation_uses_the_renderers_rounded_origin() {
     let placement = Placement::fit(
         crate::panel::rect(31, 72, 175, 361),

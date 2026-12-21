@@ -71,7 +71,7 @@ scripts/capture-pixel gestures.mp4 8
 
 Set `CHEETAH_HOST=root@172.16.42.1` for USB networking. The default SSH destination is `root@cheetah.local`. The script builds a small ARM64 reader, runs it in a temporary private directory under /run and streams the encoded output back over SSH. The phone needs FFmpeg with libx264. No capture service is installed. The reader has privileged access to the primary plane, including sensitive contents. Only record intended screens.
 
-PNG captures are 1440×3120. MP4 samples the center pixel of each 3×3 block at a target of 30 frames/s, 480×1040, without audio, for 1–60 seconds. A changed framebuffer ID during a copy causes a retry. The recorder reports elapsed time and retries. The encoded frame rate is fixed even if sampling falls behind. Use KMS presentation timings to measure frame pacing. Capture uses the native panel orientation, linear XR24/AR24 or XR30/AR30 and 8-bit RGB output before DQE. It cannot show panel processing or physical touch latency.
+PNG captures have the size of the panel mode in use, 1440×3120 or 1080×2340. MP4 samples the center pixel of each 3×3 block at a target of 30 frames/s, 480×1040 or 360×780, without audio, for 1–60 seconds. A resolution switch during a capture ends it with an error. A changed framebuffer ID during a copy causes a retry. The recorder reports elapsed time and retries. The encoded frame rate is fixed even if sampling falls behind. Use KMS presentation timings to measure frame pacing. Capture uses the native panel orientation, linear XR24/AR24 or XR30/AR30 and 8-bit RGB output before DQE. It cannot show panel processing or physical touch latency.
 
 ## Settings
 
@@ -173,9 +173,12 @@ numbers for a press/release pair sent to the Wayland keyboard focus.
 The scene shortcuts operate on the first task. Changing scenes or rotating
 cancels the current input sequence.
 
-The virtual display is 1440 × 3120 upright and 3120 × 1440 in landscape.
-Rotation recomputes the layout in upright image coordinates. It does not
-exercise the physical scanout transform. The animation clock starts
+The virtual display starts at 1440 × 3120 upright and 3120 × 1440 in
+landscape. `mode 1080x2340` draws for the smaller panel mode and
+`mode 1440x3120` returns. The shell lays out again as after a resolution
+switch on the phone, at three quarters of the output scale. No KMS mode is
+involved. Rotation recomputes the layout in upright image coordinates. It
+does not exercise the physical scanout transform. The animation clock starts
 running. `advance` freezes it and steps by up to 60000 ms. As in the
 playground, client rendering, system time and Slint timers remain live.
 
@@ -258,6 +261,8 @@ one client over a private socket pair. A single-pixel buffer and viewport
 supply window geometry without EGL. Tests decide when to commit a surface,
 reject a submission and confirm a frame. They inspect events at the client.
 The fixture bypasses KMS, GPU imports, rendering and the main event loop.
+One test changes the output between both panel modes and checks wl_output,
+the fractional scale, the unchanged configure and the routed contact.
 
 The [sequence generator](src/input/sequences.rs) exercises the touch router,
 card and sheet motion, changing window counts and cancellation across
@@ -363,7 +368,7 @@ services.cheetah-shell = {
 
 With Phosh also installed, `systemctl start phosh.service` switches to Phosh. Start `cheetah-shell.service` to return. Switching compositor sessions closes their Wayland connections. The native backend selects the connected DSI panel on `/dev/dri/card2`; `CHEETAH_DRM_DEVICE` overrides the card path. Run `cargo run --features phone -- --drm` from an available seat for development.
 
-A maximized window reserves the status bar and navigation inset. An explicitly fullscreen client can use the entire panel. With a native-size opaque linear DMA-BUF, the upright phone can put the client directly on the primary KMS plane. Showing the shade, recents, a dialog or a keyboard restores GPU composition. To exercise that route, build the `frame-client` example with the `phone` feature and pass `--scanout` to it. Native KMS flip completion supplies presentation feedback.
+A maximized window reserves the status bar and navigation inset. An explicitly fullscreen client can use the entire panel. With an opaque linear DMA-BUF of exactly the current mode size, the upright phone can put the client directly on the primary KMS plane. Showing the shade, recents, a dialog or a keyboard restores GPU composition. To exercise that route, build the `frame-client` example with the `phone` feature and pass `--scanout` to it. It allocates for the mode announced by wl_output and again after a resolution switch. Native KMS flip completion supplies presentation feedback.
 
 Slint exposes the shell's controls and actions on the user's AT-SPI bus when accessibility is enabled. The optional [native locker](docs/0015-wayland-access.md#optional-session-lock) uses a private ext-session-lock connection. If it exits while locked, protected output remains in force while the shell starts a replacement. The first-party theme and motion primitives live in [cheetah-look](look).
 
@@ -372,7 +377,7 @@ In landscape the status bar occupies the camera inset. Tap it to open quick sett
 ## Pixel display policy
 
 Settings → Display controls the panel backlight, ambient light, colors,
-Night Light, app render resolution and refresh rate. Preferences live in
+Night Light, resolution and refresh rate. Preferences live in
 `$XDG_CONFIG_HOME/cheetah-shell/display` (defaults to `~/.config`).
 Adaptive refresh selects 120 Hz on activity and 60 Hz after two idle seconds.
 The 10-bit preference takes effect at login, falls back to 8-bit and leaves
@@ -386,8 +391,35 @@ native panel color. The shell sets the CRTC LUTs for the entire output,
 including direct scanout. Custom starts from Natural. Temperature and
 contrast are relative matrix adjustments, without instrument calibration.
 Night Light operates on local hours, with equal start and end disabling
-the interval. Reduced resolution requests a 0.75× preferred buffer scale
-for applications. Clients may ignore it. The panel remains 1440 × 3120.
+the interval.
+
+Settings → Display → Size and motion lists the sizes among the DSI
+connector's modes. gs-decon adds 1080 × 2340 to the native 1440 × 3120
+when it has verified at boot that it can switch. The panel scales the
+smaller picture to its full size. A connector with one size shows it
+read-only. Selecting a size changes the panel mode for the shell and all
+clients in one atomic commit with the CRTC on. The scanout buffers, the
+shell UI, wl_output and the preferred fractional scale follow. The output
+scale is the display scale times mode width / 1440. The default 3.5
+becomes 2.625 at 1080 × 2340, so sizes in logical pixels stay the same.
+The refresh policy chooses among the rates of the selected size. If the
+switch cannot be applied the panel keeps its mode, the preference returns
+to it and the log has the cause. The same happens when the kernel reports
+through the connector's link-status that the panel failed a switch it
+had accepted. The commit that returns to the previous size sets
+link-status back to GOOD. See the
+[transaction notes](docs/0008-output-transactions.md#resolution). The
+switch has unit and fixture tests, and the standalone test output draws
+both sizes. The KMS path has not yet run on the panel.
+
+The display file stores the choice as `width` and `height` once the
+kernel has completed the switch. Without them the largest size applies.
+At startup a saved size applies if the connector offers it. If it is not
+offered the panel runs at full resolution and the file stays as it is. If
+it is offered and refused, full resolution replaces it in the file. Files
+from earlier versions may contain `reduced`. That key only asked
+applications for smaller buffers on the same panel mode. It is ignored and
+disappears at the next save.
 
 Brightness uses the panel sysfs interface. Auto mode claims Light on
 SensorProxy and falls back to the slider if lux is unavailable. The optional

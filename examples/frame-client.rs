@@ -14,8 +14,9 @@ use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_ba
 
 use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
 
-// Six columns of square patches fill the 1440 × 3120 panel. Leave black
-// and reference greys in the same scene so a camera can sample them together.
+// Six columns of square patches fill the 6:13 panel in either of its
+// modes. Leave black and reference greys in the same scene so a camera can
+// sample them together.
 fn patch(col: usize, row: usize) -> u32 {
     const LEVELS: [u32; 26] = [
         0, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 60, 64, 72, 80, 88, 96, 104, 112,
@@ -68,6 +69,8 @@ struct Client {
     stall_resize: bool,
     done: bool,
     windows: Vec<Option<Window>>,
+    #[cfg(feature = "phone")]
+    direct: Option<scanout::Direct>,
 }
 impl Client {
     fn draw(&mut self, index: usize, q: &QueueHandle<Self>) {
@@ -210,6 +213,7 @@ impl Dispatch<xdg_toplevel::XdgToplevel, usize> for Client {
 mod scanout {
     use super::*;
     use smithay::reexports::gbm::{BufferObjectFlags, Device, Format, Modifier};
+    use wayland_client::{WEnum, protocol::wl_output};
     use wayland_protocols::wp::linux_dmabuf::zv1::client::{
         zwp_linux_buffer_params_v1::{Flags, ZwpLinuxBufferParamsV1},
         zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
@@ -217,39 +221,107 @@ mod scanout {
     delegate_noop!(Client: ignore ZwpLinuxDmabufV1);
     delegate_noop!(Client: ignore ZwpLinuxBufferParamsV1);
 
-    pub(super) fn buffer(
-        globals: &wayland_client::globals::GlobalList,
-        q: &QueueHandle<Client>,
-    ) -> anyhow::Result<wl_buffer::WlBuffer> {
-        let api: ZwpLinuxDmabufV1 = globals.bind(q, 3..=4, ())?;
-        let path = std::env::var_os("CHEETAH_DRM_DEVICE")
-            .unwrap_or_else(|| "/dev/dri/by-path/platform-1c240000.display-controller-card".into());
-        let gpu = Device::new(File::options().read(true).write(true).open(path)?)?;
-        let mut bo = gpu.create_buffer_object_with_modifiers2::<()>(
-            1440,
-            3120,
-            Format::Xrgb8888,
-            [Modifier::Linear].into_iter(),
-            BufferObjectFlags::RENDERING | BufferObjectFlags::SCANOUT,
-        )?;
-        bo.map_mut(0, 0, 1440, 3120, |m| {
-            let stride = m.stride() as usize;
-            for (y, row) in m.buffer_mut().chunks_mut(stride).enumerate() {
-                for pixel in row.as_chunks_mut::<4>().0 {
-                    pixel.copy_from_slice(if y < 1560 {
-                        &[0x38, 0x86, 0xe9, 0xff]
-                    } else {
-                        &[0xaf, 0x51, 0x28, 0xff]
-                    });
+    /// The primary plane takes a buffer of exactly the panel mode. Follow
+    /// wl_output so the same window stays direct across a resolution switch.
+    pub(super) struct Direct {
+        api: ZwpLinuxDmabufV1,
+        gpu: Device<File>,
+        _output: wl_output::WlOutput,
+        mode: Option<(i32, i32)>,
+    }
+
+    impl Direct {
+        pub(super) fn new(
+            globals: &wayland_client::globals::GlobalList,
+            q: &QueueHandle<Client>,
+        ) -> anyhow::Result<Self> {
+            let path = std::env::var_os("CHEETAH_DRM_DEVICE").unwrap_or_else(|| {
+                "/dev/dri/by-path/platform-1c240000.display-controller-card".into()
+            });
+            Ok(Self {
+                api: globals.bind(q, 3..=4, ())?,
+                gpu: Device::new(File::options().read(true).write(true).open(path)?)?,
+                _output: globals.bind(q, 1..=4, ())?,
+                mode: None,
+            })
+        }
+
+        pub(super) fn buffer(
+            &self,
+            q: &QueueHandle<Client>,
+        ) -> anyhow::Result<wl_buffer::WlBuffer> {
+            let (width, height) = self.mode.ok_or_else(|| anyhow::anyhow!("no output mode"))?;
+            let mut bo = self.gpu.create_buffer_object_with_modifiers2::<()>(
+                width as u32,
+                height as u32,
+                Format::Xrgb8888,
+                [Modifier::Linear].into_iter(),
+                BufferObjectFlags::RENDERING | BufferObjectFlags::SCANOUT,
+            )?;
+            bo.map_mut(0, 0, width as u32, height as u32, |m| {
+                let stride = m.stride() as usize;
+                for (y, row) in m.buffer_mut().chunks_mut(stride).enumerate() {
+                    for pixel in row.as_chunks_mut::<4>().0 {
+                        pixel.copy_from_slice(if y < height as usize / 2 {
+                            &[0x38, 0x86, 0xe9, 0xff]
+                        } else {
+                            &[0xaf, 0x51, 0x28, 0xff]
+                        });
+                    }
+                }
+            })?;
+            let params = self.api.create_params(q, ());
+            let fd = bo.fd()?;
+            params.add(fd.as_fd(), 0, bo.offset(0), bo.stride(), 0, 0);
+            let wl = params.create_immed(
+                width,
+                height,
+                Format::Xrgb8888 as u32,
+                Flags::empty(),
+                q,
+                (),
+            );
+            params.destroy();
+            Ok(wl)
+        }
+    }
+
+    impl Dispatch<wl_output::WlOutput, ()> for Client {
+        fn event(
+            s: &mut Self,
+            _: &wl_output::WlOutput,
+            event: wl_output::Event,
+            _: &(),
+            _: &Connection,
+            q: &QueueHandle<Self>,
+        ) {
+            let wl_output::Event::Mode {
+                flags: WEnum::Value(flags),
+                width,
+                height,
+                ..
+            } = event
+            else {
+                return;
+            };
+            let Some(direct) = &mut s.direct else { return };
+            if !flags.contains(wl_output::Mode::Current)
+                || direct.mode.replace((width, height)) == Some((width, height))
+            {
+                return;
+            }
+            // The next frame callback attaches the buffer for the new mode.
+            for window in s.windows.iter_mut().flatten() {
+                match direct.buffer(q) {
+                    Ok(buffer) => {
+                        for old in std::mem::replace(&mut window.buffers, vec![buffer]) {
+                            old.destroy();
+                        }
+                    }
+                    Err(e) => eprintln!("allocate {width}x{height} scanout buffer: {e}"),
                 }
             }
-        })?;
-        let params = api.create_params(q, ());
-        let fd = bo.fd()?;
-        params.add(fd.as_fd(), 0, bo.offset(0), bo.stride(), 0, 0);
-        let wl = params.create_immed(1440, 3120, Format::Xrgb8888 as u32, Flags::empty(), q, ());
-        params.destroy();
-        Ok(wl)
+        }
     }
 }
 
@@ -271,7 +343,15 @@ fn main() -> anyhow::Result<()> {
         stall_resize: std::env::args().any(|a| a == "--stall-resize"),
         callback_only: std::env::args().any(|a| a == "--callback-only"),
         done: false,
+        #[cfg(feature = "phone")]
+        direct: None,
     };
+    #[cfg(feature = "phone")]
+    if direct {
+        s.direct = Some(scanout::Direct::new(&globals, &q)?);
+        // The current mode arrives with the output's initial events.
+        queue.roundtrip(&mut s)?;
+    }
     let count = if std::env::args().any(|arg| arg == "--pair") {
         2
     } else {
@@ -299,7 +379,7 @@ fn main() -> anyhow::Result<()> {
         } else if direct {
             #[cfg(feature = "phone")]
             {
-                vec![scanout::buffer(&globals, &q)?]
+                vec![s.direct.as_ref().unwrap().buffer(&q)?]
             }
             #[cfg(not(feature = "phone"))]
             {

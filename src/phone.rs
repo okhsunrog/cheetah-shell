@@ -1,9 +1,10 @@
 mod fence;
 use crate::{
+    display::{Fallback, Link, Size},
     dqe::{Color, ProfileId, Profiles},
     kms::{Buffers, Kms, Plane},
     state::ShellState,
-    transaction::{ModeChange, Output, OutputTransaction, Retry},
+    transaction::{Attempt, Extent, ModeChange, Output, OutputTransaction, Retry},
 };
 use anyhow::{Context, Result, anyhow};
 use smithay::{
@@ -17,11 +18,12 @@ use smithay::{
         egl::{EGLContext, EGLDisplay},
         libinput::{LibinputInputBackend, LibinputSessionInterface},
         renderer::{
-            Bind,
+            Bind, Renderer,
             gles::{GlesRenderer, GlesTarget},
             sync::SyncPoint,
         },
         session::{Event, Session, libseat::LibSeatSession},
+        udev::{UdevBackend, UdevEvent},
     },
     output::Mode,
     reexports::{
@@ -75,10 +77,31 @@ enum Scanout {
 }
 type Display = Output<DrmMode, Scanout, Feedback, Option<OwnedFd>>;
 
+impl Extent for DrmMode {
+    fn extent(&self) -> Size {
+        self.size()
+    }
+}
+
 pub struct Phone {
     pub renderer: GlesRenderer,
-    modes: Vec<smithay::reexports::drm::control::Mode>,
+    modes: Vec<DrmMode>,
+    // Size and nominal rate of each mode, in the same order.
+    timings: Vec<(Size, i32)>,
+    sizes: Vec<Size>,
+    // The last mode the panel confirmed. Frames are drawn for the size of
+    // the swapchain, which leads it during a resolution switch.
     reported: DrmMode,
+    // A size that could not be applied. It is not tried again until the
+    // request changes. The shell takes `rejected` to restore the preference.
+    refused: Option<Size>,
+    rejected: Option<Size>,
+    // Set by a hotplug uevent and by a completed switch. The panel can fail
+    // a size after the kernel accepted it, which only link-status reports.
+    hotplug: Rc<Cell<bool>>,
+    fallback: Fallback,
+    // The frame that returns to the previous size is in flight or due.
+    recovering: bool,
     kms: Kms,
     reloading: Option<std::sync::mpsc::Receiver<Option<Profiles>>>,
     buffers: Buffers,
@@ -120,11 +143,35 @@ impl Phone {
                     && c.interface() == connector::Interface::DSI
             })
             .context("no connected DSI panel")?;
-        let mode = *connector
-            .modes()
+        let modes = connector.modes().to_vec();
+        let timings: Vec<_> = modes
             .iter()
-            .max_by_key(|m| (u32::from(m.size().0) * u32::from(m.size().1), m.vrefresh()))
-            .context("panel has no modes")?;
+            .map(|m| (m.size(), m.vrefresh() as i32))
+            .collect();
+        let sizes = crate::display::sizes(&timings);
+        let prefs = crate::display::load();
+        let full = *sizes.first().context("panel has no modes")?;
+        let wanted = crate::display::resolution(&prefs, &sizes).unwrap_or(full);
+        if (prefs.width, prefs.height) != (0, 0)
+            && (prefs.width, prefs.height) != (wanted.0.into(), wanted.1.into())
+        {
+            tracing::warn!(
+                width = prefs.width,
+                height = prefs.height,
+                ?sizes,
+                "the panel does not offer the saved resolution, using full resolution"
+            );
+        }
+        // Start at the fastest mode of a size. The refresh policy chooses
+        // among its rates before the first frame.
+        let fastest = |size: Size| {
+            modes
+                .iter()
+                .copied()
+                .filter(|m| m.size() == size)
+                .max_by_key(|m| m.vrefresh())
+                .expect("a size comes from the mode list")
+        };
         let (crtc, plane) = connector
             .encoders()
             .iter()
@@ -134,7 +181,7 @@ impl Phone {
             .into_iter()
             .find_map(|crtc| Some((crtc, drm.planes(&crtc).ok()?.primary.into_iter().next()?)))
             .context("no primary plane for DSI")?;
-        let mut kms = Kms::new(fd.clone(), connector.handle(), crtc, plane, mode)?;
+        let mut kms = Kms::new(fd.clone(), connector.handle(), crtc, plane)?;
         if kms.color_supported() {
             kms.profiles = Profiles::load();
         } else {
@@ -145,7 +192,7 @@ impl Phone {
         let renderer = unsafe { GlesRenderer::new(EGLContext::new(&display)?) }?;
         let formats = Bind::<Dmabuf>::supported_formats(&renderer)
             .context("no renderable DMA-BUF formats")?;
-        let preferred = if crate::display::load().depth == 10 {
+        let preferred = if prefs.depth == 10 {
             &[
                 Fourcc::Argb2101010,
                 Fourcc::Xrgb2101010,
@@ -155,7 +202,21 @@ impl Phone {
         } else {
             &[Fourcc::Argb8888, Fourcc::Abgr8888, Fourcc::Xrgb8888][..]
         };
-        let buffers = Buffers::new(&kms, &gbm, mode, preferred, &formats)?;
+        let mut rejected = None;
+        let (mode, buffers) = match Buffers::new(&kms, &gbm, fastest(wanted), preferred, &formats) {
+            Ok(buffers) => (fastest(wanted), buffers),
+            Err(e) if wanted != full => {
+                tracing::error!(
+                    e = %format_args!("{e:#}"),
+                    size = ?wanted,
+                    "the saved resolution cannot be applied, using full resolution"
+                );
+                rejected = Some(wanted);
+                let mode = fastest(full);
+                (mode, Buffers::new(&kms, &gbm, mode, preferred, &formats)?)
+            }
+            Err(e) => return Err(e),
+        };
         let depth = buffers.depth();
         let output = Rc::new(RefCell::new(Display::new(mode)));
         let submitted = output.clone();
@@ -252,6 +313,26 @@ impl Phone {
                 |event, _, input| input.hardware(event),
             )
             .map_err(|e| anyhow!("register libinput: {e}"))?;
+        let hotplug = Rc::new(Cell::new(false));
+        let device = kms.fd.dev_id()?;
+        let changed = hotplug.clone();
+        match UdevBackend::new(session.seat()) {
+            Ok(monitor) => {
+                if !monitor.device_list().any(|(id, _)| id == device) {
+                    tracing::warn!("udev lists no display device on this seat for hotplug events");
+                }
+                handle
+                    .insert_source(monitor, move |event, _, _| {
+                        if let UdevEvent::Changed { device_id } = event
+                            && device_id == device
+                        {
+                            changed.set(true);
+                        }
+                    })
+                    .map_err(|e| anyhow!("register udev monitor: {e}"))?;
+            }
+            Err(e) => tracing::warn!(%e, "no udev monitor, a failed panel link goes unnoticed"),
+        }
         let resumed = Rc::new(Cell::new(false));
         let activate = resumed.clone();
         let seat_output = output.clone();
@@ -279,16 +360,29 @@ impl Phone {
                 }
             })
             .map_err(|e| anyhow!("register libseat: {e}"))?;
-        tracing::info!(?path, ?mode, depth, "acquired phone display and input");
+        tracing::info!(
+            ?path,
+            ?mode,
+            ?sizes,
+            depth,
+            "acquired phone display and input"
+        );
         Ok(Self {
             renderer,
             reported: mode,
+            refused: rejected,
+            rejected,
+            hotplug,
+            fallback: Fallback::starting(mode.size(), full),
+            recovering: false,
             kms,
             reloading: None,
             buffers,
             output,
             session,
-            modes: connector.modes().to_vec(),
+            modes,
+            timings,
+            sizes,
             resumed,
             depth,
             light: crate::sensor::backlight(services),
@@ -299,8 +393,34 @@ impl Phone {
         })
     }
 
+    /// The size the shell draws for and the confirmed refresh rate.
     pub fn mode(&self) -> Mode {
-        self.reported.into()
+        let (w, h) = self.buffers.size();
+        Mode {
+            size: (i32::from(w), i32::from(h)).into(),
+            refresh: Mode::from(self.reported).refresh,
+        }
+    }
+
+    /// Sizes the connector offers, largest first.
+    pub fn sizes(&self) -> &[Size] {
+        &self.sizes
+    }
+
+    pub fn resolution(&self) -> Size {
+        self.buffers.size()
+    }
+
+    /// Whether the panel has confirmed the size these preferences ask for.
+    pub fn shows(&self, p: &crate::shell_ui::ScreenPrefs) -> bool {
+        let size = self.reported.size();
+        self.buffers.size() == size && crate::display::resolution(p, &self.sizes) == Some(size)
+    }
+
+    /// A requested size that was not applied. The cause is in the log and
+    /// the output continues at [`Self::resolution`].
+    pub fn take_rejected(&mut self) -> Option<Size> {
+        self.rejected.take()
     }
 
     pub fn configure(
@@ -331,11 +451,21 @@ impl Phone {
                 Err(TryRecvError::Empty) => {}
             }
         }
-        let mut output = self.output.borrow_mut();
-        if let Some(mode) = output.mode {
+        let confirmed = self.output.borrow().mode;
+        if let Some(mode) = confirmed {
+            if mode.size() != self.reported.size() {
+                // The completed switch dropped the last buffer of the old
+                // size. Do not wait for the next frame to free it.
+                tracing::info!(size = ?mode.size(), "panel resolution changed");
+                self.release();
+                // The uevent for a failed switch can precede this session's
+                // view of the completion. Look once more. This is also the
+                // look after the return from a failed link.
+                self.hotplug.set(true);
+            }
             self.reported = mode;
         }
-        if !self.session.is_active() || !output.powered {
+        if !self.session.is_active() || !self.output.borrow().powered {
             return;
         }
         let key = (p.brightness, p.auto, p.outdoor);
@@ -343,17 +473,116 @@ impl Phone {
             let _ = self.light.send(p.clone());
             self.light_key = Some(key);
         }
-        let target = self
-            .modes
-            .iter()
-            .copied()
-            .find(|m| m.vrefresh() as i32 == hz && m.size() == self.reported.size())
-            .unwrap_or(self.reported);
+        self.check_link();
+        self.resize(p, hz);
+        let target = crate::display::pick(&self.timings, self.buffers.size(), hz)
+            .map_or(self.reported, |index| self.modes[index]);
         let color = self
             .kms
             .color_supported()
             .then(|| self.kms.profiles.resolve(Color::new(p, hour)));
-        output.configure(target, color);
+        self.output.borrow_mut().configure(target, color);
+    }
+
+    /// Follow the resolution preference while nothing is in flight. Only the
+    /// swapchain changes here. The next frame is drawn for the new size and
+    /// carries the mode, and the buffer on the panel stays until that frame
+    /// has replaced it. The scanout pool holds one buffer of each size at
+    /// the switch.
+    fn resize(&mut self, p: &crate::shell_ui::ScreenPrefs, hz: i32) {
+        let Some(wanted) = crate::display::resolution(p, &self.sizes) else {
+            return;
+        };
+        if self.refused != Some(wanted) {
+            self.refused = None;
+        }
+        let current = self.buffers.size();
+        if wanted == current || self.refused.is_some() || !self.ready() {
+            return;
+        }
+        let Some(mode) = crate::display::pick(&self.timings, wanted, hz).map(|i| self.modes[i])
+        else {
+            return;
+        };
+        let change = if self.output.borrow().mode.is_some() {
+            ModeChange::Resize(mode)
+        } else {
+            ModeChange::Enable(mode)
+        };
+        self.buffers.resize(wanted);
+        self.release();
+        if let Err(e) = self.buffers.test(&self.kms, change) {
+            tracing::error!(
+                e = %format_args!("{e:#}"),
+                from = ?current,
+                to = ?wanted,
+                "resolution switch refused, keeping the current mode"
+            );
+            self.revert(current);
+            return;
+        }
+        tracing::info!(from = ?current, to = ?wanted, "switching panel resolution");
+        // The panel can still fail the size after the kernel accepted it.
+        // Only this requested switch records where to return to, never the
+        // way back.
+        self.fallback.switched(current);
+    }
+
+    /// Read link-status after a hotplug uevent, once no switch is under way.
+    /// The kernel left the previous size running if the panel failed the
+    /// new one. The frame that returns to that size also writes GOOD to
+    /// link-status, which only legacy setCrtc resets in the kernel. The
+    /// completed return leads here once more to read the result.
+    fn check_link(&mut self) {
+        let current = self.buffers.size();
+        if !self.hotplug.get() || self.output.borrow().busy() || current != self.reported.size() {
+            return;
+        }
+        self.hotplug.set(false);
+        let bad = self.kms.link_bad().unwrap_or_else(|e| {
+            tracing::warn!(%e, "read connector link-status");
+            false
+        });
+        let recovered = std::mem::take(&mut self.recovering);
+        match self.fallback.check(bad, current) {
+            Link::Good if recovered => {
+                tracing::info!(size = ?current, "panel link is GOOD again")
+            }
+            Link::Good => {}
+            Link::Return(size) => {
+                tracing::error!(
+                    failed = ?current,
+                    back = ?size,
+                    "the panel did not take the new resolution, returning to the previous one"
+                );
+                self.output.borrow_mut().retrain();
+                self.recovering = true;
+                self.revert(size);
+            }
+            Link::Lost => tracing::error!(
+                size = ?current,
+                after_return = recovered,
+                "connector link-status is BAD and no other resolution is known to work"
+            ),
+        }
+    }
+
+    /// The panel still shows `size`. Draw for it again and let the shell
+    /// restore the preference.
+    fn revert(&mut self, size: Size) {
+        let refused = self.buffers.size();
+        self.buffers.resize(size);
+        self.release();
+        self.refused = Some(refused);
+        self.rejected = Some(refused);
+    }
+
+    /// The renderer keeps an EGL image for each buffer it has drawn to.
+    /// Destroy those of dropped buffers so the scanout pool gets them back.
+    fn release(&mut self) {
+        if let Err(e) = self.renderer.cleanup_texture_cache() {
+            tracing::warn!(%e, "release scanout buffers");
+        }
     }
 
     pub fn calibrated(&self) -> bool {
@@ -435,9 +664,11 @@ impl Phone {
             output.disabled();
             return Ok(());
         }
-        if let Some((changes, proof)) = output.attempt(now, changes, false, |delta, previous| {
-            self.kms.commit(delta, previous, None, false)
-        })? {
+        if let Attempt::Sent(changes, proof) =
+            output.attempt(now, changes, false, |delta, previous| {
+                self.kms.commit(delta, previous, None, false)
+            })?
+        {
             output.accepted(
                 Instant::now(),
                 proof,
@@ -515,6 +746,7 @@ impl Phone {
         let plane = Plane {
             fb: *fb.as_ref(),
             src,
+            size: self.buffers.size(),
             fence: None,
         };
         // Test the actual imported FB and configuration, including its DMA
@@ -568,17 +800,41 @@ impl Phone {
         let (slot, _dmabuf, mut plane) = self.next.take().context("missing bound buffer")?;
         plane.fence = self.kms.fence(sync)?;
         let mut state = self.output.borrow_mut();
+        let now = Instant::now();
         let changes = state
-            .plan(Instant::now(), true)
+            .plan(now, true)
             .context("output unavailable during draw")?;
-        let Some((changes, proof)) =
-            state.attempt(Instant::now(), changes, true, |delta, previous| {
-                self.kms.commit(delta, previous, Some(&plane), false)
-            })?
-        else {
-            self.buffers.reset();
-            self.presentation.borrow_mut().reject(id);
-            return Ok(false);
+        let outcome = state.attempt(now, changes, true, |delta, previous| {
+            self.kms.commit(delta, previous, Some(&plane), false)
+        });
+        let outcome = match outcome {
+            // The native mode remains if the panel will not start at a
+            // smaller one.
+            Err(e) if state.mode.is_none() && plane.size != self.sizes[0] => {
+                tracing::error!(
+                    e = %format_args!("{e:#}"),
+                    size = ?plane.size,
+                    "the panel does not start at this resolution, returning to full resolution"
+                );
+                state.frame_retry = Retry::default();
+                Attempt::Refused
+            }
+            outcome => outcome?,
+        };
+        let (changes, proof) = match outcome {
+            Attempt::Sent(changes, proof) => (changes, proof),
+            unsent => {
+                // A refused size left the panel as it was, at its last mode.
+                let displayed = state.mode.map_or(self.sizes[0], |mode| mode.size());
+                drop(state);
+                self.buffers.reset();
+                self.presentation.borrow_mut().reject(id);
+                if matches!(unsent, Attempt::Refused) {
+                    drop(slot);
+                    self.revert(displayed);
+                }
+                return Ok(false);
+            }
         };
         self.buffers.submitted(&slot);
         state.accepted(

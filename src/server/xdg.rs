@@ -31,10 +31,41 @@ impl Server {
                 self.cancel_touch();
                 self.frames.borrow_mut().invalidate();
             }
+            let rescaled = self
+                .panel
+                .is_none_or(|p| p.pixels_per_logical != panel.pixels_per_logical);
             self.panel = Some(*panel);
             self.lock
                 .configure(panel.output_size, panel.pixels_per_logical);
             self.configure_windows();
+            if rescaled {
+                self.rescale(panel.pixels_per_logical);
+            }
+        }
+    }
+    /// A toplevel tree takes its scale with each configure. Popups, layer
+    /// surfaces and the lock surface otherwise keep the one they were
+    /// created with across a change of resolution or display scale.
+    fn rescale(&self, scale: f64) {
+        let mut trees: Vec<_> = self.lock.surface().cloned().into_iter().collect();
+        trees.extend(self.layer_roots());
+        let roots: Vec<_> = self
+            .xdg
+            .toplevel_surfaces()
+            .iter()
+            .map(|top| top.wl_surface().clone())
+            .chain(trees.iter().cloned())
+            .collect();
+        for root in &roots {
+            trees.extend(
+                smithay::desktop::PopupManager::popups_for_surface(root)
+                    .map(|(popup, _)| popup.wl_surface().clone()),
+            );
+        }
+        for tree in &trees {
+            smithay::desktop::utils::with_surfaces_surface_tree(tree, |surface, data| {
+                send_scale(surface, data, scale)
+            });
         }
     }
     // The phone tiles ordinary windows to the work area. Maximization
@@ -174,7 +205,7 @@ impl Server {
             }
         });
         smithay::desktop::utils::with_surfaces_surface_tree(top.wl_surface(), |surface, data| {
-            send_scale(surface, data, panel.client_scale(scale))
+            send_scale(surface, data, scale)
         });
     }
 }

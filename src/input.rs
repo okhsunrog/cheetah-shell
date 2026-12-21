@@ -126,7 +126,9 @@ use router::Dispatch;
 pub use router::InputRouter;
 
 impl ShellState {
-    fn content(&self, x: f64, y: f64) -> [f64; 2] {
+    /// Map a fraction of the panel, as libinput reports a contact, to a
+    /// fraction of the work area. Neither depends on the panel mode.
+    pub(crate) fn content(&self, x: f64, y: f64) -> [f64; 2] {
         let p = self.touch_transform.transform_point_in(
             smithay::utils::Point::<_, smithay::utils::Logical>::from((x, y)),
             &(1., 1.).into(),

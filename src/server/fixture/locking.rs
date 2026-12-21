@@ -7,7 +7,6 @@ use wayland_protocols::ext::session_lock::v1::client::{
 
 pub(super) type Manager = ExtSessionLockManagerV1;
 delegate_noop!(Client: ignore ExtSessionLockManagerV1);
-delegate_noop!(Client: ignore wayland_client::protocol::wl_output::WlOutput);
 
 impl Dispatch<lock::ExtSessionLockV1, ()> for Client {
     fn event(
