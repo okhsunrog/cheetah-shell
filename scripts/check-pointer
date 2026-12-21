@@ -123,6 +123,49 @@ await_frame() {
     echo "$name: unexpected output pixel $pixel" >&2
     return 1
 }
+if [[ ${2:-} == rotation ]]; then
+    # Toggle in the real Slint shade, restart with the same private
+    # preferences, and toggle back from the Display page.
+    rotation="$XDG_CONFIG_HOME/cheetah-shell/rotation-mode"
+    wait_mode() {
+        for ((i=0;i<100;i++)); do
+            if grep -qx "$1" "$rotation" 2>/dev/null; then return 0; fi
+            sleep .03
+        done
+        return 1
+    }
+    shade() {
+        printf '%s\n' '160 12' press '160 755' release >&3
+        await_frame "$1" shade 350,798
+    }
+    tap() { printf '%s\n' "$1 $2" press release >&3; }
+    await_frame startup blue 14,96
+    shade first
+    await_frame automatic tile 75,306
+    tap 100 306
+    wait_mode 0
+    await_frame fixed inactive 75,306
+    swaymsg '[title="^Cheetah"] kill' >/dev/null
+    wait "$shell_pid"
+    shell_pid=
+    "$target/debug/cheetah-shell" >"$artifacts/restart.log" 2>&1 &
+    shell_pid=$!
+    await_frame home workspace 18,696
+    shade second
+    await_frame restored inactive 75,306
+    tap 355 68
+    await_frame settings row 13,130
+    sleep .2
+    tap 135 375
+    await_frame display network 57,304
+    sleep .2
+    tap 135 125
+    wait_mode auto
+    shade third
+    await_frame unlocked tile 75,306
+    echo 'Rotation lock survived a restart and both Slint controls agree.'
+    exit 0
+fi
 if [[ ${2:-} == playground ]]; then
     await_frame opened blue 14,96
     for overlay in hit surfaces damage off; do

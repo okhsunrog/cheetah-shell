@@ -92,5 +92,6 @@ for degrees in 0 90 180 270; do
 done
 check pointer scripts/check-pointer "$artifacts/pointer"
 check system scripts/check-pointer "$artifacts/system" system
+check rotation scripts/check-pointer "$artifacts/rotation" rotation
 check playground scripts/check-pointer "$artifacts/playground" playground
 report "Host acceptance passed. Results in $artifacts"

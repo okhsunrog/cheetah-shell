@@ -162,8 +162,16 @@ impl Session {
                 }
                 Action::Notification(id, index) => input.notice_actions.push((id, index)),
                 Action::Rotate => {
-                    input.rotation_locked = !input.rotation_locked;
-                    ui.bar.set_rotation_locked(input.rotation_locked);
+                    let Some(shown) = input.shown() else { continue };
+                    let Some(frame) = shown.shell.as_ref() else {
+                        continue;
+                    };
+                    let mode = input.rotation_mode.toggle(frame.panel.rotation);
+                    input.rotation_mode = mode;
+                    ui.bar
+                        .set_rotation_locked(mode != crate::display::RotationMode::Sensor);
+                    services.save(Edit::Rotation(mode));
+                    tracing::info!(?mode, "rotation preference changed");
                 }
                 Action::Power(key, value) => self.power.change(key, value),
                 Action::Toggle(kind) => self.controls.push(kind),

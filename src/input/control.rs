@@ -579,6 +579,7 @@ impl Control {
                 "width":size.w,"height":size.h,"scale":server.panel.unwrap().pixels_per_logical,"rotation":rotation.degrees(),
                 "view":view,"focus":focus,"paused":!input.motion_running(),"tasks":input.wm.tasks().len(),
                 "settings":input.settings_active(),"fullscreen":input.immersive,
+                "rotation_mode":input.rotation_mode.encode(),
                 "lift":input.wm.lift.progress,"row":input.wm.lift.row,"drawer":input.drawer.position,"shade":input.shade.position,
                 "wayland_display":self.display, "frame":frame_id(input),
                 "overlay":input.playground.as_ref().map(|p|p.overlay.name()),

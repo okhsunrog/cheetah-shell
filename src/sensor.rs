@@ -32,7 +32,9 @@ pub fn listen(
         .insert_source(rx, |event, _, input| {
             if let channel::Event::Msg(orientation) = event {
                 input.orientation = orientation;
-                input.requests.request(crate::scheduler::Reason::Layout);
+                if input.rotation_mode == crate::display::RotationMode::Sensor {
+                    input.requests.request(crate::scheduler::Reason::Layout);
+                }
             }
         })
         .map_err(|e| anyhow!("register accelerometer: {e}"))?;

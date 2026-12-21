@@ -26,6 +26,7 @@ pub fn config_file(name: &str) -> Option<PathBuf> {
 }
 
 pub enum Edit {
+    Rotation(crate::display::RotationMode),
     Display(String),
     Quiet(bool),
     Language(Language),
@@ -47,6 +48,7 @@ pub struct Pins {
     pub change: PinChange,
 }
 pub enum Saved {
+    Rotation(crate::display::RotationMode, Result<()>),
     Language(Result<Language>),
     Wake(Result<bool>),
     SideBar(Result<bool>),
@@ -140,6 +142,12 @@ fn save(dir: Option<&Path>, edit: Edit) -> Option<Saved> {
     let scalar = |name, value: &str| replace(prepare()?, name, format!("{value}\n").as_bytes());
     let flag = |value| if value { "1" } else { "0" };
     let result = match edit {
+        Edit::Rotation(mode) => {
+            return Some(Saved::Rotation(
+                mode,
+                scalar("rotation-mode", &mode.encode()),
+            ));
+        }
         Edit::Display(value) => scalar("display", &value),
         Edit::Quiet(value) => scalar("quiet", flag(value)),
         Edit::Inset(id) => prepare().and_then(|dir| toggle_inset(dir, &id)),
@@ -211,6 +219,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn queued_edits_are_ordered_and_drain_on_shutdown() -> Result<()> {
+        use crate::{display::RotationMode, panel::Rotation};
         let dir = tempfile::tempdir()?;
         let root = dir.path();
         fs::write(root.join("edge-to-edge"), "# keep\nother\n")?;
@@ -227,6 +236,9 @@ mod tests {
             Edit::Wake(true),
             Edit::Wake(false),
             Edit::SideBar(false),
+            Edit::Rotation(RotationMode::Fixed(Rotation::Left)),
+            Edit::Rotation(RotationMode::Sensor),
+            Edit::Rotation(RotationMode::Fixed(Rotation::Right)),
             pin(),
             Edit::Inset("app".into()),
             pin(),
@@ -245,6 +257,9 @@ mod tests {
                 Saved::Wake(Ok(true)),
                 Saved::Wake(Ok(false)),
                 Saved::SideBar(Ok(false)),
+                Saved::Rotation(RotationMode::Fixed(Rotation::Left), Ok(())),
+                Saved::Rotation(RotationMode::Sensor, Ok(())),
+                Saved::Rotation(RotationMode::Fixed(Rotation::Right), Ok(())),
                 Saved::Pins(Ok(Pins {
                     change: PinChange::Added,
                     ..
@@ -262,6 +277,7 @@ mod tests {
             ("language", "ru\n"),
             ("wake-screen", "0\n"),
             ("landscape-status-bar", "top\n"),
+            ("rotation-mode", "90\n"),
             ("home-apps", ""),
             ("edge-to-edge", "# keep\nother\n"),
         ] {

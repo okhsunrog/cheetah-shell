@@ -8,7 +8,7 @@ pub fn rect(x: i32, y: i32, w: i32, h: i32) -> Rect {
 }
 
 /// Clockwise rotation of the physical panel in the nested preview.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rotation {
     Upright,
     Right,
@@ -39,6 +39,7 @@ impl Rotation {
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct Panel {
+    pub rotation: Rotation,
     pub output_size: Size<i32, Physical>,
     pub app: Rect,
     pub pixels_per_logical: f64,
@@ -207,6 +208,7 @@ impl Panel {
             )
         };
         Self {
+            rotation,
             output_size: size,
             navigation_height: dp(24.),
             layer_zone: Rectangle::from_size(size),

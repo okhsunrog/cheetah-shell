@@ -55,6 +55,15 @@ impl Session {
         for update in services.saved() {
             dirty = true;
             match update {
+                Saved::Rotation(mode, result) => {
+                    // A late save must not replace a newer choice.
+                    if let Err(e) = result {
+                        tracing::warn!(%e,?mode,"save rotation mode");
+                        if input.rotation_mode == mode {
+                            ui.bar.set_settings_error(SettingsError::Update);
+                        }
+                    }
+                }
                 Saved::Language(result) => {
                     if let Err(e) = result.and_then(|language| ui.change_language(language)) {
                         tracing::warn!(%e, "switch shell language");

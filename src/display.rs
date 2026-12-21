@@ -1,6 +1,73 @@
 //! Persistent display policy. Only the DRM backend programs hardware.
+use crate::panel::Rotation;
 use crate::{services::preferences::config_file, shell_ui::ScreenPrefs};
 use chrono::Timelike;
+
+/// User intent is independent of the accelerometer and the next output.
+/// A lock preserves the exact displayed angle across session restarts.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub enum RotationMode {
+    #[default]
+    Sensor,
+    Fixed(Rotation),
+}
+
+impl RotationMode {
+    pub fn parse(value: &str) -> Self {
+        match value.trim() {
+            "0" => Self::Fixed(Rotation::Upright),
+            "90" => Self::Fixed(Rotation::Right),
+            "180" => Self::Fixed(Rotation::Down),
+            "270" => Self::Fixed(Rotation::Left),
+            _ => Self::Sensor,
+        }
+    }
+
+    pub fn load() -> Self {
+        config_file("rotation-mode")
+            .and_then(|file| std::fs::read_to_string(file).ok())
+            .map(|s| Self::parse(&s))
+            .unwrap_or_default()
+    }
+
+    pub fn encode(self) -> String {
+        match self {
+            Self::Sensor => "auto".into(),
+            Self::Fixed(r) => r.degrees().to_string(),
+        }
+    }
+
+    pub fn toggle(self, displayed: Rotation) -> Self {
+        match self {
+            Self::Sensor => Self::Fixed(displayed),
+            Self::Fixed(_) => Self::Sensor,
+        }
+    }
+
+    pub fn resolve(self, sensor: Rotation) -> Rotation {
+        match self {
+            Self::Sensor => sensor,
+            Self::Fixed(r) => r,
+        }
+    }
+}
+
+#[test]
+fn rotation_lock_restores_the_displayed_angle_then_releases_to_the_latest_sample() {
+    use Rotation::*;
+    for displayed in [Upright, Right, Down, Left] {
+        let fixed = RotationMode::Sensor.toggle(displayed);
+        let restored = RotationMode::parse(&fixed.encode());
+        assert_eq!(restored, fixed);
+        for sample in [Upright, Right, Down, Left] {
+            assert_eq!(restored.resolve(sample), displayed);
+            assert_eq!(restored.toggle(displayed).resolve(sample), sample);
+        }
+    }
+    for invalid in ["", "auto\n", "1", "-90", "45", "360", "corrupt"] {
+        assert_eq!(RotationMode::parse(invalid), RotationMode::Sensor);
+    }
+}
 
 macro_rules! options {
     ($($key:ident: $default:literal, $min:literal, $max:literal;)*) => {

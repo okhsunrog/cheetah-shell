@@ -131,7 +131,8 @@ impl Compositor {
         if native && forced_rotation.is_none() {
             sensor::listen(&handle, &services)?;
         }
-        let output = OutputState::new(&backend, native, forced_rotation);
+        let rotation_mode = crate::display::RotationMode::load();
+        let output = OutputState::new(&backend, native, forced_rotation, rotation_mode);
         let beside_camera = settings::load_side_bar();
         let panel = output.panel(beside_camera);
         let initial = shell_ui::Atlas::new(&panel);
@@ -238,6 +239,10 @@ impl Compositor {
         }
         let wake_screen = !playground && settings::load_wake_screen(native);
         let mut shell = ShellState::new(wake_screen);
+        shell.rotation_mode = rotation_mode;
+        bar.bar
+            .set_rotation_locked(rotation_mode != crate::display::RotationMode::Sensor);
+        tracing::info!(?rotation_mode, "restored rotation preference");
         shell.frames = Some(frames.clone());
         if playground {
             let mut session = input::Playground::new(Instant::now());

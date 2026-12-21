@@ -45,7 +45,7 @@ pub struct ShellState {
     pub banner: i32,
     pub notice_actions: Vec<(i32, i32)>,
     pub orientation: crate::panel::Rotation,
-    pub rotation_locked: bool,
+    pub rotation_mode: crate::display::RotationMode,
     pub close: bool,
 }
 impl ShellState {
@@ -86,7 +86,7 @@ impl ShellState {
             banner: 0,
             notice_actions: vec![],
             orientation: crate::panel::Rotation::Upright,
-            rotation_locked: false,
+            rotation_mode: Default::default(),
             close: false,
         }
     }

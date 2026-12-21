@@ -48,7 +48,12 @@ fn orientation(size: Size<i32, Physical>) -> Rotation {
     }
 }
 impl OutputState {
-    pub fn new(backend: &Backend, native: bool, forced_rotation: Option<Rotation>) -> Self {
+    pub fn new(
+        backend: &Backend,
+        native: bool,
+        forced_rotation: Option<Rotation>,
+        mode: display::RotationMode,
+    ) -> Self {
         let output = Output::new(
             if native { "DSI-1" } else { "nested" }.into(),
             PhysicalProperties {
@@ -65,7 +70,13 @@ impl OutputState {
             wayland: output,
             native,
             size,
-            rotation: forced_rotation.unwrap_or_else(|| orientation(size)),
+            rotation: forced_rotation.unwrap_or_else(|| {
+                if native {
+                    mode.resolve(orientation(size))
+                } else {
+                    orientation(size)
+                }
+            }),
             forced_rotation,
             hour: display::current_hour(),
             queued: screen.clone(),
@@ -234,10 +245,8 @@ impl Compositor {
         let rotation = output.forced_rotation.unwrap_or_else(|| {
             if !output.native {
                 orientation(size)
-            } else if self.shell.rotation_locked {
-                output.rotation
             } else {
-                self.shell.orientation
+                self.shell.rotation_mode.resolve(self.shell.orientation)
             }
         });
         let changed = size != output.size || rotation != output.rotation;
