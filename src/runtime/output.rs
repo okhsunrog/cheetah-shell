@@ -144,7 +144,7 @@ impl Compositor {
         }
         #[cfg(feature = "phone")]
         if let backend::Backend::Phone(phone) = &mut self.backend {
-            let hz = self.scheduler.refresh_target(
+            let hz = self.scheduler.cadence.target(
                 Instant::now(),
                 self.output.screen.hz,
                 _activity || self.shell.router.touching() || self.shell.animating(&self.bar),

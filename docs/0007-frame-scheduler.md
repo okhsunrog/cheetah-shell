@@ -32,7 +32,12 @@ The wakeup lead including margin never exceeds one refresh interval. Direct
 scanout preserves the existing composition estimate. Invalidating the
 scheduler clears pending timestamps and the estimate.
 
-Automatic refresh requests 120 Hz during interaction, held touches, shell animation and rapid visible client updates, then 60 Hz after a two-second grace period. Until content hints are available, three visible client changes within 50 ms count as motion. This can also boost a 60 fps video. Fixed modes override automatic selection. The rate is looked up among the modes of the selected resolution. The panel and kernel handle LTPO. [Output transactions](0008-output-transactions.md) can apply refresh or color changes on the current framebuffer. A color change can itself cause a hardware frame.
+Automatic refresh is decided in [cadence.rs](../src/cadence.rs). Interaction, held touches, shell animation and rapid visible client updates (three within 50 ms) get 120 Hz and keep it for a two-second grace period. After that it depends on the picture:
+
+* A stream of client updates, at least about six per second for a second, gets 60 Hz until it pauses for 180 ms. That is video at 24 to 60 fps. A stream that delivers no more than 66 updates in a second while the panel runs at 120 Hz stops counting as motion. A touch measures it again.
+* A still picture, or a blinking cursor, stays in the 120 Hz mode if the panel lowers its own rate (LTPO), else it gets 60 Hz. The shell reads `idle_hz` of the panel's backlight device once at startup. On the Pixel 7 Pro a still home screen takes 189 mW in the 120 Hz mode with 10 Hz idle and about 235 mW at 60 Hz, and the first touch needs no mode change.
+
+Fixed modes override automatic selection. The rate is looked up among the modes of the selected resolution. [Output transactions](0008-output-transactions.md) can apply refresh or color changes on the current framebuffer. A color change can itself cause a hardware frame.
 
 ## Verification and limits
 
@@ -41,7 +46,7 @@ Run the scheduler and snapshot tests with `cargo test --locked --bin cheetah-she
 The snapshot filters clipped and provably covered content. See the
 [visibility rules](0006-frame-snapshots.md#surface-commits-and-visibility).
 A view or opacity change can expose a hidden commit without a new buffer.
-The compositor does not compare the contents of two damaged buffers. Client content type and cadence matching remain future work.
+The compositor does not compare the contents of two damaged buffers. Client content type remains future work.
 
 On the phone, let refresh settle and choose an interval with unchanged indicators. Count all DRM atomic ioctls including TEST_ONLY and vblank waits, and compare deltas of gs-decon flips and frame_start. Expect zero compositor requests. Repeated frame starts with no flips can still come from the panel trigger in the driver. Also check the first flip after idle, rotation, DPMS resume and both transitions between 60 and 120 Hz. Nested checks cannot establish those results.
 

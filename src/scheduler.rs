@@ -1,5 +1,6 @@
 //! One scheduler per output. All times are monotonic. A request to inspect
 //! the scene is cheap and does not by itself authorize a KMS submission.
+use crate::cadence::Cadence;
 use std::time::{Duration, Instant};
 
 pub use cheetah_shell::timing::Cause as Reason;
@@ -61,9 +62,7 @@ pub struct FrameScheduler {
     sampled: Option<Instant>,
     callbacks: Option<Instant>,
     last_callbacks: Option<Instant>,
-    boost_until: Option<Instant>,
-    #[cfg(feature = "phone")]
-    client_changes: [Option<Instant>; 3],
+    pub cadence: Cadence,
 }
 
 /// The host can advertise an unknown rate as zero. Publish the same
@@ -108,10 +107,7 @@ impl FrameScheduler {
         self.presented = None;
         self.in_flight = None;
         self.preparation = Duration::ZERO;
-        #[cfg(feature = "phone")]
-        {
-            self.client_changes = [None; 3];
-        }
+        self.cadence.reset();
         self.sampled = None;
         self.callbacks = None;
         self.last_callbacks = None;
@@ -134,7 +130,7 @@ impl FrameScheduler {
             .is_some_and(|shown| shown.same_pixels(snapshot));
         #[cfg(feature = "phone")]
         if !same && requests.has(Reason::Client) && frames.shown().is_some() {
-            self.client_changed(Instant::now());
+            self.cadence.client_changed(Instant::now());
         }
         if requests.needs_frame(locked, same) {
             return Some(frames.begin(snapshot.clone()));
@@ -208,7 +204,9 @@ impl FrameScheduler {
             (self.pending.0 != 0).then_some(Duration::ZERO),
             animating.then(|| self.animation_wait(now, refresh)),
             self.callbacks.map(|t| t.saturating_duration_since(now)),
-            self.boost_until.map(|t| t.saturating_duration_since(now)),
+            self.cadence
+                .deadline()
+                .map(|t| t.saturating_duration_since(now)),
         ]
         .into_iter()
         .flatten()
@@ -258,37 +256,6 @@ impl FrameScheduler {
             return true;
         }
         false
-    }
-
-    #[cfg(feature = "phone")]
-    fn client_changed(&mut self, now: Instant) {
-        self.client_changes.rotate_left(1);
-        self.client_changes[2] = Some(now);
-    }
-
-    // ScreenPrefs uses 0 for automatic and 1/2 for fixed 60/120 Hz.
-    #[cfg(any(feature = "phone", test))]
-    pub fn refresh_target(&mut self, now: Instant, policy: i32, active: bool) -> i32 {
-        if policy != 0 {
-            self.boost_until = None;
-            return if policy == 2 { 120 } else { 60 };
-        }
-        // Until clients supply content hints, treat three visible changes
-        // in 50 ms as motion. A 30 fps stream or a lone cursor blink stays slow.
-        #[cfg(feature = "phone")]
-        let active = active
-            || self.client_changes[0].is_some_and(|first| {
-                now.saturating_duration_since(first) <= Duration::from_millis(50)
-            });
-        if active {
-            self.boost_until = Some(now + Duration::from_secs(2));
-        }
-        if self.boost_until.is_some_and(|until| now < until) {
-            120
-        } else {
-            self.boost_until = None;
-            60
-        }
     }
 }
 
@@ -409,43 +376,15 @@ mod tests {
         assert!(s.sample_animation(flip + Duration::from_secs(5), HZ));
     }
 
-    #[cfg(feature = "phone")]
     #[test]
-    fn sustained_client_motion_boosts_but_slow_updates_do_not() {
-        let start = Instant::now();
-        let mut s = FrameScheduler::default();
-        for ms in [0, 33, 66, 99] {
-            let time = start + Duration::from_millis(ms);
-            s.client_changed(time);
-            assert_eq!(s.refresh_target(time, 0, false), 60);
-        }
-        for ms in [116, 133, 150] {
-            s.client_changed(start + Duration::from_millis(ms));
-        }
-        assert_eq!(
-            s.refresh_target(start + Duration::from_millis(160), 0, false),
-            120
-        );
-        assert_eq!(
-            s.refresh_target(start + Duration::from_secs(3), 0, false),
-            60
-        );
-    }
-
-    #[test]
-    fn refresh_grace_expires_once_and_manual_mode_cancels_it() {
+    fn refresh_grace_wakes_the_loop_once() {
         let t = Instant::now();
         let mut s = FrameScheduler::default();
-        assert_eq!(s.refresh_target(t, 0, false), 60);
-        assert_eq!(s.refresh_target(t, 0, true), 120);
+        assert_eq!(s.cadence.target(t, 0, true), 120);
         let end = t + Duration::from_secs(2);
         assert_eq!(s.timeout(t, true, HZ, false), Some(end - t));
         assert_eq!(s.timeout(end, true, HZ, false), Some(Duration::ZERO));
-        assert_eq!(s.refresh_target(end, 0, false), 60);
-        assert_eq!(s.timeout(end, true, HZ, false), None);
-        assert_eq!(s.refresh_target(end, 0, true), 120);
-        assert_eq!(s.refresh_target(end, 1, true), 60);
-        assert_eq!(s.refresh_target(end, 2, false), 120);
+        assert_eq!(s.cadence.target(end, 0, false), 60);
         assert_eq!(s.timeout(end, true, HZ, false), None);
     }
 }

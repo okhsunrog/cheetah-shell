@@ -770,7 +770,7 @@ export component SettingsPage inherits Rectangle {
                 Label { text: @tr("Refresh rate"); }
                 for name[i] in [@tr("Adaptive"), @tr("60 Hz"), @tr("120 Hz")] : Row {
                     title: name; selected: Preferences.screen.hz == i;
-                    subtitle: i == 0 ? @tr("120 Hz on touch, 60 Hz at rest") : "";
+                    subtitle: i == 0 ? @tr("Up to 120 Hz, lower at rest and for video") : "";
                     clicked => { Preferences.screen.hz = i; }
                 }
                 Label { text: @tr("Diagnostics"); }

@@ -116,6 +116,13 @@ pub struct Phone {
     next: Option<(Slot<GbmBuffer>, Dmabuf, Plane)>,
 }
 
+/// Whether the panel lowers its own rate while the picture does not change.
+/// Kernels without this attribute keep the panel at the rate of the mode.
+pub fn panel_idles() -> bool {
+    std::fs::read_to_string("/sys/class/backlight/1c2c0000.dsi.0/idle_hz")
+        .is_ok_and(|hz| hz.trim() != "0")
+}
+
 impl Phone {
     pub fn open(
         handle: &LoopHandle<'_, ShellState>,

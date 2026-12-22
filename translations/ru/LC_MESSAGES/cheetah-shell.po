@@ -460,8 +460,8 @@ msgstr "60 Гц"
 msgid "120 Hz"
 msgstr "120 Гц"
 
-msgid "120 Hz on touch, 60 Hz at rest"
-msgstr "120 Гц при касаниях, 60 Гц в покое"
+msgid "Up to 120 Hz, lower at rest and for video"
+msgstr "До 120 Гц, ниже в покое и для видео"
 
 msgid "Diagnostics"
 msgstr "Диагностика"

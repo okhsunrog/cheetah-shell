@@ -135,6 +135,10 @@ impl Compositor {
         }
         let mut scheduler = FrameScheduler::default();
         scheduler.invalidate();
+        #[cfg(feature = "phone")]
+        if native {
+            scheduler.cadence.panel_idles = phone::panel_idles();
+        }
 
         let composition = render::Composition::new(backend.renderer())?;
         let session = session::Session::new(beside_camera);
