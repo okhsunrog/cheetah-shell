@@ -39,6 +39,7 @@
             ./patches/smithay-build-warnings.patch
             ./patches/smithay-texture-fence.patch
             ./patches/smithay-texture-precision.patch
+            ./patches/smithay-texture-clamp.patch
           ];
         };
         vulkanSource = buildPkgs.applyPatches {
