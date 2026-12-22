@@ -38,6 +38,7 @@
             ./patches/smithay-xdg-lifecycle.patch
             ./patches/smithay-build-warnings.patch
             ./patches/smithay-texture-fence.patch
+            ./patches/smithay-texture-precision.patch
           ];
         };
         vulkanSource = buildPkgs.applyPatches {
@@ -65,7 +66,7 @@
           '';
           buildFeatures = [ "phone" ];
           buildInputs = graphics;
-          nativeBuildInputs = [ toolchain.pkg-config toolchain.makeWrapper ];
+          nativeBuildInputs = [ toolchain.pkg-config toolchain.makeWrapper buildPkgs.glslang ];
           # The in-process fixtures use wayland-client's dlopen backend.
           # The program wrapper is installed only after the check phase.
           preCheck = ''
@@ -79,7 +80,7 @@
         shell = pkgs.mkShell {
           packages = with pkgs; [
             cargo rustc rustfmt clippy pkg-config jq just ripgrep shellcheck-minimal
-            weston sway wlcs grim imagemagick wtype dbus pulseaudio squeekboard
+            glslang weston sway wlcs grim imagemagick wtype dbus pulseaudio squeekboard
           ] ++ graphics;
           LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath graphics;
           shellHook = ''
