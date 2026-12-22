@@ -1,0 +1,13 @@
+--- a/src/backend/renderer/gles/mod.rs
++++ b/src/backend/renderer/gles/mod.rs
+@@ -2728,6 +2728,10 @@
+                     TextureFilter::Linear => ffi::LINEAR as i32,
+                 },
+             );
++            // Imported buffers keep GL's default of repeating, which mixes the
++            // opposite edge into the rim of a scaled window.
++            gl.TexParameteri(target, ffi::TEXTURE_WRAP_S, ffi::CLAMP_TO_EDGE as i32);
++            gl.TexParameteri(target, ffi::TEXTURE_WRAP_T, ffi::CLAMP_TO_EDGE as i32);
+             gl.UseProgram(program.program);
+ 
+             gl.Uniform1i(program.uniform_tex, 0);
