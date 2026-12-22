@@ -1,0 +1,43 @@
+--- a/src/backend/renderer/gles/mod.rs
++++ b/src/backend/renderer/gles/mod.rs
+@@ -332,6 +332,10 @@
+     transform: Transform,
+     size: Size<i32, Physical>,
+     tex_program_override: Option<(GlesTexProgram, Vec<Uniform<'static>>)>,
++    // Textures drawn so far, each once. They get their read fences together
++    // when the frame ends: a driver may submit its work for every fence, and
++    // on a tiled GPU that stores and reloads the whole target per texture.
++    sampled: Vec<GlesTexture>,
+     finished: AtomicBool,
+ 
+     span: EnteredSpan,
+@@ -2098,6 +2102,7 @@
+             transform,
+             size: output_size,
+             tex_program_override: None,
++            sampled: Vec::new(),
+             finished: AtomicBool::new(false),
+ 
+             span,
+@@ -2318,6 +2323,10 @@
+             self.renderer.gl.Disable(ffi::BLEND);
+         }
+ 
++        for texture in self.sampled.drain(..) {
++            texture.0.sync.read().unwrap().update_read(&self.renderer.gl);
++        }
++
+         if let GlesTargetInternal::Texture { sync_lock, .. } = &mut self.target.0 {
+             sync_lock.update_write(&self.renderer.gl);
+         }
+@@ -2782,7 +2791,9 @@
+             gl.DisableVertexAttribArray(program.attrib_vert_position as u32);
+ 
+             if self.renderer.capabilities.contains(&Capability::Fencing) {
+-                sync_lock.update_read(gl);
++                if !self.sampled.iter().any(|t| Arc::ptr_eq(&t.0, &tex.0)) {
++                    self.sampled.push(tex.clone());
++                }
+             } else if self.renderer.egl.is_shared() {
+                 gl.Finish();
+             };

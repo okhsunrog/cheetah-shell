@@ -37,6 +37,7 @@
             ./patches/smithay-session-lock-guard.patch
             ./patches/smithay-xdg-lifecycle.patch
             ./patches/smithay-build-warnings.patch
+            ./patches/smithay-texture-fence.patch
           ];
         };
         vulkanSource = buildPkgs.applyPatches {
