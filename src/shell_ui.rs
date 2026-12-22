@@ -10,6 +10,7 @@ use slint::{
 };
 use smithay::backend::renderer::Texture;
 use smithay::backend::{
+    allocator::dmabuf::Dmabuf,
     egl::{EGLContext, get_proc_address},
     renderer::gles::{GlesRenderer, GlesTexture},
 };
@@ -409,6 +410,7 @@ pub fn render_bar(
             revision: 0,
             context,
             tiles: Tiles::default(),
+            exporter: None,
             stencil_size: (atlas.width, atlas.stencil_height()),
             fences: {
                 let v = gl.version();
@@ -487,11 +489,27 @@ fn allocate(
     }
 }
 
+/// Allocates textures as DMA-BUFs on the GPU's own node, in a layout that GLES
+/// renders and Vulkan samples. Neither API waits for the other on the CPU: the
+/// kernel keeps the fences of a DMA-BUF.
+pub struct Exporter(Box<dyn FnMut(i32, i32) -> Result<Dmabuf>>);
+
+impl Exporter {
+    pub fn new(allocate: impl FnMut(i32, i32) -> Result<Dmabuf> + 'static) -> Self {
+        Self(Box::new(allocate))
+    }
+    fn allocate(&mut self, width: i32, height: i32) -> Result<Dmabuf> {
+        (self.0)(width, height)
+    }
+}
+
 pub struct ShellUi {
     pub headers: Vec<crate::recents::Card>,
     pub revision: u64,
     context: Rc<EGLContext>,
     tiles: Tiles,
+    /// Memory for textures that a second graphics API samples.
+    exporter: Option<Exporter>,
     stencil_size: (i32, i32),
     fences: bool,
     painted_scroll: i32,
@@ -526,6 +544,10 @@ fn apply_status(bar: &GestureBar, status: &crate::status::Status) {
     bar.set_wifi(status.wifi);
 }
 impl ShellUi {
+    pub fn share_textures(&mut self, exporter: Exporter) {
+        self.exporter = Some(exporter);
+    }
+
     // Keep task indices stable when the translated app names change order.
     fn sort_apps(&mut self) {
         let settings = self.bar.get_settings_title();

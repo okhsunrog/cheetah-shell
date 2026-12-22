@@ -3,22 +3,25 @@ use crate::{
     display::{Fallback, Link, Size},
     dqe::{Color, ProfileId, Profiles},
     kms::{Buffers, Kms, Plane},
+    shell_ui::Exporter,
     state::ShellState,
     transaction::{Attempt, Extent, ModeChange, Output, OutputTransaction, Retry},
+    vulkan::{self, VulkanRenderer},
 };
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, ensure};
 use smithay::{
     backend::{
         allocator::{
-            Fourcc, Slot,
-            dmabuf::Dmabuf,
-            gbm::{GbmBuffer, GbmDevice},
+            Allocator, Fourcc, Modifier, Slot,
+            dmabuf::{AsDmabuf, Dmabuf},
+            format::FormatSet,
+            gbm::{GbmAllocator, GbmBuffer, GbmBufferFlags, GbmDevice},
         },
         drm::{DrmDevice, DrmDeviceFd, DrmEvent, DrmEventTime},
-        egl::{EGLContext, EGLDisplay},
+        egl::{EGLContext, EGLDevice, EGLDisplay},
         libinput::{LibinputInputBackend, LibinputSessionInterface},
         renderer::{
-            Bind, Renderer,
+            Bind, ImportDma, Renderer,
             gles::{GlesRenderer, GlesTarget},
             sync::SyncPoint,
         },
@@ -85,6 +88,9 @@ impl Extent for DrmMode {
 
 pub struct Phone {
     pub renderer: GlesRenderer,
+    /// Composes the frames instead of `renderer`, which then only serves the
+    /// interface and screenshots.
+    vulkan: Option<VulkanRenderer>,
     modes: Vec<DrmMode>,
     // Size and nominal rate of each mode, in the same order.
     timings: Vec<(Size, i32)>,
@@ -121,6 +127,24 @@ pub struct Phone {
 pub fn panel_idles() -> bool {
     std::fs::read_to_string("/sys/class/backlight/1c2c0000.dsi.0/idle_hz")
         .is_ok_and(|hz| hz.trim() != "0")
+}
+
+/// `CHEETAH_RENDERER=vulkan` asks for Vulkan. Without it, or when the driver
+/// lacks something, GLES composes the frames.
+fn vulkan() -> Option<VulkanRenderer> {
+    if std::env::var_os("CHEETAH_RENDERER").is_none_or(|v| v != "vulkan") {
+        return None;
+    }
+    match vulkan::Device::new().and_then(VulkanRenderer::new) {
+        Ok(renderer) => {
+            tracing::info!(gpu = renderer.dev.name, "composing with Vulkan");
+            Some(renderer)
+        }
+        Err(e) => {
+            tracing::error!(e = %format_args!("{e:#}"), "Vulkan is unusable, composing with GLES");
+            None
+        }
+    }
 }
 
 impl Phone {
@@ -197,8 +221,15 @@ impl Phone {
         let gbm = GbmDevice::new(fd)?;
         let display = unsafe { EGLDisplay::new(gbm.clone()) }?;
         let renderer = unsafe { GlesRenderer::new(EGLContext::new(&display)?) }?;
-        let formats = Bind::<Dmabuf>::supported_formats(&renderer)
+        let mut formats = Bind::<Dmabuf>::supported_formats(&renderer)
             .context("no renderable DMA-BUF formats")?;
+        let vulkan = vulkan();
+        if let Some(vulkan) = &vulkan {
+            formats = formats
+                .intersection(&vulkan.dev.rendered)
+                .copied()
+                .collect();
+        }
         let preferred = if prefs.depth == 10 {
             &[
                 Fourcc::Argb2101010,
@@ -376,6 +407,7 @@ impl Phone {
         );
         Ok(Self {
             renderer,
+            vulkan,
             reported: mode,
             refused: rejected,
             rejected,
@@ -790,6 +822,65 @@ impl Phone {
         );
         self.buffers.reset();
         true
+    }
+
+    /// Client formats that Vulkan samples, when it draws the clients.
+    pub fn composed_formats(&self) -> Option<FormatSet> {
+        Some(self.vulkan.as_ref()?.dmabuf_formats())
+    }
+
+    pub fn has_vulkan(&self) -> bool {
+        self.vulkan.is_some()
+    }
+
+    /// Memory for textures that GLES paints and Vulkan composes.
+    pub fn exporter(&self) -> Result<Exporter> {
+        let vulkan = self.vulkan.as_ref().context("no Vulkan renderer")?;
+        let display = self.renderer.egl_context().display();
+        let node = EGLDevice::device_for_display(display)?.render_device_path()?;
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(node)?;
+        let mut gbm = GbmAllocator::new(GbmDevice::new(file)?, GbmBufferFlags::RENDERING);
+        let code = Fourcc::Abgr8888;
+        let modifiers: Vec<_> = display
+            .dmabuf_render_formats()
+            .intersection(display.dmabuf_texture_formats())
+            .filter(|f| f.code == code && f.modifier != Modifier::Invalid)
+            .filter(|f| vulkan.dev.sampled.contains(f))
+            .map(|f| f.modifier)
+            .collect();
+        ensure!(!modifiers.is_empty(), "no common texture layout");
+        Ok(Exporter::new(move |w, h| {
+            let buffer = gbm.create_buffer(w as u32, h as u32, code, &modifiers)?;
+            Ok(buffer.export()?)
+        }))
+    }
+
+    /// The next buffer of the screen for Vulkan.
+    pub fn bind_vulkan(&mut self) -> Result<Option<(&mut VulkanRenderer, &mut Dmabuf, usize)>> {
+        let Some(vulkan) = &mut self.vulkan else {
+            return Ok(None);
+        };
+        let (slot, dmabuf, _) = self.next.insert(self.buffers.acquire(&self.kms)?);
+        Ok(Some((vulkan, dmabuf, usize::from(slot.age()))))
+    }
+
+    /// GLES and the buffer that Vulkan has just composed.
+    pub fn compared(&mut self) -> Option<(&mut GlesRenderer, &mut Dmabuf)> {
+        let (_, dmabuf, _) = self.next.as_mut()?;
+        Some((&mut self.renderer, dmabuf))
+    }
+
+    /// GLES, and whether Vulkan takes a client buffer too.
+    pub fn importers(&mut self) -> (&mut GlesRenderer, impl FnMut(&Dmabuf) -> bool) {
+        let vulkan = &mut self.vulkan;
+        (&mut self.renderer, move |buffer: &Dmabuf| {
+            vulkan
+                .as_mut()
+                .is_none_or(|v| v.import_dmabuf(buffer, None).is_ok())
+        })
     }
 
     pub fn bind(&mut self) -> Result<(&mut GlesRenderer, GlesTarget<'_>, usize)> {

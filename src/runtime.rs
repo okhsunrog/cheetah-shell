@@ -57,7 +57,7 @@ pub struct Compositor {
     output: OutputState,
     probes: probes::Probes,
     record_input: Option<std::path::PathBuf>,
-    composition: render::Composition,
+    composition: render::Composer,
     bar: shell_ui::ShellUi,
     backend: backend::Backend,
     services: crate::services::Services,
@@ -125,7 +125,8 @@ impl Compositor {
         let beside_camera = settings::load_side_bar();
         let panel = output.panel(beside_camera);
         let initial = shell_ui::Atlas::new(&panel);
-        let bar = shell_ui::render_bar(backend.renderer(), initial, &handle)?;
+        #[cfg_attr(not(feature = "phone"), allow(unused_mut))]
+        let mut bar = shell_ui::render_bar(backend.renderer(), initial, &handle)?;
         bar.bar
             .global::<shell_ui::Preferences>()
             .set_screen(output.screen.clone());
@@ -140,7 +141,19 @@ impl Compositor {
             scheduler.cadence.panel_idles = phone::panel_idles();
         }
 
-        let composition = render::Composition::new(backend.renderer())?;
+        let composition = match &mut backend {
+            #[cfg(feature = "phone")]
+            backend::Backend::Phone(phone) if phone.has_vulkan() => {
+                bar.share_textures(phone.exporter()?);
+                render::Composer::Vulkan(
+                    crate::vulkan::Composition::new(),
+                    crate::vulkan::Comparison::from_env(&mut phone.renderer).map(Box::new),
+                )
+            }
+            backend => {
+                render::Composer::Gles(Box::new(render::Composition::new(backend.renderer())?))
+            }
+        };
         let session = session::Session::new(beside_camera);
 
         bar.bar.set_beside_camera(beside_camera);
@@ -152,11 +165,17 @@ impl Compositor {
             backend::Backend::Phone(phone) => Some(phone.scanout_formats()?),
             backend::Backend::Nested(_) | backend::Backend::Headless(_) => None,
         };
+        let composed = match &backend {
+            #[cfg(feature = "phone")]
+            backend::Backend::Phone(phone) => phone.composed_formats(),
+            backend::Backend::Nested(_) | backend::Backend::Headless(_) => None,
+        };
         let mut server = Server::new(
             &dh,
             Some(backend.renderer()),
             protocol_events.handle(),
             scanout,
+            composed,
             frames.clone(),
         )?;
         if let Some(path) = crate::services::preferences::config_file("edge-to-edge")

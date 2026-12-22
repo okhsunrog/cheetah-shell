@@ -1,7 +1,9 @@
 //! Execute a frozen paint plan. No window policy, animation or UI callbacks.
 mod clients;
-mod damage;
+pub(crate) mod damage;
 mod effects;
+
+pub(crate) use clients::{Clients, protected};
 
 use crate::{
     panel::Rect,
@@ -10,11 +12,14 @@ use crate::{
 };
 use anyhow::Result;
 use smithay::{
-    backend::renderer::{
-        Color32F, Frame, Renderer,
-        gles::{GlesFrame, GlesRenderer, GlesTarget, GlesTexture, ffi},
-        sync::SyncPoint,
-        utils::draw_render_elements,
+    backend::{
+        allocator::dmabuf::Dmabuf,
+        renderer::{
+            Color32F, Frame, Renderer,
+            gles::{GlesFrame, GlesRenderer, GlesTarget, GlesTexture, ffi},
+            sync::SyncPoint,
+            utils::draw_render_elements,
+        },
     },
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::{Physical, Rectangle, Size, Transform},
@@ -22,6 +27,28 @@ use smithay::{
 
 pub trait Textures {
     fn sample(&self, source: Rect) -> (&GlesTexture, Rect);
+    /// The same pixels for another graphics API.
+    fn shared(&self, source: Rect) -> Option<(&Dmabuf, Rect)>;
+}
+
+/// The renderer that executes the paint plans.
+pub enum Composer {
+    Gles(Box<Composition>),
+    #[cfg(feature = "phone")]
+    Vulkan(
+        crate::vulkan::Composition,
+        Option<Box<crate::vulkan::Comparison>>,
+    ),
+}
+
+impl Composer {
+    pub fn invalidate(&mut self) {
+        match self {
+            Self::Gles(c) => c.invalidate(),
+            #[cfg(feature = "phone")]
+            Self::Vulkan(c, _) => c.invalidate(),
+        }
+    }
 }
 
 pub struct Composition {
@@ -84,15 +111,12 @@ impl Composition {
         // Keep the protected path independent of UI resources and old pixels.
         let Some(layout) = &snapshot.shell else {
             self.invalidate();
-            let sync = clients::protected(
-                snapshot,
-                renderer,
-                target,
-                mode,
-                transform,
-                scale,
-                &mut omitted,
-            )?;
+            let elements = protected(snapshot, renderer, &mut omitted);
+            let full = Rectangle::from_size(transform.transform_size(mode));
+            let mut frame = renderer.render(target, mode, transform)?;
+            clear_target(&mut frame, Color32F::BLACK)?;
+            draw_render_elements(&mut frame, scale, &elements, &[full])?;
+            let sync = frame.finish()?;
             return Ok(Painted {
                 sync,
                 damage: vec![Rectangle::from_size(mode)],
@@ -104,7 +128,7 @@ impl Composition {
         let plan = plan.expect("desktop has a paint plan");
         let p = plan.panel;
         let full = Rectangle::from_size(p.output_size);
-        let clients = clients::Clients::import(renderer, snapshot, &mut omitted);
+        let clients = Clients::import(renderer, snapshot, &mut omitted);
         // Estimate changes relative to the preceding scene while drawing
         // diagnostics. The inspection colours themselves must never persist.
         let age = if overlay.is_some() {
@@ -207,7 +231,7 @@ impl Composition {
     }
 }
 
-fn local_damage(damage: &[Rect], dst: Rect) -> Vec<Rect> {
+pub(crate) fn local_damage(damage: &[Rect], dst: Rect) -> Vec<Rect> {
     damage
         .iter()
         .filter_map(|r| {
@@ -272,6 +296,9 @@ mod tests {
     impl Textures for NoTextures {
         fn sample(&self, _: Rect) -> (&GlesTexture, Rect) {
             panic!("protected pass sampled a shell texture")
+        }
+        fn shared(&self, _: Rect) -> Option<(&Dmabuf, Rect)> {
+            None
         }
     }
 

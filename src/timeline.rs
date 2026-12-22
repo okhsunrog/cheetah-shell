@@ -101,6 +101,15 @@ impl Timeline {
         self.timer.end(gl, frame, query);
     }
 
+    /// A duration measured by another renderer.
+    #[cfg(feature = "phone")]
+    pub fn gpu(&mut self, id: u64, ns: u64) {
+        if self.report.gpu_timer.is_none() {
+            self.event(Event::Capabilities { timer: true });
+        }
+        self.event(Event::Gpu { id, ns });
+    }
+
     pub fn poll(&mut self, gl: &Gles2) {
         let trace = self.trace;
         let report = &mut self.report;

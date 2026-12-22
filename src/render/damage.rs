@@ -1,11 +1,10 @@
 //! Convert a plan and buffer age into the portions of the target to repair.
-use super::clients::Card;
 use crate::{
     panel::{Panel, Rect, rect},
     scene::{Clip, Plan, Reuse},
 };
 use smithay::{
-    backend::renderer::damage::OutputDamageTracker,
+    backend::renderer::{damage::OutputDamageTracker, element::Element},
     utils::{Rectangle, Transform},
 };
 use std::collections::VecDeque;
@@ -39,14 +38,14 @@ impl StatusHistory {
 }
 
 #[derive(Default)]
-pub(super) struct History {
+pub(crate) struct History {
     tracker: Option<OutputDamageTracker>,
     previous: Option<(Panel, Transform)>,
     status: StatusHistory,
     drawer: VecDeque<DrawerFrame>,
 }
 
-pub(super) struct Damage {
+pub(crate) struct Damage {
     pub output: Vec<Rect>,
     pub work: Vec<Rect>,
     background: Option<Vec<Rect>>,
@@ -85,7 +84,7 @@ impl History {
     pub fn repair(
         &mut self,
         plan: &Plan,
-        elements: &[Card],
+        elements: &[impl Element],
         revision: u64,
         transform: Transform,
         age: usize,
@@ -210,7 +209,15 @@ mod tests {
         let mut history = History::default();
         let mut repair = |position, revision, age| {
             history
-                .repair(&sheet(position), &[], revision, Transform::Normal, age)
+                .repair(
+                    &sheet(position),
+                    &[] as &[super::super::clients::Card<
+                        smithay::backend::renderer::gles::GlesRenderer,
+                    >],
+                    revision,
+                    Transform::Normal,
+                    age,
+                )
                 .unwrap()
                 .output
         };

@@ -77,6 +77,7 @@ impl Server {
         renderer: Option<&GlesRenderer>,
         timers: smithay::reexports::calloop::LoopHandle<'static, Self>,
         scanout: Option<(u64, smithay::backend::allocator::format::FormatSet)>,
+        composed: Option<smithay::backend::allocator::format::FormatSet>,
         frames: crate::presentation::DisplayedScene,
     ) -> anyhow::Result<Self> {
         let mut seat = SeatState::new();
@@ -120,7 +121,7 @@ impl Server {
             seat,
             seat_handle,
             data_device: DataDeviceState::new::<Self>(dh),
-            buffers: Buffers::new(dh, renderer, scanout)?,
+            buffers: Buffers::new(dh, renderer, scanout, composed)?,
             pointer,
             active: None,
             editor_surface: None,
