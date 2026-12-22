@@ -79,6 +79,15 @@ impl Effects {
         let size = ((area.size.w / 12).max(32), (area.size.h / 12).max(32));
         let mut texture: GlesTexture =
             renderer.create_buffer(smithay::backend::allocator::Fourcc::Abgr8888, size.into())?;
+        // It is drawn twelve times larger. With GL's default of repeating, the
+        // rim of the screen would take colour from the opposite side.
+        renderer.with_context(|gl| unsafe {
+            gl.BindTexture(ffi::TEXTURE_2D, texture.tex_id());
+            for wrap in [ffi::TEXTURE_WRAP_S, ffi::TEXTURE_WRAP_T] {
+                gl.TexParameteri(ffi::TEXTURE_2D, wrap, ffi::CLAMP_TO_EDGE as i32);
+            }
+            gl.BindTexture(ffi::TEXTURE_2D, 0);
+        })?;
         let mut target = renderer.bind(&mut texture)?;
         let mut frame = renderer.render(&mut target, size.into(), Transform::Normal)?;
         let (source, src) = ui.sample(src);

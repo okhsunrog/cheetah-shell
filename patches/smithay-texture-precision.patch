@@ -1,0 +1,12 @@
+--- a/src/backend/renderer/gles/shaders/implicit/texture.frag
++++ b/src/backend/renderer/gles/shaders/implicit/texture.frag
+@@ -14,7 +14,8 @@
+ #endif
+ 
+ uniform float alpha;
+-varying vec2 v_coords;
++// 16 bits place a texel of a 3000 pixel texture only to a part of a pixel.
++varying highp vec2 v_coords;
+ 
+ #if defined(DEBUG_FLAGS)
+ uniform float tint;
