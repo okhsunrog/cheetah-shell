@@ -146,7 +146,7 @@ impl Compositor {
             backend::Backend::Phone(phone) if phone.has_vulkan() => {
                 bar.share_textures(phone.exporter()?);
                 render::Composer::Vulkan(
-                    crate::vulkan::Composition::new(),
+                    Box::new(crate::vulkan::Composition::new()),
                     crate::vulkan::Comparison::from_env(&mut phone.renderer).map(Box::new),
                 )
             }

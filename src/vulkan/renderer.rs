@@ -3,7 +3,7 @@
 //! whole picture.
 use super::{
     device::{Device, format},
-    image::{COLOR, Staging, Texture},
+    image::{COLOR, Texture},
     pipeline::{Program, Push},
     sync::{self, SyncFile},
 };
@@ -58,11 +58,14 @@ impl From<vk::Result> for Error {
 }
 type Result<T> = std::result::Result<T, Error>;
 
-struct Upload {
-    texture: Texture,
-    staging: Staging,
-    regions: Vec<vk::BufferImageCopy>,
-}
+/// The pictures of a surface in shared memory. A frame may still read the last
+/// one while the client has a new one, so they take turns, and each remembers
+/// what has changed since it was written.
+#[derive(Default)]
+struct Pictures(Vec<(Texture, Vec<Rectangle<i32, Buffer>>)>);
+
+/// Damage in more pieces than this is copied as a whole.
+const PIECES: usize = 32;
 
 /// One submission: everything that may only be touched again once it is done.
 struct Flight {
@@ -73,7 +76,6 @@ struct Flight {
     queries: vk::QueryPool,
     tag: Option<u64>,
     textures: Vec<Texture>,
-    staging: Vec<Staging>,
     busy: bool,
 }
 
@@ -85,8 +87,6 @@ pub struct VulkanRenderer {
     /// Client and interface buffers, and scanout buffers, by DMA-BUF.
     sampled: HashMap<WeakDmabuf, Texture>,
     targets: HashMap<WeakDmabuf, Texture>,
-    uploads: Vec<Upload>,
-    staging: Vec<Staging>,
     /// Fences the next submission waits for.
     waits: Vec<OwnedFd>,
     debug: DebugFlags,
@@ -126,8 +126,6 @@ impl VulkanRenderer {
             flights: Vec::new(),
             sampled: HashMap::new(),
             targets: HashMap::new(),
-            uploads: Vec::new(),
-            staging: Vec::new(),
             waits: Vec::new(),
             debug: DebugFlags::empty(),
             measure: None,
@@ -144,7 +142,6 @@ impl VulkanRenderer {
             }
             flight.busy = false;
             flight.textures.clear();
-            self.staging.append(&mut flight.staging);
             if let Some(tag) = flight.tag.take() {
                 let mut stamps = [0u64; 2];
                 // SAFETY: both queries were written by this flight.
@@ -165,9 +162,6 @@ impl VulkanRenderer {
                 }
             }
         }
-        // Keep a few buffers for the next uploads, not a history of them.
-        self.staging.sort_by_key(|s| std::cmp::Reverse(s.size));
-        self.staging.truncate(6);
         self.sampled.retain(|key, _| !key.is_gone());
         self.targets.retain(|key, _| !key.is_gone());
         Ok(())
@@ -212,52 +206,43 @@ impl VulkanRenderer {
                 )?,
                 tag: None,
                 textures: Vec::new(),
-                staging: Vec::new(),
                 busy: false,
             });
         }
         Ok(self.flights.len() - 1)
     }
 
-    fn staging(&mut self, size: usize) -> anyhow::Result<Staging> {
-        if let Some(i) = self
-            .staging
+    /// Whether a submission still reads the texture.
+    fn in_flight(&self, texture: &Texture) -> bool {
+        self.flights
             .iter()
-            .rposition(|s| s.size >= size && s.size <= size.max(4096) * 4)
-        {
-            return Ok(self.staging.remove(i));
-        }
-        Staging::new(&self.dev, size)
+            .filter(|f| f.busy)
+            .flat_map(|f| &f.textures)
+            .any(|t| Arc::ptr_eq(&t.0, &texture.0))
     }
 
-    /// Queues a copy of some rows of `data` for the next submission.
-    fn upload(
-        &mut self,
+    /// Copies parts of a picture into a texture that nothing reads now.
+    ///
+    /// SAFETY: `data` holds the rows of the whole texture, `stride` bytes apart.
+    unsafe fn write(
+        &self,
         texture: &Texture,
         data: *const u8,
         stride: usize,
         bytes: usize,
         areas: &[Rectangle<i32, Buffer>],
     ) -> anyhow::Result<()> {
+        debug_assert!(!self.in_flight(texture));
         let bounds = Rectangle::from_size(texture.size());
-        let areas: Vec<_> = areas
+        let regions: Vec<_> = areas
             .iter()
             .filter_map(|a| a.intersection(bounds))
-            .collect();
-        let total: usize = areas
-            .iter()
-            .map(|a| (a.size.w * a.size.h) as usize * bytes)
-            .sum();
-        if total == 0 {
-            return Ok(());
-        }
-        let staging = self.staging(total)?;
-        let mut at = 0;
-        let mut regions = Vec::with_capacity(areas.len());
-        for area in areas {
-            regions.push(
-                vk::BufferImageCopy::default()
-                    .buffer_offset(at as u64)
+            .map(|area| {
+                let (x, y) = (area.loc.x as usize, area.loc.y as usize);
+                vk::MemoryToImageCopyEXT::default()
+                    // SAFETY: inside the picture, as the area is.
+                    .host_pointer(unsafe { data.add(y * stride + x * bytes) }.cast())
+                    .memory_row_length((stride / bytes) as u32)
                     .image_subresource(vk::ImageSubresourceLayers {
                         aspect_mask: vk::ImageAspectFlags::COLOR,
                         layer_count: 1,
@@ -272,26 +257,14 @@ impl VulkanRenderer {
                         width: area.size.w as u32,
                         height: area.size.h as u32,
                         depth: 1,
-                    }),
-            );
-            let row = area.size.w as usize * bytes;
-            for y in 0..area.size.h as usize {
-                let from = (area.loc.y as usize + y) * stride + area.loc.x as usize * bytes;
-                // SAFETY: the area lies inside the texture, whose size the
-                // caller checked against `data`; the staging buffer holds all
-                // areas one after another.
-                unsafe {
-                    std::ptr::copy_nonoverlapping(data.add(from), staging.data.add(at), row);
-                }
-                at += row;
-            }
+                    })
+            })
+            .collect();
+        if regions.is_empty() {
+            return Ok(());
         }
-        self.uploads.push(Upload {
-            texture: texture.clone(),
-            staging,
-            regions,
-        });
-        Ok(())
+        // SAFETY: the texture is idle and the regions are inside `data`.
+        unsafe { self.dev.write_image(texture.0.image, &regions) }
     }
 
     /// Draws `ops` into `target`. Returns the end of the submission.
@@ -356,7 +329,6 @@ impl VulkanRenderer {
             }
         }
 
-        let uploads = std::mem::take(&mut self.uploads);
         let flight = &mut self.flights[index];
         while flight.waits.len() < waits.len() {
             // SAFETY: plain creation; lives with the flight.
@@ -395,26 +367,6 @@ impl VulkanRenderer {
                     0,
                 );
             }
-            for upload in &uploads {
-                let old = upload
-                    .texture
-                    .move_to(vk::ImageLayout::TRANSFER_DST_OPTIMAL);
-                barriers(
-                    vk_dev,
-                    cmd,
-                    &[upload
-                        .texture
-                        .barrier(old, vk::ImageLayout::TRANSFER_DST_OPTIMAL)],
-                );
-                vk_dev.cmd_copy_buffer_to_image(
-                    cmd,
-                    upload.staging.buffer,
-                    upload.texture.0.image,
-                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                    &upload.regions,
-                );
-            }
-
             let mut before = Vec::new();
             let mut after = Vec::new();
             for texture in &textures {
@@ -574,10 +526,6 @@ impl VulkanRenderer {
             dev.export_semaphore(flight.signal)?
         };
         textures.push(target.clone());
-        for upload in uploads {
-            textures.push(upload.texture);
-            flight.staging.push(upload.staging);
-        }
         flight.textures = textures;
         for dmabuf in read {
             if let Some(handle) = dmabuf.handles().next() {
@@ -633,9 +581,10 @@ impl Texture {
                 A::COLOR_ATTACHMENT_WRITE | A::COLOR_ATTACHMENT_READ,
             ),
             L::SHADER_READ_ONLY_OPTIMAL => (S::FRAGMENT_SHADER, A::SHADER_SAMPLED_READ),
-            L::TRANSFER_DST_OPTIMAL => (S::ALL_TRANSFER, A::TRANSFER_WRITE),
-            // The other side is a semaphore or the submission's end.
-            L::GENERAL => (S::ALL_COMMANDS, A::NONE),
+            // The other side is a semaphore. Name only the stages that wait for
+            // it: the driver runs vertex and compute work on queues of their
+            // own, and a wider barrier would stop those too.
+            L::GENERAL => (S::FRAGMENT_SHADER | S::COLOR_ATTACHMENT_OUTPUT, A::NONE),
             _ => (S::NONE, A::NONE),
         };
         let ((src, src_access), (dst, dst_access)) = (side(from), side(to));
@@ -1139,6 +1088,8 @@ impl ImportMem for VulkanRenderer {
         Ok(texture)
     }
 
+    /// Waits for frames that still read the texture. Clients in shared memory
+    /// do not come here.
     fn update_memory(
         &mut self,
         texture: &Texture,
@@ -1151,7 +1102,14 @@ impl ImportMem for VulkanRenderer {
         if data.len() < stride * size.h as usize {
             return Err(anyhow!("{} bytes for {size:?}", data.len()).into());
         }
-        Ok(self.upload(texture, data.as_ptr(), stride, bytes, &[region])?)
+        self.retire()?;
+        while self.in_flight(texture) {
+            std::thread::sleep(std::time::Duration::from_micros(200));
+            self.retire()?;
+        }
+        // SAFETY: the length was checked and the texture is idle.
+        unsafe { self.write(texture, data.as_ptr(), stride, bytes, &[region])? };
+        Ok(())
     }
 
     fn mem_formats(&self) -> Box<dyn Iterator<Item = Fourcc>> {
@@ -1166,8 +1124,7 @@ impl ImportMemWl for VulkanRenderer {
         surface: Option<&SurfaceData>,
         damage: &[Rectangle<i32, Buffer>],
     ) -> Result<Texture> {
-        // The surface keeps its texture, so that only damage is copied.
-        type Cache = Mutex<HashMap<ContextId<Texture>, Texture>>;
+        type Cache = Mutex<HashMap<ContextId<Texture>, Pictures>>;
         let mut cache = surface.map(|s| {
             s.data_map
                 .get_or_insert_threadsafe(|| Arc::new(Cache::default()))
@@ -1187,20 +1144,43 @@ impl ImportMemWl for VulkanRenderer {
                 info.offset >= 0 && info.stride > 0 && end <= len as i64,
                 "the buffer is smaller than its picture"
             );
-            let known = cache
-                .as_ref()
-                .and_then(|c| c.get(&self.context).cloned())
-                .filter(|t| t.0.size == size && t.0.code == code);
-            let whole = [Rectangle::from_size(size)];
-            let (texture, areas) = match known {
-                Some(texture) => (texture, damage),
-                None => (Texture::new(&self.dev, code, size, false)?, &whole[..]),
+            ensure!(
+                (info.stride as usize).is_multiple_of(bytes),
+                "rows of half pixels"
+            );
+            self.retire()?;
+            let mut alone = Pictures::default();
+            let pictures = match &mut cache {
+                Some(cache) => cache.entry(self.context.clone()).or_default(),
+                None => &mut alone,
             };
-            // SAFETY: the offset is inside the pool, checked above.
-            let data = unsafe { data.add(info.offset as usize) };
-            self.upload(&texture, data, info.stride as usize, bytes, areas)?;
-            if let Some(cache) = &mut cache {
-                cache.insert(self.context.clone(), texture.clone());
+            pictures
+                .0
+                .retain(|(t, _)| t.0.size == size && t.0.code == code);
+            for (_, stale) in &mut pictures.0 {
+                stale.extend_from_slice(damage);
+                if stale.len() > PIECES {
+                    *stale = vec![Rectangle::from_size(size)];
+                }
+            }
+            let idle = pictures.0.iter().position(|(t, _)| !self.in_flight(t));
+            let index = match idle {
+                Some(index) => index,
+                None => {
+                    let texture = Texture::new(&self.dev, code, size, false)?;
+                    let whole = vec![Rectangle::from_size(size)];
+                    pictures.0.push((texture, whole));
+                    pictures.0.len() - 1
+                }
+            };
+            let (texture, stale) = &mut pictures.0[index];
+            let areas = std::mem::take(stale);
+            let texture = texture.clone();
+            // SAFETY: the offset and the size of the picture were checked
+            // against the pool above, and no frame reads the texture.
+            unsafe {
+                let data = data.add(info.offset as usize);
+                self.write(&texture, data, info.stride as usize, bytes, &areas)?;
             }
             Ok(texture)
         });

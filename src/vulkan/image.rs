@@ -138,7 +138,7 @@ impl Texture {
         })))
     }
 
-    /// Memory of the GPU's own, in the layout it likes best.
+    /// Memory of our own: a target for the GPU, or a texture that the CPU fills.
     pub fn new(
         dev: &Arc<Device>,
         code: Fourcc,
@@ -146,10 +146,13 @@ impl Texture {
         target: bool,
     ) -> Result<Self> {
         ensure!(size.w > 0 && size.h > 0, "empty texture");
-        let mut usage = vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST;
-        if target {
-            usage |= vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC;
-        }
+        let usage = vk::ImageUsageFlags::SAMPLED
+            | if target {
+                vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC
+            } else {
+                // Such an image is tiled but not compressed.
+                vk::ImageUsageFlags::HOST_TRANSFER_EXT
+            };
         // SAFETY: valid create infos; `finish` takes over both objects.
         unsafe {
             let image = dev.handle.create_image(
@@ -157,8 +160,11 @@ impl Texture {
                 None,
             )?;
             let need = dev.handle.get_image_memory_requirements(image);
-            let kind =
-                dev.memory_type(need.memory_type_bits, vk::MemoryPropertyFlags::DEVICE_LOCAL)?;
+            let mut flags = vk::MemoryPropertyFlags::DEVICE_LOCAL;
+            if !target {
+                flags |= vk::MemoryPropertyFlags::HOST_VISIBLE;
+            }
+            let kind = dev.memory_type(need.memory_type_bits, flags)?;
             let memory = dev.handle.allocate_memory(
                 &vk::MemoryAllocateInfo::default()
                     .allocation_size(need.size)
@@ -166,7 +172,12 @@ impl Texture {
                 None,
             )?;
             dev.handle.bind_image_memory(image, memory, 0)?;
-            Self::finish(dev, image, memory, code, size, target, None)
+            let texture = Self::finish(dev, image, memory, code, size, target, None)?;
+            if !target {
+                dev.ready_for_host(image)?;
+                *texture.0.layout.lock().unwrap() = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+            }
+            Ok(texture)
         }
     }
 
@@ -261,61 +272,6 @@ impl Drop for Inner {
                 self.dev.handle.destroy_image_view(view, None);
             }
             self.dev.handle.destroy_image(self.image, None);
-            self.dev.handle.free_memory(self.memory, None);
-        }
-    }
-}
-
-/// Host memory for uploads, reused once its frame is done.
-pub(super) struct Staging {
-    dev: Arc<Device>,
-    pub buffer: vk::Buffer,
-    memory: vk::DeviceMemory,
-    pub data: *mut u8,
-    pub size: usize,
-}
-
-impl Staging {
-    pub fn new(dev: &Arc<Device>, size: usize) -> Result<Self> {
-        // SAFETY: valid create infos; the mapping lasts as long as the memory.
-        unsafe {
-            let buffer = dev.handle.create_buffer(
-                &vk::BufferCreateInfo::default()
-                    .size(size as u64)
-                    .usage(vk::BufferUsageFlags::TRANSFER_SRC),
-                None,
-            )?;
-            let need = dev.handle.get_buffer_memory_requirements(buffer);
-            let kind = dev.memory_type(
-                need.memory_type_bits,
-                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
-            )?;
-            let memory = dev.handle.allocate_memory(
-                &vk::MemoryAllocateInfo::default()
-                    .allocation_size(need.size)
-                    .memory_type_index(kind),
-                None,
-            )?;
-            dev.handle.bind_buffer_memory(buffer, memory, 0)?;
-            let data =
-                dev.handle
-                    .map_memory(memory, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty())?;
-            Ok(Self {
-                dev: dev.clone(),
-                buffer,
-                memory,
-                data: data.cast(),
-                size,
-            })
-        }
-    }
-}
-
-impl Drop for Staging {
-    fn drop(&mut self) {
-        // SAFETY: only dropped after the frame that read it is done.
-        unsafe {
-            self.dev.handle.destroy_buffer(self.buffer, None);
             self.dev.handle.free_memory(self.memory, None);
         }
     }

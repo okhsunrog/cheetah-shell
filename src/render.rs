@@ -36,7 +36,7 @@ pub enum Composer {
     Gles(Box<Composition>),
     #[cfg(feature = "phone")]
     Vulkan(
-        crate::vulkan::Composition,
+        Box<crate::vulkan::Composition>,
         Option<Box<crate::vulkan::Comparison>>,
     ),
 }
