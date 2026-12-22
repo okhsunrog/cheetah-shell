@@ -1,12 +1,79 @@
-# Vulkan composition: what it can give this phone
+# Vulkan composition
 
-Measured on 22 December 2026 on a Pixel 7 Pro: Mali-G710 MC7, Mesa 26.3.2,
-kernel 7.4. The GPU was held at 572 MHz and the memory at 2028 MHz. 572 MHz is
-the highest clock the GPU gets here, see [below](#side-findings).
+`CHEETAH_RENDERER=vulkan` composes the phone's frames with Vulkan instead of GLES.
+The first part compares the two on the phone. The rest is the research before
+it: what drawing costs on this GPU and what other compositors do.
+
+## The two renderers in the shell
+
+Pixel 7 Pro, 22 December 2026, both with compressed scanout and with the GLES
+fixes below. A held finger moves the Overview card at 120 Hz.
+
+| | GLES | Vulkan |
+| --- | ---: | ---: |
+| CPU of the shell, ms per frame | 2.8 | 1.4 |
+| CPU of the shell while Chromium scrolls, s in one test | 2.85 | 1.46 |
+| GPU, timestamps at 848 MHz, ms per frame | 0.31–0.36 | 0.48 |
+| Touch to screen, median and p95, ms | 10.4 / 12.5 | 10.2 / 12.4 |
+| Memory, GPU, little CPUs and `VDD_INT`, mW | 518 | 467 |
+| The same with two clients redrawing in shared memory, mW | 512–539 | 647 |
+| … and the GPU limited to 302 MHz, mW | 549 | 507–533 |
+
+The power without clients is one run for Vulkan and two for GLES.
+
+Vulkan halves the CPU time. It does not shorten the touch latency, because both
+renderers finish long before the display takes the frame.
+
+The 647 mW are the frequency governor's doing. Panthor asks for the highest GPU
+clock once the GPU is busy for more than 45 % of the time, and the memory clock
+follows. A Vulkan frame takes a little longer at 151 MHz and crosses that line now
+and then, though it is ready in time. A gentler governor would help applications
+too.
+
+The kernel's `drm-engine-panthor` counter adds up the driver's three queues, so it
+shows twice the real GPU time for Vulkan. Timestamps slow Vulkan down, because
+they make the queues wait for each other. Measure power without them.
+
+`CHEETAH_COMPARE=N` draws every Nth frame with GLES as well and compares the
+pixels. Windows from shared memory, GPU windows and Chromium, the drawer, the
+shade, Overview, four orientations and frames after deep sleep have no pixel that
+differs by more than 2 of 255. The navigation handle is the exception, on purpose:
+Vulkan shades each pixel of it by what is under that pixel. The lock screen was not
+compared.
+
+The comparison found three faults of the GLES path, now fixed:
+
+- Smithay's shader had 16-bit texture coordinates. The interface was drawn up to
+  0.15 pixels off and lost a fifth of its vertical sharpness.
+- The blurred backdrop repeated at its edges.
+- Scaled windows mixed the opposite edge into their rim.
+
+Not done: buffers with several planes (NV12 and P010 video) are not offered to
+clients, Slint still paints with GLES, and screenshots go through GLES.
+
+## Compressed scanout
+
+The display controller reads AFBC buffers since `gs-decon` learned it. It helps
+both renderers. The picture is the same to the bit, checked with the display's own
+checksums ([bench/vulkan](../bench/vulkan), `scanout check`).
+
+| 120 new frames per second | Linear | AFBC |
+| --- | ---: | ---: |
+| GPU for a simple frame at 572 MHz, ms | 1.04 | 0.56 |
+| Shell in Overview at 848 MHz, ms | 0.96 | 0.36 |
+| Memory rails, mW | 348 | 235 |
+
+DPP0 takes 16x16 sparse blocks without the YTR transform. Ten-bit buffers stay
+linear.
+
+# Research
+
+Measured before that work: Mali-G710 MC7, Mesa 26.3.2, kernel 7.4. The GPU was
+held at 572 MHz, its ceiling at the time, and the memory at 2028 MHz.
 [bench/vulkan](../bench/vulkan) draws one 1440 × 3120 frame per case. GPU time
 comes from timestamps. Four rounds agreed within 0.02 ms.
 
-## The shell today
+## The shell before
 
 A finger held on the screen moved the card up and down for 2.4 s, 119 frames
 per second. `/proc/PID/fdinfo` gave the GPU time of the process.
@@ -115,10 +182,8 @@ row, so the handle can change its shade along its length. `denial` keeps a
 single colour by sampling the backdrop at most ten times a second and using the
 result on a later frame.
 
-The screen gets a linear buffer today. The GPU then writes 18 MB per frame, and
-0.93 ms does not improve with the GPU clock (0.97 ms at 302 MHz). The display
-controller can read AFBC in Google's driver. `gs-decon` in our kernel does not
-support it.
+The screen got a linear buffer then. The GPU writes 18 MB per frame, and 0.93 ms
+does not improve with the GPU clock (0.97 ms at 302 MHz).
 
 ## Live blur
 
@@ -147,26 +212,17 @@ Compute images cannot be AFBC either. Here fragment passes are better.
 Clarion publishes large gains over GLES. They are for Intel and NVIDIA, and the
 GLES column names no compositor or scene, so they predict nothing here.
 
-## Moving the shell
+## Next steps
 
-Slint can already draw into a Vulkan image of ours: `FemtoVGWGPURenderer` and
-`SkiaWGPU31Renderer` both have `render_to_texture`, and wgpu accepts an external
-`VkDevice`. FemtoVG on wgpu was slower than on GLES in the
-[drawer test](pixel-render-bench.md#slint-app-drawer) (98 against 120 frames
-per second), Skia reached 120 on both.
+1. A governor for the GPU that does not jump to the top clock.
+2. Slint on Vulkan, one device, no EGL. `FemtoVGWGPURenderer` and
+   `SkiaWGPU31Renderer` both have `render_to_texture`, and wgpu accepts an external
+   `VkDevice`. FemtoVG on wgpu was slower than on GLES in the
+   [drawer test](pixel-render-bench.md#slint-app-drawer), Skia was not.
+3. Video buffers with several planes.
+4. Live blur, which GLES cannot do cheaply.
 
-1. A Vulkan `Composition` beside the GLES one, chosen at start. It takes the same
-   paint plan. Slint stays on GLES and shares its textures as DMA-BUFs.
-2. The same scenes on both, compared by pixels, GPU, CPU and energy.
-3. Slint on Vulkan, one device, no EGL.
-4. Effects that GLES cannot do cheaply: live blur, the tile-read handle.
-5. AFBC scanout in `gs-decon`. It helps both renderers.
+## Side finding
 
-Continue after step 2 only if Vulkan beats the patched GLES path.
-
-## Side findings
-
-- `gs201_gpu_max_khz=572000` caps the GPU in the module options taken from
-  Omamobile. devfreq still offers 848 MHz.
-- The driver skips writing tiles that did not change. A benchmark that repeats one
-  frame flatters uncompressed targets by half.
+The driver skips writing tiles that did not change. A benchmark that repeats one
+frame flatters uncompressed targets by half.

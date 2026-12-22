@@ -28,3 +28,13 @@ SHOTS=/tmp/shots ./cheetah-vulkan-bench blur                            # raw RG
 
 `run.sh` holds the GPU and memory clocks and restores them on exit. Results
 are in [docs/vulkan-composition.md](../../docs/vulkan-composition.md).
+
+`scanout` drives the panel itself, so stop the shell first. It needs a kernel
+whose `gs-decon` reads AFBC.
+
+```sh
+systemctl stop cheetah-shell
+./scanout check          # the same pictures from linear and compressed buffers
+./scanout pace afbc 10   # 120 new frames per second, GPU time and missed frames
+systemctl start cheetah-shell
+```
