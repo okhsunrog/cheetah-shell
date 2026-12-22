@@ -221,52 +221,6 @@ impl VulkanRenderer {
             .any(|t| Arc::ptr_eq(&t.0, &texture.0))
     }
 
-    /// Copies parts of a picture into a texture that nothing reads now.
-    ///
-    /// SAFETY: `data` holds the rows of the whole texture, `stride` bytes apart.
-    unsafe fn write(
-        &self,
-        texture: &Texture,
-        data: *const u8,
-        stride: usize,
-        bytes: usize,
-        areas: &[Rectangle<i32, Buffer>],
-    ) -> anyhow::Result<()> {
-        debug_assert!(!self.in_flight(texture));
-        let bounds = Rectangle::from_size(texture.size());
-        let regions: Vec<_> = areas
-            .iter()
-            .filter_map(|a| a.intersection(bounds))
-            .map(|area| {
-                let (x, y) = (area.loc.x as usize, area.loc.y as usize);
-                vk::MemoryToImageCopyEXT::default()
-                    // SAFETY: inside the picture, as the area is.
-                    .host_pointer(unsafe { data.add(y * stride + x * bytes) }.cast())
-                    .memory_row_length((stride / bytes) as u32)
-                    .image_subresource(vk::ImageSubresourceLayers {
-                        aspect_mask: vk::ImageAspectFlags::COLOR,
-                        layer_count: 1,
-                        ..Default::default()
-                    })
-                    .image_offset(vk::Offset3D {
-                        x: area.loc.x,
-                        y: area.loc.y,
-                        z: 0,
-                    })
-                    .image_extent(vk::Extent3D {
-                        width: area.size.w as u32,
-                        height: area.size.h as u32,
-                        depth: 1,
-                    })
-            })
-            .collect();
-        if regions.is_empty() {
-            return Ok(());
-        }
-        // SAFETY: the texture is idle and the regions are inside `data`.
-        unsafe { self.dev.write_image(texture.0.image, &regions) }
-    }
-
     /// Draws `ops` into `target`. Returns the end of the submission.
     fn submit(&mut self, target: &Texture, ops: Vec<Op>) -> anyhow::Result<SyncPoint> {
         let index = self.flight()?;
@@ -386,9 +340,10 @@ impl VulkanRenderer {
                             .dst_queue_family_index(foreign),
                     );
                 } else {
-                    let old = texture.move_to(sample);
-                    if old != sample {
-                        before.push(texture.barrier(old, sample));
+                    let read = texture.sampled();
+                    let old = texture.move_to(read);
+                    if old != read {
+                        before.push(texture.barrier(old, read));
                     }
                 }
             }
@@ -474,7 +429,7 @@ impl VulkanRenderer {
                         let image = [vk::DescriptorImageInfo {
                             sampler: dev.pipelines.linear,
                             image_view: view,
-                            image_layout: vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                            image_layout: texture.sampled(),
                         }];
                         dev.push.cmd_push_descriptor_set(
                             cmd,
@@ -585,9 +540,13 @@ impl Texture {
             // it: the driver runs vertex and compute work on queues of their
             // own, and a wider barrier would stop those too.
             L::GENERAL => (S::FRAGMENT_SHADER | S::COLOR_ATTACHMENT_OUTPUT, A::NONE),
+            L::PREINITIALIZED => (S::HOST, A::HOST_WRITE),
             _ => (S::NONE, A::NONE),
         };
-        let ((src, src_access), (dst, dst_access)) = (side(from), side(to));
+        let ((src, src_access), (mut dst, mut dst_access)) = (side(from), side(to));
+        if from == L::PREINITIALIZED {
+            (dst, dst_access) = (S::FRAGMENT_SHADER, A::SHADER_SAMPLED_READ);
+        }
         vk::ImageMemoryBarrier2::default()
             .src_stage_mask(src)
             .src_access_mask(src_access)
@@ -1083,7 +1042,7 @@ impl ImportMem for VulkanRenderer {
         size: Size<i32, Buffer>,
         _flipped: bool,
     ) -> Result<Texture> {
-        let texture = Texture::new(&self.dev, code, size, false)?;
+        let texture = Texture::picture(&self.dev, code, size)?;
         self.update_memory(&texture, data, Rectangle::from_size(size))?;
         Ok(texture)
     }
@@ -1108,7 +1067,7 @@ impl ImportMem for VulkanRenderer {
             self.retire()?;
         }
         // SAFETY: the length was checked and the texture is idle.
-        unsafe { self.write(texture, data.as_ptr(), stride, bytes, &[region])? };
+        unsafe { texture.write(data.as_ptr(), stride, bytes, &[region])? };
         Ok(())
     }
 
@@ -1144,10 +1103,6 @@ impl ImportMemWl for VulkanRenderer {
                 info.offset >= 0 && info.stride > 0 && end <= len as i64,
                 "the buffer is smaller than its picture"
             );
-            ensure!(
-                (info.stride as usize).is_multiple_of(bytes),
-                "rows of half pixels"
-            );
             self.retire()?;
             let mut alone = Pictures::default();
             let pictures = match &mut cache {
@@ -1167,7 +1122,7 @@ impl ImportMemWl for VulkanRenderer {
             let index = match idle {
                 Some(index) => index,
                 None => {
-                    let texture = Texture::new(&self.dev, code, size, false)?;
+                    let texture = Texture::picture(&self.dev, code, size)?;
                     let whole = vec![Rectangle::from_size(size)];
                     pictures.0.push((texture, whole));
                     pictures.0.len() - 1
@@ -1180,7 +1135,7 @@ impl ImportMemWl for VulkanRenderer {
             // against the pool above, and no frame reads the texture.
             unsafe {
                 let data = data.add(info.offset as usize);
-                self.write(&texture, data, info.stride as usize, bytes, &areas)?;
+                texture.write(data, info.stride as usize, bytes, &areas)?;
             }
             Ok(texture)
         });

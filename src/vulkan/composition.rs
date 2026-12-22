@@ -224,7 +224,7 @@ impl Composition {
             return Ok(());
         }
         let size = ((area.w / 12).max(32), (area.h / 12).max(32));
-        let mut texture = Texture::new(&renderer.dev, Fourcc::Abgr8888, size.into(), true)?;
+        let mut texture = Texture::target(&renderer.dev, Fourcc::Abgr8888, size.into())?;
         let (dmabuf, src) = textures
             .shared(source)
             .context("the interface has no shared textures")?;

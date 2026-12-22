@@ -11,7 +11,7 @@ use smithay::{
         },
         renderer::Texture as _,
     },
-    utils::{Buffer, Size},
+    utils::{Buffer, Rectangle, Size},
 };
 use std::{
     fmt,
@@ -37,8 +37,21 @@ pub(super) struct Inner {
     /// The layout after everything recorded so far.
     pub layout: Mutex<vk::ImageLayout>,
     pub dmabuf: Option<WeakDmabuf>,
+    /// Where the CPU writes the pixels, for textures that it fills.
+    host: Option<Host>,
     pub y_inverted: bool,
 }
+
+/// Rows of a mapped linear image.
+#[derive(Clone, Copy)]
+struct Host {
+    data: *mut u8,
+    pitch: usize,
+}
+// SAFETY: the mapping lives as long as the image, and only `Texture::write`
+// uses it, whose caller makes sure that nothing else touches the pixels.
+unsafe impl Send for Host {}
+unsafe impl Sync for Host {}
 
 impl fmt::Debug for Texture {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -89,6 +102,7 @@ impl Texture {
             .samples(vk::SampleCountFlags::TYPE_1)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn finish(
         dev: &Arc<Device>,
         image: vk::Image,
@@ -97,6 +111,7 @@ impl Texture {
         size: Size<i32, Buffer>,
         target: bool,
         dmabuf: Option<&Dmabuf>,
+        host: Option<Host>,
     ) -> Result<Self> {
         let format = format(code).context("unknown format")?;
         let view = |alpha| -> Result<vk::ImageView> {
@@ -135,35 +150,54 @@ impl Texture {
             layout: Mutex::new(vk::ImageLayout::UNDEFINED),
             y_inverted: dmabuf.is_some_and(|d| d.y_inverted()),
             dmabuf: dmabuf.map(|d| d.weak()),
+            host,
         })))
     }
 
-    /// Memory of our own: a target for the GPU, or a texture that the CPU fills.
-    pub fn new(
+    /// A target for the GPU, in the layout it likes best.
+    pub fn target(dev: &Arc<Device>, code: Fourcc, size: Size<i32, Buffer>) -> Result<Self> {
+        let usage = vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::COLOR_ATTACHMENT;
+        Self::allocate(dev, code, size, usage, true)
+    }
+
+    /// A picture that the CPU fills. It is linear and stays mapped: the driver
+    /// would map a tiled image anew for every copy, and pictures that change
+    /// all the time gain nothing from tiles.
+    pub fn picture(dev: &Arc<Device>, code: Fourcc, size: Size<i32, Buffer>) -> Result<Self> {
+        Self::allocate(dev, code, size, vk::ImageUsageFlags::SAMPLED, false)
+    }
+
+    fn allocate(
         dev: &Arc<Device>,
         code: Fourcc,
         size: Size<i32, Buffer>,
+        usage: vk::ImageUsageFlags,
         target: bool,
     ) -> Result<Self> {
         ensure!(size.w > 0 && size.h > 0, "empty texture");
-        let usage = vk::ImageUsageFlags::SAMPLED
-            | if target {
-                vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC
-            } else {
-                // Such an image is tiled but not compressed.
-                vk::ImageUsageFlags::HOST_TRANSFER_EXT
-            };
+        let (tiling, start, flags) = if target {
+            (
+                vk::ImageTiling::OPTIMAL,
+                vk::ImageLayout::UNDEFINED,
+                vk::MemoryPropertyFlags::DEVICE_LOCAL,
+            )
+        } else {
+            (
+                vk::ImageTiling::LINEAR,
+                vk::ImageLayout::PREINITIALIZED,
+                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+            )
+        };
         // SAFETY: valid create infos; `finish` takes over both objects.
         unsafe {
             let image = dev.handle.create_image(
-                &Self::info(size, format(code).context("unknown format")?).usage(usage),
+                &Self::info(size, format(code).context("unknown format")?)
+                    .usage(usage)
+                    .tiling(tiling)
+                    .initial_layout(start),
                 None,
             )?;
             let need = dev.handle.get_image_memory_requirements(image);
-            let mut flags = vk::MemoryPropertyFlags::DEVICE_LOCAL;
-            if !target {
-                flags |= vk::MemoryPropertyFlags::HOST_VISIBLE;
-            }
             let kind = dev.memory_type(need.memory_type_bits, flags)?;
             let memory = dev.handle.allocate_memory(
                 &vk::MemoryAllocateInfo::default()
@@ -172,13 +206,66 @@ impl Texture {
                 None,
             )?;
             dev.handle.bind_image_memory(image, memory, 0)?;
-            let texture = Self::finish(dev, image, memory, code, size, target, None)?;
-            if !target {
-                dev.ready_for_host(image)?;
-                *texture.0.layout.lock().unwrap() = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
-            }
+            let host = if target {
+                None
+            } else {
+                let layout = dev.handle.get_image_subresource_layout(
+                    image,
+                    vk::ImageSubresource {
+                        aspect_mask: vk::ImageAspectFlags::COLOR,
+                        ..Default::default()
+                    },
+                );
+                let map = vk::MemoryMapFlags::empty();
+                let data = dev.handle.map_memory(memory, 0, vk::WHOLE_SIZE, map)?;
+                Some(Host {
+                    data: data.cast::<u8>().add(layout.offset as usize),
+                    pitch: layout.row_pitch as usize,
+                })
+            };
+            let texture = Self::finish(dev, image, memory, code, size, target, None, host)?;
+            *texture.0.layout.lock().unwrap() = start;
             Ok(texture)
         }
+    }
+
+    /// The layout in which shaders read it. The CPU may only write to an image
+    /// in the general one.
+    pub(super) fn sampled(&self) -> vk::ImageLayout {
+        match self.0.host {
+            Some(_) => vk::ImageLayout::GENERAL,
+            None => vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+        }
+    }
+
+    /// Copies parts of a picture, rows `stride` bytes apart, `bytes` a pixel.
+    ///
+    /// SAFETY: `data` holds the rows of the whole picture, and no submission
+    /// that is not finished reads this texture.
+    pub(super) unsafe fn write(
+        &self,
+        data: *const u8,
+        stride: usize,
+        bytes: usize,
+        areas: &[Rectangle<i32, Buffer>],
+    ) -> Result<()> {
+        let host = self.0.host.context("not a picture")?;
+        let bounds = Rectangle::from_size(self.0.size);
+        for area in areas.iter().filter_map(|a| a.intersection(bounds)) {
+            let left = area.loc.x as usize * bytes;
+            let row = area.size.w as usize * bytes;
+            for y in area.loc.y as usize..(area.loc.y + area.size.h) as usize {
+                // SAFETY: the area lies in both pictures.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        data.add(y * stride + left),
+                        host.data.add(y * host.pitch + left),
+                        row,
+                    );
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The pixels of a DMA-BUF, without a copy.
@@ -249,6 +336,7 @@ impl Texture {
                 dmabuf.size(),
                 target,
                 Some(dmabuf),
+                None,
             )?;
             // Somebody else has written it, or will before it is shown.
             *texture.0.layout.lock().unwrap() = vk::ImageLayout::GENERAL;

@@ -15,7 +15,6 @@ pub struct Device {
     pub push: khr::push_descriptor::Device,
     memory_fd: khr::external_memory_fd::Device,
     semaphore_fd: khr::external_semaphore_fd::Device,
-    host_copy: ext::host_image_copy::Device,
     pub queue: vk::Queue,
     pub family: u32,
     memory: vk::PhysicalDeviceMemoryProperties,
@@ -58,8 +57,7 @@ const CODES: [Fourcc; 11] = [
 
 impl Device {
     pub fn new() -> Result<Arc<Self>> {
-        const EXTENSIONS: [&CStr; 8] = [
-            ext::host_image_copy::NAME,
+        const EXTENSIONS: [&CStr; 7] = [
             khr::push_descriptor::NAME,
             khr::external_memory_fd::NAME,
             khr::external_semaphore_fd::NAME,
@@ -115,8 +113,6 @@ impl Device {
                 .synchronization2(true);
             let mut tile = vk::PhysicalDeviceShaderTileImageFeaturesEXT::default()
                 .shader_tile_image_color_read_access(true);
-            let mut host =
-                vk::PhysicalDeviceHostImageCopyFeaturesEXT::default().host_image_copy(true);
             let names = EXTENSIONS.map(CStr::as_ptr);
             let handle = instance.create_device(
                 physical,
@@ -124,8 +120,7 @@ impl Device {
                     .queue_create_infos(&queues)
                     .enabled_extension_names(&names)
                     .push_next(&mut v13)
-                    .push_next(&mut tile)
-                    .push_next(&mut host),
+                    .push_next(&mut tile),
                 None,
             )?;
             let (sampled, rendered) = formats(&instance, physical);
@@ -133,7 +128,6 @@ impl Device {
                 push: khr::push_descriptor::Device::new(&instance, &handle),
                 memory_fd: khr::external_memory_fd::Device::new(&instance, &handle),
                 semaphore_fd: khr::external_semaphore_fd::Device::new(&instance, &handle),
-                host_copy: ext::host_image_copy::Device::new(&instance, &handle),
                 queue: handle.get_device_queue(family, 0),
                 family,
                 memory: instance.get_physical_device_memory_properties(physical),
@@ -172,36 +166,6 @@ impl Device {
             )?;
         }
         Ok(props.memory_type_bits)
-    }
-
-    /// Brings a new image into the layout that shaders read, without the GPU.
-    pub fn ready_for_host(&self, image: vk::Image) -> Result<()> {
-        let info = [vk::HostImageLayoutTransitionInfoEXT::default()
-            .image(image)
-            .old_layout(vk::ImageLayout::UNDEFINED)
-            .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
-            .subresource_range(super::image::COLOR)];
-        // SAFETY: a live image made for host copies that the GPU has not seen.
-        unsafe { self.host_copy.transition_image_layout(&info)? };
-        Ok(())
-    }
-
-    /// Writes pixels with the CPU, straight into the image's own layout.
-    ///
-    /// SAFETY: no submission may still read the image, and every region must
-    /// lie inside the memory it points to.
-    pub unsafe fn write_image(
-        &self,
-        image: vk::Image,
-        regions: &[vk::MemoryToImageCopyEXT<'_>],
-    ) -> Result<()> {
-        let info = vk::CopyMemoryToImageInfoEXT::default()
-            .dst_image(image)
-            .dst_image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
-            .regions(regions);
-        // SAFETY: the caller's promise.
-        unsafe { self.host_copy.copy_memory_to_image(&info)? };
-        Ok(())
     }
 
     /// A semaphore whose signal leaves as a sync_file.
