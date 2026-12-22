@@ -105,6 +105,8 @@ Desktop apps get a 24 logical-pixel bottom inset by default. To let a window ext
 
 [Pixel 7 Pro measurements and reproduction commands](docs/pixel-render-bench.md) cover Smithay GLES and Vulkan composition, the five Slint drawer renderer configurations and the live shell. Use `cheetah-shell --fullscreen` for an interactive nested session on a physical display.
 
+[Vulkan composition](docs/vulkan-composition.md) measures drawing techniques on the same GPU with [bench/vulkan](bench/vulkan) and compares other compositors' Vulkan renderers.
+
 ## Gesture playground
 
 Run `nix develop -c just playground` on a desktop. The nested compositor starts

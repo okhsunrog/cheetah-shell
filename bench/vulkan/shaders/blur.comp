@@ -1,0 +1,39 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "push.glsl"
+// The same downsample and both axes of the same blur in one dispatch. The
+// neighbourhood lives in workgroup memory instead of two images.
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(binding = 0) uniform sampler2D tex;
+layout(binding = 1, rgba8) writeonly uniform image2D dst;
+shared uint src[32][32];
+shared uint row[32][16];
+const float W[9] = float[](0.1031526, 0.0999789, 0.0910319, 0.0778637, 0.0625652, 0.0472267, 0.0334888, 0.0223083, 0.0139602);
+void main() {
+    ivec2 base = ivec2(gl_WorkGroupID.xy) * 16 - 8;
+    ivec2 id = ivec2(gl_LocalInvocationID.xy);
+    ivec2 last = ivec2(pc.rect.zw) - 1;
+    for (int y = 0; y < 2; y++) for (int x = 0; x < 2; x++) {
+        ivec2 at = id + ivec2(x, y) * 16;
+        vec2 uv = (vec2(clamp(base + at, ivec2(0), last)) + 0.5) / pc.rect.zw;
+        vec2 t = pc.texel;
+        mediump vec4 c = 0.25 * (textureLod(tex, uv - t, 0.0) + textureLod(tex, uv + t, 0.0)
+            + textureLod(tex, uv + vec2(t.x, -t.y), 0.0) + textureLod(tex, uv + vec2(-t.x, t.y), 0.0));
+        src[at.y][at.x] = packUnorm4x8(c);
+    }
+    barrier();
+    for (int y = 0; y < 2; y++) {
+        int ty = id.y + y * 16;
+        mediump vec4 c = unpackUnorm4x8(src[ty][id.x + 8]) * W[0];
+        for (int k = 1; k < 9; k++)
+            c += (unpackUnorm4x8(src[ty][id.x + 8 - k]) + unpackUnorm4x8(src[ty][id.x + 8 + k])) * W[k];
+        row[ty][id.x] = packUnorm4x8(c);
+    }
+    barrier();
+    ivec2 at = base + 8 + id;
+    if (any(greaterThan(at, last))) return;
+    mediump vec4 c = unpackUnorm4x8(row[id.y + 8][id.x]) * W[0];
+    for (int k = 1; k < 9; k++)
+        c += (unpackUnorm4x8(row[id.y + 8 - k][id.x]) + unpackUnorm4x8(row[id.y + 8 + k][id.x])) * W[k];
+    imageStore(dst, at, c);
+}
