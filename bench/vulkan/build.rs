@@ -20,6 +20,7 @@ fn main() {
         "solid.frag",
         "handle_tex.frag",
         "handle_tile.frag",
+        "pattern.frag",
         "down.frag",
         "gauss.frag",
         "blur.comp",
