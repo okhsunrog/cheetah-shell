@@ -184,6 +184,8 @@ struct Adapter {
     editing: Cell<bool>,
     window: slint::Window,
     painter: Rc<Painter>,
+    /// The part painted last, until something that it shows changes.
+    current: Cell<Option<Tile>>,
 }
 impl WindowAdapter for Adapter {
     #[cfg(feature = "phone")]
@@ -201,6 +203,9 @@ impl WindowAdapter for Adapter {
     }
     fn renderer(&self) -> &dyn slint::platform::Renderer {
         self.painter.renderer()
+    }
+    fn request_redraw(&self) {
+        self.current.set(None);
     }
 }
 #[cfg(feature = "phone")]
@@ -248,6 +253,7 @@ pub fn render_bar(
         size: Cell::new(PhysicalSize::new(atlas.width as _, atlas.height as _)),
         window: slint::Window::new(weak.clone()),
         painter: painter.clone(),
+        current: Cell::new(None),
         #[cfg(feature = "phone")]
         editor: Default::default(),
         #[cfg(feature = "phone")]
@@ -650,6 +656,11 @@ impl ShellUi {
     pub fn invalidate_notices(&mut self) {
         self.tiles
             .invalidate(&[Tile::Status, Tile::Shade, Tile::Sprites]);
+    }
+    /// Whether the texture of Settings shows what Slint would paint now. False
+    /// if that is not known.
+    pub fn settings_current(&self) -> bool {
+        self.adapter.current.get() == Some(Tile::Settings)
     }
     pub fn invalidate_settings(&mut self) {
         self.tiles.invalidate(&[Tile::Settings]);

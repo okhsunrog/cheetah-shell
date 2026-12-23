@@ -1,6 +1,7 @@
 # Slint texture lifetime and repaint policy
 
-The shell uses one Slint window, one FemtoVG renderer and one logical
+The shell uses one Slint window, one renderer (Skia on the phone, FemtoVG
+elsewhere) and one logical
 [atlas](../src/shell_ui.rs). Physical storage is split into five
 [texture slots](../src/shell_ui/tiles.rs). The existing input, accessibility
 and scroll coordinates continue to use the logical atlas. Each draw
@@ -62,6 +63,40 @@ unknown buffer age allows a full redraw. The nested host reports unknown
 age. The standalone headless target preserves its single texture at age
 one from submission until resize. [Frame diagnostics](0018-frame-inspection.md)
 check partial repair on that texture.
+
+## Partial paints
+
+Skia repaints only what has changed. Slint keeps one record of changes for the
+window, and each paint uses it up, also for parts that belong to other
+textures. So [every texture has an age](../src/vulkan/skia.rs), the number of
+paints since its own, as buffers of a swapchain do. Slint remembers the
+changes of three paints. An older texture is painted whole.
+
+A touch marks Settings for a paint even if nothing in it reacts, as when a
+finger pulls a list that is at its end. Slint calls `request_redraw` once
+something that the last paint has read changes. Without that call after a
+paint of Settings, the texture is still right and stays.
+
+The shell paints the shade and Settings once at start and throws the pictures
+away. That loads glyphs, which takes longer than a frame has time for.
+
+Two patches make Skia's paints cheaper on the phone.
+[One](../patches/slint-skia-panvk.patch) turns off Skia's workarounds for Mali,
+which are for ARM's driver and for Android 9. They gave every render pass its own
+command buffer, for which PanVK allocates 256 KiB.
+[The other](../patches/slint-skia-colorize.patch) colours icons as they are
+drawn. Slint made a render pass for each.
+
+23 December 2026, ordinary clocks, three runs each:
+
+| | Before | After |
+| --- | ---: | ---: |
+| First opening of Settings, CPU, ms | 106–123 | 29–33 |
+| Paints of Settings in six flings, three of them past its end | ~40 | 10 |
+| One paint while a finger pulls at the end, ms | ~7 | none or 3 |
+
+With all CPUs at their top clocks the first opening took 31 ms before. The clocks
+rise too slowly for work this short.
 
 ## Inspect and test
 

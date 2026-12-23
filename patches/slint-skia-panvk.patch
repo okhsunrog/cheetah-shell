@@ -1,0 +1,34 @@
+--- a/internal/renderers/skia/wgpu_31_surface.rs	2026-12-23 15:20:40.671706052 +0300
++++ b/internal/renderers/skia/wgpu_31_surface.rs	2026-12-23 15:20:57.182155834 +0300
+@@ -703,7 +703,7 @@
+             #[cfg(target_family = "windows")]
+             Self::Dx12 => unsafe { dx12::make_dx12_context(&_adapter, &device, &queue) },
+             #[cfg(skia_wgpu_vulkan)]
+-            Self::Vulkan { .. } => unsafe { vulkan::make_vulkan_context(device, queue) },
++            Self::Vulkan { .. } => unsafe { vulkan::make_vulkan_context(_adapter, device, queue) },
+         }
+     }
+ 
+--- a/internal/renderers/skia/wgpu_31_surface/vulkan.rs	2026-12-23 15:20:40.673706106 +0300
++++ b/internal/renderers/skia/wgpu_31_surface/vulkan.rs	2026-12-23 15:20:57.182155834 +0300
+@@ -208,6 +208,7 @@
+ }
+ 
+ pub unsafe fn make_vulkan_context(
++    adapter: &wgpu::Adapter,
+     device: &wgpu::Device,
+     queue: &wgpu::Queue,
+ ) -> Option<skia_safe::gpu::DirectContext> {
+@@ -284,6 +285,12 @@
+             options.internal_multisample_count = 0;
+             options.sharpen_mipmapped_textures = false;
+         }
++        // Skia's workarounds for Mali are for ARM's own driver. They also take any system but
++        // Android for Android 9 or older. Then each render pass gets a secondary command buffer,
++        // for which PanVK allocates four blocks of 64 KiB, and each image memory of its own.
++        if adapter.get_info().driver == "panvk" {
++            options.disable_driver_correctness_workarounds = true;
++        }
+ 
+         skia_safe::gpu::direct_contexts::make_vulkan(&backend, Some(&options))
+     }

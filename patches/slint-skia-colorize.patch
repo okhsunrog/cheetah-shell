@@ -1,0 +1,54 @@
+--- a/internal/renderers/skia/itemrenderer.rs	2026-12-23 15:20:40.671706052 +0300
++++ b/internal/renderers/skia/itemrenderer.rs	2026-12-23 15:20:40.713707195 +0300
+@@ -470,7 +470,8 @@
+                 )
+                 .and_then(|skia_image| {
+                     let brush = item.colorize();
+-                    if !brush.is_transparent() {
++                    // A single color is applied when drawing.
++                    if !brush.is_transparent() && !matches!(brush, Brush::SolidColor(_)) {
+                         self.colorize_image(skia_image, brush)
+                     } else {
+                         Some(skia_image)
+@@ -530,6 +531,23 @@
+             .collect()
+         };
+ 
++        // As `colorize_image` does for gradients, without a surface in between.
++        let color_filter = match item.colorize() {
++            Brush::SolidColor(color) if color.alpha() > 0 => {
++                skia_safe::color_filters::blend(to_skia_color(&color), skia_safe::BlendMode::SrcIn)
++            }
++            _ => None,
++        };
++        let image_paint = || {
++            let paint = self.default_paint();
++            if color_filter.is_none() {
++                return paint;
++            }
++            let mut paint = paint.unwrap_or_default();
++            paint.set_color_filter(color_filter.clone());
++            Some(paint)
++        };
++
+         let _saved_canvas = self.pixel_align_origin_auto_restore();
+         for fit in fits {
+             self.canvas.save();
+@@ -591,7 +609,7 @@
+                 if let Some(shader) = tile.and_then(|i| {
+                     i.to_shader((TileMode::Repeat, TileMode::Repeat), filter_mode, &matrix)
+                 }) {
+-                    let mut paint = self.default_paint().unwrap_or_default();
++                    let mut paint = image_paint().unwrap_or_default();
+                     paint.set_shader(shader);
+                     self.canvas.draw_paint(&paint);
+                 }
+@@ -603,7 +621,7 @@
+                     skia_image.clone(),
+                     skia_safe::Point::default(),
+                     filter_mode,
+-                    self.default_paint().as_ref(),
++                    image_paint().as_ref(),
+                 );
+             }
+ 

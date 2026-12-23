@@ -184,6 +184,14 @@ impl Painter {
         }
     }
 
+    /// Waits until the GPU has painted, to free what is gone. GLES does that itself.
+    #[cfg(feature = "phone")]
+    pub(super) fn settle(&self) {
+        if let Self::Skia(skia) = self {
+            skia.settle();
+        }
+    }
+
     pub(super) fn end(&self, parent: Option<&GlesRenderer>) -> Result<()> {
         match self {
             Self::Gles(gles) => gles.end(parent.context(ALONE)?),

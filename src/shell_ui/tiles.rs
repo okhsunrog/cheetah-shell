@@ -183,6 +183,27 @@ impl super::ShellUi {
         bytes
     }
 
+    /// Paints the shade and Settings once for nobody. Their first paint loads
+    /// glyphs and icons and takes longer than a frame has time for.
+    #[cfg(feature = "phone")]
+    pub fn warm(&mut self, parent: Option<&GlesRenderer>) -> anyhow::Result<()> {
+        let start = std::time::Instant::now();
+        let closed = self.atlas;
+        self.resize(closed.with_settings(true));
+        self.painter.begin(parent, self.atlas.stencil())?;
+        for tile in [Tile::Shade, Tile::Settings] {
+            let bounds = tile.bounds(self.atlas);
+            let (w, h) = (bounds.size.w, bounds.size.h);
+            let picture = self.painter.picture(parent, w, h)?;
+            self.painter.paint(&picture, bounds)?;
+        }
+        self.painter.end(parent)?;
+        self.painter.settle();
+        self.resize(closed);
+        tracing::info!(took = ?start.elapsed(), "warmed the shade and Settings");
+        Ok(())
+    }
+
     pub fn texture_report(&self) -> serde_json::Value {
         self.tiles.report(self.atlas)
     }
@@ -227,6 +248,8 @@ impl super::ShellUi {
                     .global::<super::Preferences>()
                     .set_list_inset((f64::from(self.list_inset) / a.scale) as f32);
             }
+            // Before, as painting may change something once more.
+            self.adapter.current.set(Some(tile));
             let picture = self.tiles.0[tile as usize].picture.as_ref();
             self.painter.paint(picture.expect("just made"), bounds)?;
             if tile == Tile::Settings {
