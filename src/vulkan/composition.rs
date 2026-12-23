@@ -86,9 +86,32 @@ impl Composition {
             age
         };
         self.overlaid = overlay.is_some();
+        // Glass needs all of what is behind it to be drawn once more, also what
+        // the screen still has.
+        let content = clients.content(layout.revision);
+        let panes: Vec<_> = plan
+            .steps
+            .iter()
+            .filter_map(|step| {
+                let Paint::Frost(glass) = step else {
+                    return None;
+                };
+                // The wallpaper does not change with the windows.
+                let content = if plan.shows_clients(glass.below) {
+                    content
+                } else {
+                    layout.revision
+                };
+                let shown = (transform, content, plan.fingerprint(glass.below));
+                renderer.stale(glass, shown).then_some((glass.pane, shown))
+            })
+            .collect();
         let mut damage =
             self.history
                 .repair(plan, &clients.windows, layout.revision, transform, age)?;
+        if !panes.is_empty() {
+            damage = damage::Damage::full(full, p.app);
+        }
         let logical_damage = overlay.as_ref().map(|_| {
             let logical = std::mem::take(&mut damage.output);
             damage = damage::Damage::full(full, p.app);
@@ -110,7 +133,9 @@ impl Composition {
             transform,
         )?;
         frame.clear(Color32F::from(plan.clear), damage.clear())?;
+        let mut starts = Vec::with_capacity(plan.steps.len());
         for step in &plan.steps {
+            starts.push(frame.len());
             match step {
                 Paint::Sprite(s) => {
                     let picture = interface(textures, s.source)?;
@@ -158,9 +183,10 @@ impl Composition {
                 Paint::UpperLayers => {
                     draw_render_elements(&mut frame, scale, &clients.above, &damage.output)?;
                 }
-                Paint::Frost { bounds, live } => {
-                    let content = live.then(|| clients.content(layout.revision));
-                    frame.frost(*bounds, crate::scene::SURFACE, content)?;
+                Paint::Frost(glass) => {
+                    let shown = panes.iter().find(|(pane, _)| *pane == glass.pane);
+                    let below = starts[glass.below];
+                    frame.frost(glass, &damage.output, below, shown.map(|(_, shown)| *shown))?;
                 }
                 Paint::Opening(launch) => {
                     let size = launch.card.size;

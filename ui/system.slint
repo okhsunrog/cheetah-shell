@@ -116,7 +116,8 @@ export component PowerButton inherits Rectangle {
 export component NoticeCard inherits Rectangle {
     in property <Notice> item;
     in property <bool> floating;
-    background: #233940; border-radius: 21px;
+    // A floating one lies on glass.
+    background: root.floating ? transparent : #233940; border-radius: 21px;
     border-width: root.floating ? 1px : 0; border-color: #455e62;
     Image { x: 15px; y: 12px; width: 16px; height: 16px;
         source: @image-url("icons/material/social_notifications.svg"); colorize: item.urgent ? #ffb5ab : #acebd6; }

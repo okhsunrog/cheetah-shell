@@ -49,17 +49,75 @@ pub enum Paint {
         bounds: Rect,
         sample: Option<Rect>,
     },
-    /// Glass over everything below. When it covers all of that, what is below
-    /// is no longer drawn, and the glass keeps the last picture. A renderer
-    /// that cannot blur paints the surface colour.
-    Frost {
-        bounds: Rect,
-        live: bool,
-    },
+    Frost(Glass),
 }
 
-/// `Theme.surface` in look/theme.slint, the tint of the glass.
-pub const SURFACE: [f32; 4] = [21. / 255., 37. / 255., 44. / 255., 1.];
+/// Frosted glass. A renderer that cannot blur paints the tint.
+#[derive(Clone, Copy)]
+#[cfg_attr(not(feature = "phone"), allow(dead_code))]
+pub struct Glass {
+    pub pane: Pane,
+    pub bounds: Rect,
+    /// Of the corners. The lower ones are square if `foot`.
+    pub radius: i32,
+    pub foot: bool,
+    pub tint: [f32; 4],
+    /// How many of the plan's first steps one sees through it.
+    pub below: usize,
+    /// If not, what is below is no longer drawn, and the glass keeps the
+    /// picture it had.
+    pub live: bool,
+}
+
+/// Each has a blurred picture of its own.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Pane {
+    Drawer,
+    Shade,
+    Banner,
+}
+
+impl Glass {
+    /// The glass without the bands that its corners round, and those bands.
+    pub fn bands(&self) -> (Rect, [Rect; 2]) {
+        let Rectangle { loc, size } = self.bounds;
+        let r = self.radius.min(size.h / 2).max(0);
+        let low = if self.foot { 0 } else { r };
+        (
+            rect(loc.x, loc.y + r, size.w, size.h - r - low),
+            [
+                rect(loc.x, loc.y, size.w, r),
+                rect(loc.x, loc.y + size.h - low, size.w, low),
+            ],
+        )
+    }
+
+    /// The glass as rows of rectangles, for a renderer that has no corners.
+    pub fn rows(&self) -> Vec<Rect> {
+        let (middle, bands) = self.bands();
+        let mut rows = vec![middle];
+        for (band, down) in bands.into_iter().zip([false, true]) {
+            let r = band.size.h;
+            for i in 0..r {
+                let y = f64::from(if down { i } else { r - 1 - i }) + 0.5;
+                let inset = (f64::from(r) - (f64::from(r * r) - y * y).sqrt()).round() as i32;
+                rows.push(rect(
+                    band.loc.x + inset,
+                    band.loc.y + i,
+                    band.size.w - 2 * inset,
+                    1,
+                ));
+            }
+        }
+        rows
+    }
+}
+
+/// Tints: `Theme.surface` in look/theme.slint, and what the drawer and the
+/// banner were painted with before they became glass.
+const SHADE: [f32; 4] = [21. / 255., 37. / 255., 44. / 255., 1.];
+const DRAWER: [f32; 4] = [25. / 255., 52. / 255., 56. / 255., 1.];
+const BANNER: [f32; 4] = [35. / 255., 57. / 255., 64. / 255., 1.];
 
 /// The only shell configurations which permit a partial repaint.
 #[derive(Clone, Copy)]
@@ -169,9 +227,13 @@ impl Plan {
             }
         }
         use crate::policy::Plane;
+        let mut wallpaper = 0;
         for plane in layout.policy.planes() {
             match plane {
-                Plane::Background => plan.background(layout, home, blur),
+                Plane::Background => {
+                    plan.background(layout, home, blur);
+                    wallpaper = plan.steps.len();
+                }
                 Plane::LowerLayers => plan.steps.push(Paint::LowerLayers),
                 Plane::Applications => plan.steps.push(Paint::Windows),
                 Plane::Settings => plan.settings(layout),
@@ -179,13 +241,20 @@ impl Plan {
                 Plane::Drawer => {
                     if layout.drawer.size.h > 0 {
                         let dst = layout.drawer;
-                        plan.blit(
-                            rect(0, a.top, a.pw, dst.size.h),
-                            dst,
-                            1.,
-                            Clip::Output,
-                            Some(opaque),
-                        );
+                        let mut bounds = dst;
+                        bounds.size.h += layout.raised;
+                        // Not the cards: they move, and a picture of the
+                        // wallpaper serves the whole gesture.
+                        plan.steps.push(Paint::Frost(Glass {
+                            pane: Pane::Drawer,
+                            bounds,
+                            radius: (16. * a.scale).round() as i32,
+                            foot: true,
+                            tint: DRAWER,
+                            below: wallpaper,
+                            live: true,
+                        }));
+                        plan.sprite(rect(0, a.top, a.pw, dst.size.h), dst, 1., Clip::Output);
                         if layout.raised > 0 {
                             let src = rect(0, (294. * a.scale).round() as i32, a.pw, layout.raised);
                             let raised =
@@ -397,10 +466,15 @@ impl Plan {
         }
         let shown = f.shade.size.h;
         if shown > 0 {
-            self.steps.push(Paint::Frost {
+            self.steps.push(Paint::Frost(Glass {
+                pane: Pane::Shade,
                 bounds: f.shade,
+                radius: 0,
+                foot: true,
+                tint: SHADE,
+                below: self.steps.len(),
                 live: f.shade_position < 1.,
-            });
+            }));
             self.sprite(
                 rect(a.shade_x, a.shade_y, a.pw, shown),
                 f.shade,
@@ -515,6 +589,17 @@ impl Plan {
                     continue;
                 }
             };
+            if let Layer::Banner(..) = layer {
+                self.steps.push(Paint::Frost(Glass {
+                    pane: Pane::Banner,
+                    bounds: dst,
+                    radius: px(21.),
+                    foot: false,
+                    tint: BANNER,
+                    below: self.steps.len(),
+                    live: true,
+                }));
+            }
             self.sprite(
                 rect(base + px(x), px(298.), dst.size.w, dst.size.h),
                 dst,
@@ -522,6 +607,52 @@ impl Plan {
                 Clip::Output,
             );
         }
+    }
+
+    #[cfg(feature = "phone")]
+    /// Whether windows are among the first `end` steps.
+    pub fn shows_clients(&self, end: usize) -> bool {
+        self.steps[..end].iter().any(|step| {
+            matches!(
+                step,
+                Paint::LowerLayers | Paint::Windows | Paint::UpperLayers
+            )
+        })
+    }
+
+    #[cfg(feature = "phone")]
+    /// Changes whenever the first `end` steps paint something else, given the
+    /// same textures and windows.
+    pub fn fingerprint(&self, end: usize) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hash = DefaultHasher::new();
+        let area = |r: Rect| (r.loc.x, r.loc.y, r.size.w, r.size.h);
+        for (index, step) in self.steps[..end].iter().enumerate() {
+            index.hash(&mut hash);
+            match step {
+                Paint::Sprite(s) => {
+                    (0, area(s.source), area(s.dest), s.alpha.to_bits()).hash(&mut hash);
+                }
+                Paint::Solid(dst, rgba) => (1, area(*dst), rgba.map(f32::to_bits)).hash(&mut hash),
+                Paint::Backdrop(alpha) => (2, alpha.to_bits()).hash(&mut hash),
+                Paint::Mask {
+                    bounds,
+                    radius,
+                    alpha,
+                    ..
+                } => (3, area(*bounds), radius, alpha.to_bits()).hash(&mut hash),
+                Paint::LowerLayers => 4.hash(&mut hash),
+                Paint::Windows => 5.hash(&mut hash),
+                Paint::UpperLayers => 6.hash(&mut hash),
+                Paint::Opening(launch) => {
+                    let look = [launch.alpha, launch.corner, launch.badge].map(f32::to_bits);
+                    (7, area(launch.card), look).hash(&mut hash);
+                }
+                Paint::Handle { bounds, .. } => (8, area(*bounds)).hash(&mut hash),
+                Paint::Frost(glass) => (9, area(glass.bounds)).hash(&mut hash),
+            }
+        }
+        hash.finish()
     }
 }
 

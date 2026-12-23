@@ -194,9 +194,13 @@ impl Composition {
                 Paint::UpperLayers => {
                     draw_render_elements(&mut frame, scale, &clients.above, &damage.output)?;
                 }
-                Paint::Frost { bounds: dst, .. } => {
-                    let local = local_damage(&damage.output, *dst);
-                    frame.draw_solid(*dst, &local, Color32F::from(crate::scene::SURFACE))?;
+                Paint::Frost(glass) => {
+                    for row in glass.rows() {
+                        let local = local_damage(&damage.output, row);
+                        if !local.is_empty() {
+                            frame.draw_solid(row, &local, Color32F::from(glass.tint))?;
+                        }
+                    }
                 }
                 Paint::Opening(launch) => self.effects.opening(&mut frame, *launch)?,
                 Paint::Handle { bounds, .. } => {

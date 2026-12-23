@@ -113,16 +113,19 @@ screen's range. `wp_color_representation_v1` would replace the guess.
 
 ## Glass
 
-The shade is frosted glass over whatever is behind it. The scene below it is drawn a
-second time into a picture an eighth of the screen's size. That is halved twice and
-doubled again with the dual filter of Bjørge, "Bandwidth-efficient rendering", made for
-Mali. The last small pass also adds the tint. The screen's own pass is not
-interrupted: it draws one more textured quad.
+The shade, the drawer and banners are frosted glass over what is behind them. The scene
+below a pane is drawn a second time into a picture an eighth of the screen's size. That
+is halved twice and doubled again with the dual filter of Bjørge, "Bandwidth-efficient
+rendering", made for Mali. The last small pass also adds the tint and holds bright
+pictures back, so that light text stays readable. The screen's own pass is not
+interrupted: it draws one more textured quad, and blended bands for rounded corners.
 
-The blur runs again only when a client commits, the shell repaints or something below
-moves. While a finger pulls the shade over a resting page it runs once. Windows under a
-shade that is fully open are no longer drawn, and the glass keeps its last picture.
-GLES has no blur and paints the plain colour.
+Each pane has a picture of its own, so glass can lie on glass. The blur runs again only
+when something behind the pane changes: a client commits, the shell repaints or a quad
+below moves. While a finger pulls the shade over a resting page it runs once. The drawer
+shows the wallpaper but not the cards, which move in every gesture. Windows under a
+shade that is fully open are no longer drawn, and the glass keeps its last picture. GLES
+has no blur and paints the plain tint.
 
 A finger pulls the shade over Chromium at 120 Hz, 729 refreshes, 23 December 2026:
 
@@ -131,6 +134,9 @@ A finger pulls the shade over Chromium at 120 Hz, 729 refreshes, 23 December 202
 | GPU at 848 MHz, median, ms per frame | 0.40 | 0.55 |
 | Memory, GPU, CPU and `VDD_INT`, mW | 457–473 | 518 |
 | Frames | 721–722 | 722 |
+
+The drawer costs the same as before, 435–437 mW while a finger pulls it. The Overview
+gesture takes 476–479 mW instead of 437–441, for the shelf.
 
 A first version began at a quarter of the size, blurred every frame and tinted on the
 screen. It took 0.92 ms and 595–609 mW.
@@ -298,8 +304,7 @@ GLES column names no compositor or scene, so they predict nothing here.
 
 ## Next steps
 
-1. The drawer and banners could be glass too.
-2. `wp_color_representation_v1` for video, and mapping of high dynamic range.
+1. `wp_color_representation_v1` for video, and mapping of high dynamic range.
 
 ## Side finding
 

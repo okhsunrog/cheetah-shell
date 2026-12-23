@@ -32,11 +32,12 @@ export component AppDrawer inherits Rectangle {
     callback search(string);
     callback launch(AppTile, length, length, length);
     callback turn(int);
-    border-radius: 16px; background: #193438; clip: true;
+    // The compositor lays frosted glass under the sheet.
+    border-radius: 16px; clip: true;
     private property <length> margin: Theme.page-margin;
     shelf := Rectangle {
         x: 0; y: 0; width: root.width; height: root.shelf-height;
-        background: #204345;
+        background: #ffffff0b;
         Rectangle { y: 9px; width: 35px; height: 4px; border-radius: 2px; background: #acd0c5; }
         TouchArea {
             x: 0; y: 0; width: parent.width; height: 22px;
@@ -53,7 +54,7 @@ export component AppDrawer inherits Rectangle {
     Text { x: root.margin; y: shelf.height + 8px; text: @tr("All apps"); color: #eef6ee; font-size: 22px; font-weight: 600; }
     search-box := Rectangle {
         x: root.margin; y: shelf.height + 48px; width: parent.width - 2*root.margin; height: 44px;
-        border-radius: 22px; background: #102b30; border-width: 1px; border-color: #95cec24d;
+        border-radius: 22px; background: #0a2226b0; border-width: 1px; border-color: #95cec24d;
         Text { x: 15px; text: "⌕"; color: #ddf5ea; font-size: 25px; }
         input := TextInput { x: 44px; width: parent.width - 58px; height: parent.height;
             vertical-alignment: center; color: white; font-size: 15px; text <=> root.query;
