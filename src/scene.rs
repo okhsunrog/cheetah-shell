@@ -49,7 +49,17 @@ pub enum Paint {
         bounds: Rect,
         sample: Option<Rect>,
     },
+    /// Glass over everything below. When it covers all of that, what is below
+    /// is no longer drawn, and the glass keeps the last picture. A renderer
+    /// that cannot blur paints the surface colour.
+    Frost {
+        bounds: Rect,
+        live: bool,
+    },
 }
+
+/// `Theme.surface` in look/theme.slint, the tint of the glass.
+pub const SURFACE: [f32; 4] = [21. / 255., 37. / 255., 44. / 255., 1.];
 
 /// The only shell configurations which permit a partial repaint.
 #[derive(Clone, Copy)]
@@ -387,12 +397,15 @@ impl Plan {
         }
         let shown = f.shade.size.h;
         if shown > 0 {
-            self.blit(
+            self.steps.push(Paint::Frost {
+                bounds: f.shade,
+                live: f.shade_position < 1.,
+            });
+            self.sprite(
                 rect(a.shade_x, a.shade_y, a.pw, shown),
                 f.shade,
                 1.,
                 Clip::Output,
-                Some(Rectangle::from_size(f.shade.size)),
             );
         }
         if shown > 0 || f.preview {

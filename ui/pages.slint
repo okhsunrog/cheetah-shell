@@ -100,7 +100,8 @@ export component ShadePage inherits Rectangle {
     in property <bool> beside-camera; callback toggle-bar();
     in property <bool> rotation-locked; callback toggle-rotation();
     callback toggle-wifi(); callback toggle-sound(); callback close();
-    background: Theme.surface;
+    // The compositor lays frosted glass under the page.
+    background: transparent;
     property <length> pad: Theme.page-margin;
     property <bool> compact: root.height < 500px;
     Text { x: root.pad; y: 14px; text: root.clock; color: Theme.on-surface; font-size: root.compact ? 32px : 48px; }

@@ -29,8 +29,9 @@ use smithay::{
     },
 };
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque, hash_map::DefaultHasher},
     fmt,
+    hash::{Hash, Hasher},
     marker::PhantomData,
     os::fd::{AsFd, OwnedFd},
     sync::{Arc, Mutex},
@@ -89,6 +90,10 @@ pub struct VulkanRenderer {
     targets: HashMap<WeakDmabuf, Texture>,
     /// Fences the next submission waits for.
     waits: Vec<OwnedFd>,
+    /// Pictures of the screen at 1/8, 1/16, … of its size, for blurs.
+    levels: Vec<Texture>,
+    /// What the first of them shows, blurred.
+    blurred: Option<(Transform, u64)>,
     debug: DebugFlags,
     /// Frames to time, and how long the GPU took for the last ones.
     pub measure: Option<u64>,
@@ -127,6 +132,8 @@ impl VulkanRenderer {
             sampled: HashMap::new(),
             targets: HashMap::new(),
             waits: Vec::new(),
+            levels: Vec::new(),
+            blurred: None,
             debug: DebugFlags::empty(),
             measure: None,
             measured: VecDeque::new(),
@@ -221,57 +228,38 @@ impl VulkanRenderer {
             .any(|t| Arc::ptr_eq(&t.0, &texture.0))
     }
 
-    /// Draws `ops` into `target`. Returns the end of the submission.
-    fn submit(&mut self, target: &Texture, ops: Vec<Op>) -> anyhow::Result<SyncPoint> {
+    /// The pictures for a blur under `size` pixels of `format`.
+    fn levels(&mut self, size: Size<i32, Buffer>, code: Fourcc) -> anyhow::Result<Vec<Texture>> {
+        let first = Size::from(((size.w / 8).max(1), (size.h / 8).max(1)));
+        if self
+            .levels
+            .first()
+            .is_none_or(|t| t.0.size != first || t.0.code != code)
+        {
+            self.blurred = None;
+            self.levels = (0..LEVELS)
+                .map(|i| {
+                    let size = Size::from(((first.w >> i).max(1), (first.h >> i).max(1)));
+                    Texture::target(&self.dev, code, size)
+                })
+                .collect::<anyhow::Result<_>>()?;
+        }
+        Ok(self.levels.clone())
+    }
+
+    /// Runs the passes one after the other. Returns the end of the submission.
+    fn submit(&mut self, passes: Vec<Pass>) -> anyhow::Result<SyncPoint> {
         let index = self.flight()?;
         let dev = self.dev.clone();
-        let size = target.size();
-        let (w, h) = (size.w as f32, size.h as f32);
-
-        // Only the tiles under the drawing are read and written.
-        let area = ops.iter().fold(None, |all: Option<[f32; 4]>, op| {
-            let [x, y, rw, rh] = op.push.rect;
-            let new = [x, y, x + rw, y + rh];
-            Some(all.map_or(new, |all| {
-                [
-                    all[0].min(new[0]),
-                    all[1].min(new[1]),
-                    all[2].max(new[2]),
-                    all[3].max(new[3]),
-                ]
-            }))
-        });
-        let area = area.map(|[x0, y0, x1, y1]| {
-            [
-                x0.clamp(0., w),
-                y0.clamp(0., h),
-                x1.clamp(0., w),
-                y1.clamp(0., h),
-            ]
-        });
-
-        let mut ops = ops;
-        let mut load = vk::AttachmentLoadOp::LOAD;
-        let mut clear = [0.; 4];
-        if let (Some(first), Some(area)) = (ops.first(), area) {
-            let [x, y, rw, rh] = first.push.rect;
-            let covers = x <= area[0] && y <= area[1] && x + rw >= area[2] && y + rh >= area[3];
-            if covers && !first.blend && first.program == Program::Solid {
-                load = vk::AttachmentLoadOp::CLEAR;
-                clear = first.push.color;
-                ops.remove(0);
-            } else if covers
-                && !first.blend
-                && matches!(first.program, Program::Texture | Program::Video)
-            {
-                load = vk::AttachmentLoadOp::DONT_CARE;
-            }
-        }
 
         // What clients and GLES still write has to be finished first.
         let mut seen = HashSet::new();
         let mut textures: Vec<Texture> = Vec::new();
-        for texture in ops.iter().filter_map(|op| op.texture.as_ref()) {
+        for texture in passes
+            .iter()
+            .flat_map(|p| &p.ops)
+            .filter_map(|op| op.texture.as_ref())
+        {
             if seen.insert(Arc::as_ptr(&texture.0)) {
                 textures.push(texture.clone());
             }
@@ -303,7 +291,6 @@ impl VulkanRenderer {
 
         let cmd = flight.cmd;
         let vk_dev = &dev.handle;
-        let foreign = vk::QUEUE_FAMILY_FOREIGN_EXT;
         // SAFETY: the flight is idle, so its command buffer and fence are ours.
         // The flight keeps every object that the commands name until the fence
         // signals. Layouts follow the order of recording, which is the order
@@ -325,150 +312,17 @@ impl VulkanRenderer {
                     0,
                 );
             }
-            let mut before = Vec::new();
-            let mut after = Vec::new();
-            for texture in &textures {
-                let sample = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
-                if texture.0.dmabuf.is_some() {
-                    let shared = vk::ImageLayout::GENERAL;
-                    let color = texture.0.video.as_ref().map(|v| v.image);
-                    for image in std::iter::once(texture.0.image).chain(color) {
-                        before.push(
-                            texture
-                                .barrier(shared, sample)
-                                .image(image)
-                                .src_queue_family_index(foreign)
-                                .dst_queue_family_index(dev.family),
-                        );
-                        after.push(
-                            texture
-                                .barrier(sample, shared)
-                                .image(image)
-                                .src_queue_family_index(dev.family)
-                                .dst_queue_family_index(foreign),
-                        );
-                    }
-                } else {
-                    let read = texture.sampled();
-                    let old = texture.move_to(read);
-                    if old != read {
-                        before.push(texture.barrier(old, read));
-                    }
+            let (mut before, mut after) = (Vec::new(), Vec::new());
+            for texture in textures.iter().filter(|t| t.0.dmabuf.is_some()) {
+                let (shared, sample) = (vk::ImageLayout::GENERAL, texture.sampled());
+                let color = texture.0.video.as_ref().map(|v| v.image);
+                for image in std::iter::once(texture.0.image).chain(color) {
+                    before.push(acquire(&dev, texture.barrier(shared, sample).image(image)));
+                    after.push(release(&dev, texture.barrier(sample, shared).image(image)));
                 }
             }
-            let paint = vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
-            let whole = area == Some([0., 0., w, h]) && load != vk::AttachmentLoadOp::LOAD;
-            let old = target.move_to(if target.0.dmabuf.is_some() {
-                vk::ImageLayout::GENERAL
-            } else {
-                paint
-            });
-            let from = if whole {
-                vk::ImageLayout::UNDEFINED
-            } else {
-                old
-            };
-            let mut enter = target.barrier(from, paint);
-            if target.0.dmabuf.is_some() {
-                if !whole {
-                    enter = enter
-                        .src_queue_family_index(foreign)
-                        .dst_queue_family_index(dev.family);
-                }
-                after.push(
-                    target
-                        .barrier(paint, vk::ImageLayout::GENERAL)
-                        .src_queue_family_index(dev.family)
-                        .dst_queue_family_index(foreign),
-                );
-            }
-            before.push(enter);
-            barriers(vk_dev, cmd, &before);
-
-            if let Some([x0, y0, x1, y1]) = area
-                && x1 > x0
-                && y1 > y0
-            {
-                let color = [vk::RenderingAttachmentInfo::default()
-                    .image_view(target.0.target.context("not a render target")?)
-                    .image_layout(paint)
-                    .load_op(load)
-                    .store_op(vk::AttachmentStoreOp::STORE)
-                    .clear_value(vk::ClearValue {
-                        color: vk::ClearColorValue { float32: clear },
-                    })];
-                let scissor = vk::Rect2D {
-                    offset: vk::Offset2D {
-                        x: x0 as i32,
-                        y: y0 as i32,
-                    },
-                    extent: vk::Extent2D {
-                        width: (x1 - x0) as u32,
-                        height: (y1 - y0) as u32,
-                    },
-                };
-                vk_dev.cmd_begin_rendering(
-                    cmd,
-                    &vk::RenderingInfo::default()
-                        .render_area(scissor)
-                        .layer_count(1)
-                        .color_attachments(&color),
-                );
-                let viewport = vk::Viewport {
-                    width: w,
-                    height: h,
-                    max_depth: 1.,
-                    ..Default::default()
-                };
-                vk_dev.cmd_set_viewport(cmd, 0, &[viewport]);
-                vk_dev.cmd_set_scissor(cmd, 0, &[scissor]);
-                let (mut pipeline, mut view) = (vk::Pipeline::null(), vk::ImageView::null());
-                for op in &ops {
-                    let wanted =
-                        dev.pipelines
-                            .get(vk_dev, op.program, op.blend, target.0.format)?;
-                    if wanted != pipeline {
-                        pipeline = wanted;
-                        vk_dev.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, pipeline);
-                    }
-                    if let Some(texture) = &op.texture
-                        && texture.0.view != view
-                    {
-                        view = texture.0.view;
-                        let color = texture.0.video.as_ref().map(|v| v.view);
-                        let images = [Some(view), color].map(|view| {
-                            [vk::DescriptorImageInfo {
-                                sampler: dev.pipelines.linear,
-                                image_view: view.unwrap_or_default(),
-                                image_layout: texture.sampled(),
-                            }]
-                        });
-                        let write = |binding: usize| {
-                            vk::WriteDescriptorSet::default()
-                                .dst_binding(binding as u32)
-                                .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
-                                .image_info(&images[binding])
-                        };
-                        let writes = [write(0), write(1)];
-                        dev.push.cmd_push_descriptor_set(
-                            cmd,
-                            vk::PipelineBindPoint::GRAPHICS,
-                            dev.pipelines.layout,
-                            0,
-                            &writes[..1 + usize::from(color.is_some())],
-                        );
-                    }
-                    dev.pipelines.push(
-                        vk_dev,
-                        cmd,
-                        &Push {
-                            target: [w, h],
-                            ..op.push
-                        },
-                    );
-                    vk_dev.cmd_draw(cmd, 4, 1, 0, 0);
-                }
-                vk_dev.cmd_end_rendering(cmd);
+            for pass in &passes {
+                pass.record(&dev, cmd, std::mem::take(&mut before), &mut after)?;
             }
             barriers(vk_dev, cmd, &after);
             if flight.tag.is_some() {
@@ -497,7 +351,7 @@ impl VulkanRenderer {
             flight.busy = true;
             dev.export_semaphore(flight.signal)?
         };
-        textures.push(target.clone());
+        textures.extend(passes.into_iter().map(|p| p.target));
         flight.textures = textures;
         for dmabuf in read {
             for plane in dmabuf.handles() {
@@ -506,6 +360,232 @@ impl VulkanRenderer {
             }
         }
         Ok(SyncPoint::from(SyncFile(fence)))
+    }
+}
+
+/// How much of the glass is its own colour and how much is the picture behind it.
+/// Light text stays readable over a white page.
+const TINT: f32 = 0.8;
+const PICTURE: f32 = 0.24;
+const COLOURFUL: f32 = 1.6;
+
+/// How often a blur halves the picture, counting from an eighth of the screen.
+/// So small, a quad samples a few of the pixels it stands for. The blur hides
+/// that.
+const LEVELS: usize = 3;
+
+/// One render pass.
+struct Pass {
+    target: Texture,
+    ops: Vec<Op>,
+    /// Size of the space that the quads are placed in. It fills the target.
+    space: (f32, f32),
+}
+
+type Barrier = vk::ImageMemoryBarrier2<'static>;
+
+/// The image comes from another API or device.
+fn acquire(dev: &Device, barrier: Barrier) -> Barrier {
+    barrier
+        .src_queue_family_index(vk::QUEUE_FAMILY_FOREIGN_EXT)
+        .dst_queue_family_index(dev.family)
+}
+
+fn release(dev: &Device, barrier: Barrier) -> Barrier {
+    barrier
+        .src_queue_family_index(dev.family)
+        .dst_queue_family_index(vk::QUEUE_FAMILY_FOREIGN_EXT)
+}
+
+impl Pass {
+    /// SAFETY: `cmd` is recording outside a render pass, and what this pass
+    /// names lives until it has run.
+    unsafe fn record(
+        &self,
+        dev: &Device,
+        cmd: vk::CommandBuffer,
+        mut before: Vec<Barrier>,
+        after: &mut Vec<Barrier>,
+    ) -> anyhow::Result<()> {
+        let vk_dev = &dev.handle;
+        let target = &self.target;
+        let (w, h) = self.space;
+
+        // Only the tiles under the drawing are read and written.
+        let area = self.ops.iter().fold(None, |all: Option<[f32; 4]>, op| {
+            let [x, y, rw, rh] = op.push.rect;
+            let new = [x, y, x + rw, y + rh];
+            Some(all.map_or(new, |all| {
+                [
+                    all[0].min(new[0]),
+                    all[1].min(new[1]),
+                    all[2].max(new[2]),
+                    all[3].max(new[3]),
+                ]
+            }))
+        });
+        let area = area.map(|[x0, y0, x1, y1]| {
+            [
+                x0.clamp(0., w),
+                y0.clamp(0., h),
+                x1.clamp(0., w),
+                y1.clamp(0., h),
+            ]
+        });
+
+        let mut ops = self.ops.as_slice();
+        let mut load = vk::AttachmentLoadOp::LOAD;
+        let mut clear = [0.; 4];
+        if let (Some(first), Some(area)) = (ops.first(), area) {
+            let [x, y, rw, rh] = first.push.rect;
+            let covers = x <= area[0] && y <= area[1] && x + rw >= area[2] && y + rh >= area[3];
+            if covers && !first.blend {
+                match first.program {
+                    Program::Solid => {
+                        load = vk::AttachmentLoadOp::CLEAR;
+                        clear = first.push.color;
+                        ops = &ops[1..];
+                    }
+                    Program::Texture
+                    | Program::Video
+                    | Program::Shrink
+                    | Program::Grow
+                    | Program::Glass => {
+                        load = vk::AttachmentLoadOp::DONT_CARE;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let mut seen = HashSet::new();
+        for texture in ops.iter().filter_map(|op| op.texture.as_ref()) {
+            if texture.0.dmabuf.is_none() && seen.insert(Arc::as_ptr(&texture.0)) {
+                let read = texture.sampled();
+                let old = texture.move_to(read);
+                if old != read {
+                    before.push(texture.barrier(old, read));
+                }
+            }
+        }
+        let paint = vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
+        let whole = area == Some([0., 0., w, h]) && load != vk::AttachmentLoadOp::LOAD;
+        let old = target.move_to(if target.0.dmabuf.is_some() {
+            vk::ImageLayout::GENERAL
+        } else {
+            paint
+        });
+        let from = if whole {
+            vk::ImageLayout::UNDEFINED
+        } else {
+            old
+        };
+        let mut enter = target.barrier(from, paint);
+        if target.0.dmabuf.is_some() {
+            if !whole {
+                enter = acquire(dev, enter);
+            }
+            after.push(release(
+                dev,
+                target.barrier(paint, vk::ImageLayout::GENERAL),
+            ));
+        } else if whole {
+            // The last pass may still read what this one replaces.
+            enter.src_stage_mask = vk::PipelineStageFlags2::FRAGMENT_SHADER
+                | vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT;
+        }
+        before.push(enter);
+        barriers(vk_dev, cmd, &before);
+
+        let Some([x0, y0, x1, y1]) = area.filter(|[x0, y0, x1, y1]| x1 > x0 && y1 > y0) else {
+            return Ok(());
+        };
+        let size = target.size();
+        let (tw, th) = (size.w as f32, size.h as f32);
+        let (sx, sy) = (tw / w, th / h);
+        let color = [vk::RenderingAttachmentInfo::default()
+            .image_view(target.0.target.context("not a render target")?)
+            .image_layout(paint)
+            .load_op(load)
+            .store_op(vk::AttachmentStoreOp::STORE)
+            .clear_value(vk::ClearValue {
+                color: vk::ClearColorValue { float32: clear },
+            })];
+        let (x0, y0) = ((x0 * sx).floor(), (y0 * sy).floor());
+        let (x1, y1) = ((x1 * sx).ceil().min(tw), (y1 * sy).ceil().min(th));
+        let scissor = vk::Rect2D {
+            offset: vk::Offset2D {
+                x: x0 as i32,
+                y: y0 as i32,
+            },
+            extent: vk::Extent2D {
+                width: (x1 - x0) as u32,
+                height: (y1 - y0) as u32,
+            },
+        };
+        let viewport = vk::Viewport {
+            width: tw,
+            height: th,
+            max_depth: 1.,
+            ..Default::default()
+        };
+        // SAFETY: as for this function.
+        unsafe {
+            vk_dev.cmd_begin_rendering(
+                cmd,
+                &vk::RenderingInfo::default()
+                    .render_area(scissor)
+                    .layer_count(1)
+                    .color_attachments(&color),
+            );
+            vk_dev.cmd_set_viewport(cmd, 0, &[viewport]);
+            vk_dev.cmd_set_scissor(cmd, 0, &[scissor]);
+            let (mut pipeline, mut view) = (vk::Pipeline::null(), vk::ImageView::null());
+            for op in ops {
+                let wanted = dev
+                    .pipelines
+                    .get(vk_dev, op.program, op.blend, target.0.format)?;
+                if wanted != pipeline {
+                    pipeline = wanted;
+                    vk_dev.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, pipeline);
+                }
+                if let Some(texture) = &op.texture
+                    && texture.0.view != view
+                {
+                    view = texture.0.view;
+                    let color = texture.0.video.as_ref().map(|v| v.view);
+                    let images = [Some(view), color].map(|view| {
+                        [vk::DescriptorImageInfo {
+                            sampler: dev.pipelines.linear,
+                            image_view: view.unwrap_or_default(),
+                            image_layout: texture.sampled(),
+                        }]
+                    });
+                    let write = |binding: usize| {
+                        vk::WriteDescriptorSet::default()
+                            .dst_binding(binding as u32)
+                            .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                            .image_info(&images[binding])
+                    };
+                    let writes = [write(0), write(1)];
+                    dev.push.cmd_push_descriptor_set(
+                        cmd,
+                        vk::PipelineBindPoint::GRAPHICS,
+                        dev.pipelines.layout,
+                        0,
+                        &writes[..1 + usize::from(color.is_some())],
+                    );
+                }
+                let push = Push {
+                    target: [w, h],
+                    ..op.push
+                };
+                dev.pipelines.push(vk_dev, cmd, &push);
+                vk_dev.cmd_draw(cmd, 4, 1, 0, 0);
+            }
+            vk_dev.cmd_end_rendering(cmd);
+        }
+        Ok(())
     }
 }
 
@@ -579,6 +659,7 @@ impl Texture {
 }
 
 /// One quad of a frame.
+#[derive(Clone)]
 struct Op {
     program: Program,
     blend: bool,
@@ -718,6 +799,8 @@ pub struct VulkanFrame<'frame, 'buffer> {
     transform: Transform,
     placement: Placement,
     ops: Vec<Op>,
+    /// How many quads the glass has to blur, and its colour.
+    frost: Option<(usize, [f32; 4])>,
 }
 
 impl VulkanFrame<'_, '_> {
@@ -803,6 +886,101 @@ impl VulkanFrame<'_, '_> {
             y_inverted: texture.0.y_inverted,
         };
         self.quad(program, false, dst, Some((Some(texture), map)), push);
+    }
+
+    /// Glass in front of everything drawn so far, one for each frame. `content`
+    /// changes with the contents of the textures drawn. Without it, the glass
+    /// keeps the picture it had, provided there is one.
+    pub fn frost(&mut self, dst: Rect, tint: [f32; 4], content: Option<u64>) -> Result<()> {
+        if dst.is_empty() {
+            return Ok(());
+        }
+        let size = self.target.0.size();
+        let levels = self.renderer.levels(size, self.target.0.0.code)?;
+        let [x, y, w, h] = self.place(dst);
+        let (sw, sh) = (size.w as f32, size.h as f32);
+        let stale = match (content, self.renderer.blurred) {
+            (None, Some((transform, _))) => transform != self.transform,
+            _ => true,
+        };
+        if stale {
+            let mut hash = DefaultHasher::new();
+            content.hash(&mut hash);
+            for op in &self.ops {
+                (op.program, op.blend, op.push.bytes()).hash(&mut hash);
+                op.texture
+                    .as_ref()
+                    .map(|t| Arc::as_ptr(&t.0))
+                    .hash(&mut hash);
+            }
+            // While a finger pulls the glass, what is behind it mostly rests.
+            let shown = Some((self.transform, hash.finish()));
+            if self.renderer.blurred != shown {
+                self.renderer.blurred = shown;
+                self.frost = Some((self.ops.len(), tint));
+            }
+        }
+        self.ops.push(Op {
+            program: Program::Frost,
+            blend: false,
+            texture: Some(levels[0].clone()),
+            push: Push {
+                rect: [x, y, w, h],
+                uv: [x / sw, y / sh, w / sw, 0.],
+                uv_y: [0., h / sh],
+                ..Default::default()
+            },
+        });
+        Ok(())
+    }
+
+    /// The passes that blur what the first `below` quads draw. The scene is
+    /// drawn a second time, small: to take it from the screen's own pass would
+    /// send all its tiles to memory and back.
+    fn blur(&self, below: usize, tint: [f32; 4]) -> Vec<Pass> {
+        let levels = &self.renderer.levels;
+        let size = self.target.0.size();
+        let space = (size.w as f32, size.h as f32);
+        // The handle reads the tile and lies above the glass anyway.
+        let scene = self.ops[..below]
+            .iter()
+            .filter(|op| op.program != Program::Handle)
+            .cloned()
+            .collect();
+        let mut passes = vec![Pass {
+            target: levels[0].clone(),
+            ops: scene,
+            space,
+        }];
+        let mut step = |program, from: usize, to: usize| {
+            let source = &levels[from];
+            let (w, h) = source.dimensions();
+            passes.push(Pass {
+                target: levels[to].clone(),
+                ops: vec![Op {
+                    program,
+                    blend: false,
+                    texture: Some(source.clone()),
+                    push: Push {
+                        rect: [0., 0., space.0, space.1],
+                        uv: [0., 0., 1., 0.],
+                        uv_y: [0., 1.],
+                        a: [0.5 / w as f32, 0.5 / h as f32, PICTURE, COLOURFUL],
+                        color: [tint[0], tint[1], tint[2], TINT],
+                        ..Default::default()
+                    },
+                }],
+                space,
+            });
+        };
+        for level in 1..LEVELS {
+            step(Program::Shrink, level - 1, level);
+        }
+        for level in (2..LEVELS).rev() {
+            step(Program::Grow, level, level - 1);
+        }
+        step(Program::Glass, 1, 0);
+        passes
     }
 
     /// The pill at the bottom, shaded by what is under it.
@@ -926,7 +1104,17 @@ impl Frame for VulkanFrame<'_, '_> {
     }
 
     fn finish(self) -> Result<SyncPoint> {
-        Ok(self.renderer.submit(&self.target.0, self.ops)?)
+        let mut passes = match self.frost {
+            Some((below, tint)) => self.blur(below, tint),
+            None => Vec::new(),
+        };
+        let size = self.target.0.size();
+        passes.push(Pass {
+            target: self.target.0.clone(),
+            ops: self.ops,
+            space: (size.w as f32, size.h as f32),
+        });
+        Ok(self.renderer.submit(passes)?)
     }
 }
 
@@ -976,6 +1164,7 @@ impl Renderer for VulkanRenderer {
             transform,
             placement: Placement::new(logical, transform),
             ops: Vec::new(),
+            frost: None,
         })
     }
 

@@ -111,6 +111,30 @@ A 1080p video at 60 frames per second takes 334–338 mW with Vulkan and 331–3
 GLES (memory, GPU, CPU and `VDD_INT`). High dynamic range is not mapped to the
 screen's range. `wp_color_representation_v1` would replace the guess.
 
+## Glass
+
+The shade is frosted glass over whatever is behind it. The scene below it is drawn a
+second time into a picture an eighth of the screen's size. That is halved twice and
+doubled again with the dual filter of Bjørge, "Bandwidth-efficient rendering", made for
+Mali. The last small pass also adds the tint. The screen's own pass is not
+interrupted: it draws one more textured quad.
+
+The blur runs again only when a client commits, the shell repaints or something below
+moves. While a finger pulls the shade over a resting page it runs once. Windows under a
+shade that is fully open are no longer drawn, and the glass keeps its last picture.
+GLES has no blur and paints the plain colour.
+
+A finger pulls the shade over Chromium at 120 Hz, 729 refreshes, 23 December 2026:
+
+| | Opaque shade | Glass |
+| --- | ---: | ---: |
+| GPU at 848 MHz, median, ms per frame | 0.40 | 0.55 |
+| Memory, GPU, CPU and `VDD_INT`, mW | 457–473 | 518 |
+| Frames | 721–722 | 722 |
+
+A first version began at a quarter of the size, blurred every frame and tinted on the
+screen. It took 0.92 ms and 595–609 mW.
+
 ## Compressed scanout
 
 The display controller reads AFBC buffers since `gs-decon` learned it. It helps
@@ -274,7 +298,8 @@ GLES column names no compositor or scene, so they predict nothing here.
 
 ## Next steps
 
-1. Live blur, which GLES cannot do cheaply.
+1. The drawer and banners could be glass too.
+2. `wp_color_representation_v1` for video, and mapping of high dynamic range.
 
 ## Side finding
 
