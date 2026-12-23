@@ -16,19 +16,21 @@ fixes below. A held finger moves the Overview card at 120 Hz.
 | GPU, timestamps at 848 MHz, ms per frame | 0.31–0.36 | 0.48 |
 | Touch to screen, median and p95, ms | 10.4 / 12.5 | 10.2 / 12.4 |
 | Memory, GPU, little CPUs and `VDD_INT`, mW | 518 | 467 |
-| The same with two clients redrawing in shared memory, mW | 512–539 | 647 |
-| … and the GPU limited to 302 MHz, mW | 549 | 507–533 |
+| The same with two clients redrawing in shared memory, mW | 533 | 512 |
 
-The power without clients is one run for Vulkan and two for GLES.
+The power without clients is one run for Vulkan and two for GLES. The last row was
+measured later, with the `gpu_load` governor and with window pictures that stay
+mapped. Of 873 frames 872 were on time with Vulkan and 868 with GLES.
 
 Vulkan halves the CPU time. It does not shorten the touch latency, because both
 renderers finish long before the display takes the frame.
 
-The 647 mW are the frequency governor's doing. Panthor asks for the highest GPU
-clock once the GPU is busy for more than 45 % of the time, and the memory clock
-follows. A Vulkan frame takes a little longer at 151 MHz and crosses that line now
-and then, though it is ready in time. A gentler governor would help applications
-too.
+That row used to be 647 mW with Vulkan, for two reasons. Panthor's governor asked
+for the highest GPU clock once the GPU was busy for more than 45 % of the time, and
+the memory clock followed. And window pictures were copied on their way to the GPU.
+Copying through the GPU costs GPU time, and the host image copy of
+Mesa maps and unmaps the picture each time. Now a picture is linear, stays mapped,
+and the CPU writes the damaged rows into it.
 
 The kernel's `drm-engine-panthor` counter adds up the driver's three queues, so it
 shows twice the real GPU time for Vulkan. Timestamps slow Vulkan down, because
@@ -214,13 +216,12 @@ GLES column names no compositor or scene, so they predict nothing here.
 
 ## Next steps
 
-1. A governor for the GPU that does not jump to the top clock.
-2. Slint on Vulkan, one device, no EGL. `FemtoVGWGPURenderer` and
+1. Slint on Vulkan, one device, no EGL. `FemtoVGWGPURenderer` and
    `SkiaWGPU31Renderer` both have `render_to_texture`, and wgpu accepts an external
    `VkDevice`. FemtoVG on wgpu was slower than on GLES in the
    [drawer test](pixel-render-bench.md#slint-app-drawer), Skia was not.
-3. Video buffers with several planes.
-4. Live blur, which GLES cannot do cheaply.
+2. Video buffers with several planes.
+3. Live blur, which GLES cannot do cheaply.
 
 ## Side finding
 
