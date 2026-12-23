@@ -833,6 +833,18 @@ impl Phone {
         self.vulkan.is_some()
     }
 
+    /// Skia on the device that composes, if `CHEETAH_SLINT=skia` asks for it.
+    #[cfg(feature = "skia")]
+    pub fn skia(&self) -> Option<crate::vulkan::Skia> {
+        std::env::var_os("CHEETAH_SLINT").filter(|v| v == "skia")?;
+        crate::vulkan::Skia::new(self.vulkan.as_ref()?.dev.clone())
+            .inspect(|_| tracing::info!("painting Slint with Skia on Vulkan"))
+            .inspect_err(
+                |e| tracing::error!(e = %format_args!("{e:#}"), "no Skia, painting with GLES"),
+            )
+            .ok()
+    }
+
     /// Memory for textures that GLES paints and Vulkan composes.
     pub fn exporter(&self) -> Result<Exporter> {
         let vulkan = self.vulkan.as_ref().context("no Vulkan renderer")?;

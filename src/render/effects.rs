@@ -1,7 +1,7 @@
 //! Shader and texture resources private to one GLES context.
 use super::Textures;
 use crate::{layout::Launch, panel::Rect, scene::Paint};
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use smithay::{
     backend::renderer::{
         Bind, Frame, Offscreen, Renderer, Texture,
@@ -90,7 +90,7 @@ impl Effects {
         })?;
         let mut target = renderer.bind(&mut texture)?;
         let mut frame = renderer.render(&mut target, size.into(), Transform::Normal)?;
-        let (source, src) = ui.sample(src);
+        let (source, src) = ui.sample(src).context(super::FOREIGN)?;
         let y = src.loc.y;
         let dest = Rectangle::from_size(size.into());
         let norm = |x: i32, y: i32| {

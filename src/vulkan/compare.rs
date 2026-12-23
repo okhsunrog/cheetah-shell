@@ -54,12 +54,21 @@ impl Comparison {
     ) -> Result<()> {
         let size = request.mode;
         let all = Rectangle::from_size((size.w, size.h).into());
+        // GLES cannot draw what Skia painted. Then this only takes pictures.
+        let painted_elsewhere = request.plan.is_some_and(|plan| {
+            plan.sources()
+                .any(|source| request.textures.sample(source).is_none())
+        });
         done.wait()?;
         let shown = {
             let target = renderer.bind(screen)?;
             let mapping = renderer.copy_framebuffer(&target, all, Fourcc::Abgr8888)?;
             read_pixels(renderer, &mapping, size.w)?
         };
+        if painted_elsewhere {
+            let path = Path::new("/var/tmp/shelldev/vulkan.png");
+            return save(path, &shown, size.w as u32, size.h as u32);
+        }
         let mut texture: GlesTexture = renderer.create_buffer(Fourcc::Abgr8888, all.size)?;
         let mut target = renderer.bind(&mut texture)?;
         self.gles.invalidate();

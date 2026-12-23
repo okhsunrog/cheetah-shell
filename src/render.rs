@@ -10,7 +10,7 @@ use crate::{
     scene::{Overlay, Paint, Plan, Sprite},
     snapshot::SceneSnapshot,
 };
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use smithay::{
     backend::{
         allocator::dmabuf::Dmabuf,
@@ -26,9 +26,15 @@ use smithay::{
 };
 
 pub trait Textures {
-    fn sample(&self, source: Rect) -> (&GlesTexture, Rect);
+    /// None if GLES has not painted it.
+    fn sample(&self, source: Rect) -> Option<(&GlesTexture, Rect)>;
     /// The same pixels for another graphics API.
     fn shared(&self, source: Rect) -> Option<(&Dmabuf, Rect)>;
+    /// What Skia has painted, top row first.
+    #[cfg(feature = "skia")]
+    fn canvas(&self, _: Rect) -> Option<(&crate::vulkan::Texture, Rect)> {
+        None
+    }
 }
 
 /// The renderer that executes the paint plans.
@@ -242,6 +248,9 @@ pub(crate) fn local_damage(damage: &[Rect], dst: Rect) -> Vec<Rect> {
         .collect()
 }
 
+/// Only one Slint renderer runs, and GLES cannot sample what Skia paints.
+pub(crate) const FOREIGN: &str = "the interface is not painted with GLES";
+
 fn sprite(
     frame: &mut GlesFrame<'_, '_>,
     textures: &dyn Textures,
@@ -252,7 +261,7 @@ fn sprite(
     if local.is_empty() {
         return Ok(());
     }
-    let (texture, src) = textures.sample(sprite.source);
+    let (texture, src) = textures.sample(sprite.source).context(FOREIGN)?;
     let src = Rectangle::new(
         (src.loc.x, src.loc.y).into(),
         (src.size.w, src.size.h).into(),
@@ -294,7 +303,7 @@ mod tests {
 
     struct NoTextures;
     impl Textures for NoTextures {
-        fn sample(&self, _: Rect) -> (&GlesTexture, Rect) {
+        fn sample(&self, _: Rect) -> Option<(&GlesTexture, Rect)> {
             panic!("protected pass sampled a shell texture")
         }
         fn shared(&self, _: Rect) -> Option<(&Dmabuf, Rect)> {

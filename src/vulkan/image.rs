@@ -218,6 +218,23 @@ impl Texture {
         Self::allocate(dev, code, size, usage, true)
     }
 
+    /// A target for Skia, which leaves it ready for sampling.
+    #[cfg(feature = "skia")]
+    pub fn canvas(dev: &Arc<Device>, size: Size<i32, Buffer>) -> Result<Self> {
+        let usage = vk::ImageUsageFlags::SAMPLED
+            | vk::ImageUsageFlags::COLOR_ATTACHMENT
+            | vk::ImageUsageFlags::TRANSFER_SRC
+            | vk::ImageUsageFlags::TRANSFER_DST;
+        let texture = Self::allocate(dev, Fourcc::Abgr8888, size, usage, true)?;
+        *texture.0.layout.lock().unwrap() = texture.sampled();
+        Ok(texture)
+    }
+
+    #[cfg(feature = "skia")]
+    pub fn image(&self) -> vk::Image {
+        self.0.image
+    }
+
     /// A picture that the CPU fills. It is linear and stays mapped: the driver
     /// would map a tiled image anew for every copy, and pictures that change
     /// all the time gain nothing from tiles.

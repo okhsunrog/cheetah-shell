@@ -7,9 +7,16 @@ mod device;
 mod image;
 mod pipeline;
 mod renderer;
+#[cfg(feature = "skia")]
+mod skia;
 mod sync;
 
 pub use compare::Comparison;
 pub use composition::Composition;
 pub use device::Device;
 pub use renderer::VulkanRenderer;
+#[cfg(feature = "skia")]
+pub use {
+    image::Texture,
+    skia::{Canvas, Skia},
+};

@@ -1,29 +1,19 @@
-use anyhow::{Result, anyhow, ensure};
-use glow::HasContext;
-use i_slint_renderer_femtovg::FemtoVGRendererExt;
+use anyhow::Result;
 use slint::{
     ComponentHandle, PhysicalSize,
-    platform::{
-        Platform, WindowAdapter, WindowEvent,
-        femtovg_renderer::{FemtoVGRenderer, OpenGLInterface},
-    },
+    platform::{Platform, WindowAdapter, WindowEvent},
 };
-use smithay::backend::renderer::Texture;
-use smithay::backend::{
-    allocator::dmabuf::Dmabuf,
-    egl::{EGLContext, get_proc_address},
-    renderer::gles::{GlesRenderer, GlesTexture},
-};
+use smithay::backend::allocator::dmabuf::Dmabuf;
 use std::{
     cell::{Cell, RefCell},
-    ffi::{CStr, c_void},
-    num::NonZeroU32,
     rc::{Rc, Weak},
 };
 
 use crate::{input::Layer, lifecycle::Catalog, panel::Panel, settings::Toggle};
 mod icons;
+mod painter;
 mod tiles;
+pub use painter::Painter;
 use tiles::{Tile, Tiles};
 /// Physical boundaries in the Settings page. Only the middle slice
 /// scrolls. Its displayed offset may differ from the last rasterized one.
@@ -118,8 +108,9 @@ impl Atlas {
         self
     }
     // All tiles share one stencil attachment.
-    fn stencil_height(self) -> i32 {
-        self.top.max(self.with_settings(true).settings_height())
+    pub fn stencil(self) -> (i32, i32) {
+        let height = self.top.max(self.with_settings(true).settings_height());
+        (self.width, height)
     }
     fn settings_height(self) -> i32 {
         if self.settings_open {
@@ -186,36 +177,6 @@ pub enum Action {
 }
 slint::include_modules!();
 
-type GlResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
-
-struct Target {
-    context: Rc<EGLContext>,
-    framebuffer: Cell<Option<NonZeroU32>>,
-}
-
-// The adapter lives on the compositor thread. EGL owns the procedure addresses.
-unsafe impl OpenGLInterface for Target {
-    fn ensure_current(&self) -> GlResult {
-        unsafe {
-            self.context.make_current()?;
-        }
-        Ok(())
-    }
-    fn swap_buffers(&self) -> GlResult {
-        Ok(())
-    }
-    fn resize(&self, _: NonZeroU32, _: NonZeroU32) -> GlResult {
-        Ok(())
-    }
-    fn get_proc_address(&self, name: &CStr) -> *const c_void {
-        name.to_str()
-            .map_or(std::ptr::null(), |s| unsafe { get_proc_address(s) })
-    }
-    fn take_framebuffer(&self) -> Option<NonZeroU32> {
-        self.framebuffer.take()
-    }
-}
-
 struct Adapter {
     size: Cell<PhysicalSize>,
     #[cfg(feature = "phone")]
@@ -223,7 +184,7 @@ struct Adapter {
     #[cfg(feature = "phone")]
     editing: Cell<bool>,
     window: slint::Window,
-    renderer: FemtoVGRenderer,
+    painter: Rc<Painter>,
 }
 impl WindowAdapter for Adapter {
     #[cfg(feature = "phone")]
@@ -240,7 +201,7 @@ impl WindowAdapter for Adapter {
         self.size.get()
     }
     fn renderer(&self) -> &dyn slint::platform::Renderer {
-        &self.renderer
+        self.painter.renderer()
     }
 }
 #[cfg(feature = "phone")]
@@ -277,216 +238,141 @@ impl Platform for ShellPlatform {
     }
 }
 
-/// Rasterize shell chrome into shared textures subsequently sampled by
-/// Smithay. The two GL contexts isolate FemtoVG's state from the compositor.
+/// The window of the shell chrome. `painter` turns its parts into textures.
 pub fn render_bar(
-    renderer: &GlesRenderer,
+    painter: Painter,
     atlas: Atlas,
     handle: &smithay::reexports::calloop::LoopHandle<'_, crate::state::ShellState>,
 ) -> Result<ShellUi> {
-    let parent = renderer.egl_context();
-    let context = Rc::new(EGLContext::new_shared(parent.display(), parent)?);
-    unsafe {
-        context.make_current()?;
+    let painter = Rc::new(painter);
+    let adapter = Rc::new_cyclic(|weak: &Weak<Adapter>| Adapter {
+        size: Cell::new(PhysicalSize::new(atlas.width as _, atlas.height as _)),
+        window: slint::Window::new(weak.clone()),
+        painter: painter.clone(),
+        #[cfg(feature = "phone")]
+        editor: Default::default(),
+        #[cfg(feature = "phone")]
+        editing: Cell::new(false),
+    });
+    slint::platform::set_platform(Box::new(ShellPlatform(adapter.clone())))?;
+    let bar = GestureBar::new()?;
+    let locale = crate::language::load().apply(&bar)?;
+    bar.show()?;
+    let status = crate::status::Status::read();
+    apply_status(&bar, &status);
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    macro_rules! on {
+        ($name:ident($($arg:ident),*) => $action:expr) => {{
+            let queue = actions.clone();
+            bar.$name(move |$($arg),*| queue.borrow_mut().push($action));
+        }};
     }
-    let gl = unsafe { glow::Context::from_loader_function(|s| get_proc_address(s)) };
-    // All GL names below belong to this current context. FemtoVG takes the
-    // framebuffer; Smithay takes the color texture. GL retains the attached stencil.
-    unsafe {
-        tracing::info!(gpu = %gl.get_parameter_string(glow::RENDERER), "rendering Slint layer");
-        let framebuffer = gl.create_framebuffer().map_err(|e| anyhow!(e))?;
-        let stencil = gl.create_renderbuffer().map_err(|e| anyhow!(e))?;
-        gl.bind_renderbuffer(glow::RENDERBUFFER, Some(stencil));
-        gl.renderbuffer_storage(
-            glow::RENDERBUFFER,
-            glow::STENCIL_INDEX8,
-            atlas.width,
-            atlas.stencil_height(),
-        );
-        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
-        gl.framebuffer_renderbuffer(
-            glow::FRAMEBUFFER,
-            glow::STENCIL_ATTACHMENT,
-            glow::RENDERBUFFER,
-            Some(stencil),
-        );
-        // FemtoVG rebinds its screen target as needed during rendering.
-        let target = Target {
-            context: context.clone(),
-            framebuffer: Cell::new(Some(framebuffer.0)),
-        };
-        let femto = FemtoVGRenderer::new(target)?;
-        let adapter = Rc::new_cyclic(|weak: &Weak<Adapter>| Adapter {
-            size: Cell::new(PhysicalSize::new(atlas.width as _, atlas.height as _)),
-            window: slint::Window::new(weak.clone()),
-            renderer: femto,
-            #[cfg(feature = "phone")]
-            editor: Default::default(),
-            #[cfg(feature = "phone")]
-            editing: Cell::new(false),
-        });
-        slint::platform::set_platform(Box::new(ShellPlatform(adapter.clone())))?;
-        let bar = GestureBar::new()?;
-        let locale = crate::language::load().apply(&bar)?;
-        bar.show()?;
-        let status = crate::status::Status::read();
-        apply_status(&bar, &status);
-        let actions = Rc::new(RefCell::new(Vec::new()));
-        macro_rules! on {
-            ($name:ident($($arg:ident),*) => $action:expr) => {{
-                let queue = actions.clone();
-                bar.$name(move |$($arg),*| queue.borrow_mut().push($action));
-            }};
+    let sys = bar.global::<SystemUi>();
+    let queue = actions.clone();
+    use crate::notifications::{Action as NoticeAction, NoticeId};
+    sys.on_invoke_notice(move |id, key| {
+        queue
+            .borrow_mut()
+            .push(Action::Notification(NoticeAction::Invoke(
+                NoticeId(id as u32),
+                key.to_string(),
+            )))
+    });
+    let queue = actions.clone();
+    sys.on_dismiss_notice(move |id| {
+        queue
+            .borrow_mut()
+            .push(Action::Notification(NoticeAction::Dismiss(NoticeId(
+                id as u32,
+            ))))
+    });
+    let queue = actions.clone();
+    sys.on_clear_notices(move || {
+        queue
+            .borrow_mut()
+            .push(Action::Notification(NoticeAction::Clear))
+    });
+    let queue = actions.clone();
+    sys.on_toggle_quiet(move || queue.borrow_mut().push(Action::ToggleQuiet));
+    let queue = actions.clone();
+    sys.on_power_choice(move |row| {
+        if let Some(choice) = crate::power_menu::Choice::ALL.get(row as usize) {
+            queue.borrow_mut().push(Action::PowerMenu(*choice));
         }
-        let sys = bar.global::<SystemUi>();
-        let queue = actions.clone();
-        use crate::notifications::{Action as NoticeAction, NoticeId};
-        sys.on_invoke_notice(move |id, key| {
-            queue
-                .borrow_mut()
-                .push(Action::Notification(NoticeAction::Invoke(
-                    NoticeId(id as u32),
-                    key.to_string(),
-                )))
-        });
-        let queue = actions.clone();
-        sys.on_dismiss_notice(move |id| {
-            queue
-                .borrow_mut()
-                .push(Action::Notification(NoticeAction::Dismiss(NoticeId(
-                    id as u32,
-                ))))
-        });
-        let queue = actions.clone();
-        sys.on_clear_notices(move || {
-            queue
-                .borrow_mut()
-                .push(Action::Notification(NoticeAction::Clear))
-        });
-        let queue = actions.clone();
-        sys.on_toggle_quiet(move || queue.borrow_mut().push(Action::ToggleQuiet));
-        let queue = actions.clone();
-        sys.on_power_choice(move |row| {
-            if let Some(choice) = crate::power_menu::Choice::ALL.get(row as usize) {
-                queue.borrow_mut().push(Action::PowerMenu(*choice));
-            }
-        });
-        on!(on_expand() => Action::Expand);
-        on!(on_card_action(task, action) => Action::Card(crate::wm::TaskId(task), action));
-        on!(on_search(_query) => Action::Search);
-        on!(on_turn(n) => Action::Page(n));
-        on!(on_launch(tile,x,y,size) => Action::Launch(tile, crate::launcher::Origin::Tile([x,y,size]), crate::launcher::Intent::Activate));
-        on!(on_toggle_bar() => Action::ToggleBar);
-        on!(on_toggle_rotation() => Action::Rotate);
-        on!(on_toggle_wifi() => Action::Toggle(Toggle::Wifi));
-        on!(on_toggle_sound() => Action::Toggle(Toggle::Sound));
-        on!(on_close_shade() => Action::Close);
-        let prefs = bar.global::<Preferences>();
-        macro_rules! setting {
-            ($name:ident($($arg:ident),*) => $action:expr) => {{
-                let queue = actions.clone();
-                prefs.$name(move |$($arg),*| queue.borrow_mut().push($action));
-            }};
-        }
-        let power_queue = actions.clone();
-        bar.global::<PowerUi>().on_change(move |key, value| {
-            power_queue
-                .borrow_mut()
-                .push(Action::Power(key.to_string(), value.into()))
-        });
-        setting!(on_toggle_wake_screen() => Action::ToggleWakeScreen);
-        setting!(on_show() => Action::Settings);
-        setting!(on_leave() => Action::LeaveSettings);
-        setting!(on_choose_language(language) => Action::Language(language));
-        setting!(on_scan() => Action::Scan);
-        setting!(on_connect(key,password) => Action::Connect(key.to_string(), password.to_string()));
-        setting!(on_set_volume(v) => Action::Toggle(Toggle::SetVolume(v.round() as u32)));
-        setting!(on_output(key) => Action::Toggle(Toggle::Output(key.to_string())));
-        let window: Rc<dyn WindowAdapter> = adapter.clone();
-        let access = crate::accessibility::Accessibility::new(Rc::downgrade(&window), handle)?;
-        let apps = Rc::new(Catalog::load());
-        let mut ui = ShellUi {
-            headers: Vec::new(),
-            revision: 0,
-            context,
-            tiles: Tiles::default(),
-            exporter: None,
-            stencil_size: (atlas.width, atlas.stencil_height()),
-            fences: {
-                let v = gl.version();
-                if v.is_embedded {
-                    v.major >= 3
-                } else {
-                    (v.major, v.minor) >= (3, 2)
-                }
-            } && std::env::var_os("CHEETAH_SYNC_FINISH").is_none(),
-            painted_scroll: 0,
-            list_inset: 0,
-            touch_inset: 0,
-            trace: std::env::var_os("CHEETAH_TRACE_FRAMES").is_some(),
-            memory: Default::default(),
-            access,
-            adapter,
-            bar,
-            gl,
-            status,
-            observed_status: None,
-            atlas,
-            framebuffer,
-            stencil,
-            actions,
-            order: (0..apps.len()).collect(),
-            locale,
-            apps,
-            icons: Default::default(),
-            pins: config_file("home-apps")
-                .and_then(|p| {
-                    read_pins(&p)
-                        .inspect_err(
-                            |e| tracing::warn!(path = %p.display(), "read home shortcuts: {e}"),
-                        )
-                        .ok()
-                })
-                .unwrap_or_default(),
-            recent: Vec::new(),
-        };
-        ui.sort_apps();
-        ui.configure();
-        Ok(ui)
+    });
+    on!(on_expand() => Action::Expand);
+    on!(on_card_action(task, action) => Action::Card(crate::wm::TaskId(task), action));
+    on!(on_search(_query) => Action::Search);
+    on!(on_turn(n) => Action::Page(n));
+    on!(on_launch(tile,x,y,size) => Action::Launch(tile, crate::launcher::Origin::Tile([x,y,size]), crate::launcher::Intent::Activate));
+    on!(on_toggle_bar() => Action::ToggleBar);
+    on!(on_toggle_rotation() => Action::Rotate);
+    on!(on_toggle_wifi() => Action::Toggle(Toggle::Wifi));
+    on!(on_toggle_sound() => Action::Toggle(Toggle::Sound));
+    on!(on_close_shade() => Action::Close);
+    let prefs = bar.global::<Preferences>();
+    macro_rules! setting {
+        ($name:ident($($arg:ident),*) => $action:expr) => {{
+            let queue = actions.clone();
+            prefs.$name(move |$($arg),*| queue.borrow_mut().push($action));
+        }};
     }
-}
-
-fn allocate(
-    renderer: &GlesRenderer,
-    gl: &glow::Context,
-    width: i32,
-    height: i32,
-) -> Result<GlesTexture> {
-    unsafe {
-        let t = gl.create_texture().map_err(|e| anyhow!(e))?;
-        gl.bind_texture(glow::TEXTURE_2D, Some(t));
-        gl.tex_image_2d(
-            glow::TEXTURE_2D,
-            0,
-            glow::RGBA as i32,
-            width,
-            height,
-            0,
-            glow::RGBA,
-            glow::UNSIGNED_BYTE,
-            glow::PixelUnpackData::Slice(None),
-        );
-        for key in [glow::TEXTURE_MIN_FILTER, glow::TEXTURE_MAG_FILTER] {
-            gl.tex_parameter_i32(glow::TEXTURE_2D, key, glow::LINEAR as i32);
-        }
-        Ok(GlesTexture::from_raw(
-            renderer,
-            Some(glow::RGBA8),
-            false,
-            t.0.get(),
-            (width, height).into(),
-        ))
-    }
+    let power_queue = actions.clone();
+    bar.global::<PowerUi>().on_change(move |key, value| {
+        power_queue
+            .borrow_mut()
+            .push(Action::Power(key.to_string(), value.into()))
+    });
+    setting!(on_toggle_wake_screen() => Action::ToggleWakeScreen);
+    setting!(on_show() => Action::Settings);
+    setting!(on_leave() => Action::LeaveSettings);
+    setting!(on_choose_language(language) => Action::Language(language));
+    setting!(on_scan() => Action::Scan);
+    setting!(on_connect(key,password) => Action::Connect(key.to_string(), password.to_string()));
+    setting!(on_set_volume(v) => Action::Toggle(Toggle::SetVolume(v.round() as u32)));
+    setting!(on_output(key) => Action::Toggle(Toggle::Output(key.to_string())));
+    let window: Rc<dyn WindowAdapter> = adapter.clone();
+    let access = crate::accessibility::Accessibility::new(Rc::downgrade(&window), handle)?;
+    let apps = Rc::new(Catalog::load());
+    let mut ui = ShellUi {
+        headers: Vec::new(),
+        revision: 0,
+        painter,
+        tiles: Tiles::default(),
+        painted_scroll: 0,
+        list_inset: 0,
+        touch_inset: 0,
+        trace: std::env::var_os("CHEETAH_TRACE_FRAMES").is_some(),
+        memory: Default::default(),
+        access,
+        adapter,
+        bar,
+        status,
+        observed_status: None,
+        atlas,
+        actions,
+        bench: std::env::var("CHEETAH_PAINT_BENCH")
+            .ok()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or_default(),
+        order: (0..apps.len()).collect(),
+        locale,
+        apps,
+        icons: Default::default(),
+        pins: config_file("home-apps")
+            .and_then(|p| {
+                read_pins(&p)
+                    .inspect_err(
+                        |e| tracing::warn!(path = %p.display(), "read home shortcuts: {e}"),
+                    )
+                    .ok()
+            })
+            .unwrap_or_default(),
+        recent: Vec::new(),
+    };
+    ui.sort_apps();
+    ui.configure();
+    Ok(ui)
 }
 
 /// Allocates textures as DMA-BUFs on the GPU's own node, in a layout that GLES
@@ -506,12 +392,8 @@ impl Exporter {
 pub struct ShellUi {
     pub headers: Vec<crate::recents::Card>,
     pub revision: u64,
-    context: Rc<EGLContext>,
+    painter: Rc<Painter>,
     tiles: Tiles,
-    /// Memory for textures that a second graphics API samples.
-    exporter: Option<Exporter>,
-    stencil_size: (i32, i32),
-    fences: bool,
     painted_scroll: i32,
     pub list_inset: i32,
     touch_inset: i32,
@@ -519,9 +401,8 @@ pub struct ShellUi {
     memory: (crate::status::Gauge, crate::status::Gauge),
     pub access: crate::accessibility::Accessibility,
     pub atlas: Atlas,
-    framebuffer: glow::NativeFramebuffer,
-    stencil: glow::NativeRenderbuffer,
     pub actions: Rc<RefCell<Vec<Action>>>,
+    bench: usize,
     pub apps: Rc<Catalog>,
     order: Vec<usize>,
     pub(crate) locale: Language,
@@ -530,7 +411,6 @@ pub struct ShellUi {
     recent: Vec<usize>,
     adapter: Rc<Adapter>,
     pub bar: GestureBar,
-    gl: glow::Context,
     status: crate::status::Status,
     observed_status: Option<crate::status::Status>,
 }
@@ -545,7 +425,7 @@ fn apply_status(bar: &GestureBar, status: &crate::status::Status) {
 }
 impl ShellUi {
     pub fn share_textures(&mut self, exporter: Exporter) {
-        self.exporter = Some(exporter);
+        self.painter.share_textures(exporter);
     }
 
     // Keep task indices stable when the translated app names change order.
@@ -823,59 +703,6 @@ impl ShellUi {
         }
     }
 
-    // Always flush in the producing context. The receiving context waits
-    // on the GPU and rebinds the shared texture before accessing it.
-    fn handoff(&self, to: &EGLContext) -> Result<()> {
-        unsafe {
-            let fence = if self.fences {
-                let fence = self
-                    .gl
-                    .fence_sync(glow::SYNC_GPU_COMMANDS_COMPLETE, 0)
-                    .map_err(|e| anyhow!(e))?;
-                self.gl.flush();
-                Some(fence)
-            } else {
-                self.gl.finish();
-                None
-            };
-            to.make_current()?;
-            if let Some(fence) = fence {
-                self.gl.wait_sync(fence, 0, glow::TIMEOUT_IGNORED);
-                self.gl.delete_sync(fence);
-            }
-        }
-        Ok(())
-    }
-
-    fn raster(&self, texture: &GlesTexture, left: i32, top: i32) -> Result<()> {
-        unsafe {
-            self.gl
-                .bind_framebuffer(glow::FRAMEBUFFER, Some(self.framebuffer));
-            self.gl.framebuffer_texture_2d(
-                glow::FRAMEBUFFER,
-                glow::COLOR_ATTACHMENT0,
-                glow::TEXTURE_2D,
-                Some(glow::NativeTexture(
-                    NonZeroU32::new(texture.tex_id()).unwrap(),
-                )),
-                0,
-            );
-            ensure!(
-                self.gl.check_framebuffer_status(glow::FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE,
-                "incomplete Slint target"
-            );
-        }
-        let outcome = self.adapter.renderer.render_transformed(
-            0.,
-            (-left as f32, -top as f32),
-            PhysicalSize::new(texture.width(), texture.height()),
-        )?;
-        ensure!(
-            matches!(outcome, i_slint_core::renderer::DrawOutcome::Success),
-            "Slint skipped GL target"
-        );
-        Ok(())
-    }
     pub fn scroll_px(&self) -> i32 {
         (self.bar.global::<Preferences>().get_scroll_y() as f64 * self.atlas.scale).round() as i32
     }

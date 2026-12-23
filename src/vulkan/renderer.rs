@@ -805,9 +805,8 @@ impl VulkanFrame<'_, '_> {
         self.quad(program, false, dst, Some((Some(texture), map)), push);
     }
 
-    /// The texture of a DMA-BUF that GLES painted.
-    pub fn interface(&mut self, dmabuf: &Dmabuf) -> Result<Texture> {
-        self.renderer.import_dmabuf(dmabuf, None)
+    pub fn renderer(&mut self) -> &mut VulkanRenderer {
+        self.renderer
     }
 
     /// The pill at the bottom, shaded by what is under it.

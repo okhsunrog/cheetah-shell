@@ -126,7 +126,7 @@ impl Compositor {
         let panel = output.panel(beside_camera);
         let initial = shell_ui::Atlas::new(&panel);
         #[cfg_attr(not(feature = "phone"), allow(unused_mut))]
-        let mut bar = shell_ui::render_bar(backend.renderer(), initial, &handle)?;
+        let mut bar = shell_ui::render_bar(painter(&mut backend, initial)?, initial, &handle)?;
         bar.bar
             .global::<shell_ui::Preferences>()
             .set_screen(output.screen.clone());
@@ -368,4 +368,14 @@ impl Compositor {
         self.scheduler.collect(&mut self.shell.requests);
         self.scheduler.collect(&mut self.server.requests);
     }
+}
+
+fn painter(backend: &mut backend::Backend, atlas: shell_ui::Atlas) -> Result<shell_ui::Painter> {
+    #[cfg(feature = "skia")]
+    if let backend::Backend::Phone(phone) = backend
+        && let Some(skia) = phone.skia()
+    {
+        return Ok(shell_ui::Painter::Skia(Box::new(skia)));
+    }
+    shell_ui::Painter::gles(backend.renderer(), atlas.stencil())
 }

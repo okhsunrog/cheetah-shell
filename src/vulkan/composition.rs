@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     panel::Rect,
-    render::{Clients, Painted, Request, damage, local_damage, protected},
+    render::{Clients, Painted, Request, Textures, damage, local_damage, protected},
     scene::{Overlay, Paint, Plan, Sprite},
 };
 use anyhow::{Context, Result};
@@ -113,11 +113,8 @@ impl Composition {
         for step in &plan.steps {
             match step {
                 Paint::Sprite(s) => {
-                    let (dmabuf, src) = textures
-                        .shared(s.source)
-                        .context("the interface has no shared textures")?;
-                    let texture = frame.interface(dmabuf)?;
-                    sprite(&mut frame, &texture, src, s, damage.for_clip(s.clip))?;
+                    let picture = interface(frame.renderer(), textures, s.source)?;
+                    sprite(&mut frame, picture, s, damage.for_clip(s.clip))?;
                 }
                 Paint::Solid(dst, rgba) => {
                     let local = local_damage(&damage.output, *dst);
@@ -214,7 +211,7 @@ impl Composition {
     fn prepare_backdrop(
         &mut self,
         renderer: &mut VulkanRenderer,
-        textures: &dyn crate::render::Textures,
+        textures: &dyn Textures,
         plan: &Plan,
         source: Rect,
     ) -> Result<()> {
@@ -225,10 +222,7 @@ impl Composition {
         }
         let size = ((area.w / 12).max(32), (area.h / 12).max(32));
         let mut texture = Texture::target(&renderer.dev, Fourcc::Abgr8888, size.into())?;
-        let (dmabuf, src) = textures
-            .shared(source)
-            .context("the interface has no shared textures")?;
-        let wallpaper = renderer.import_dmabuf(dmabuf, None)?;
+        let (wallpaper, src, turned) = interface(renderer, textures, source)?;
         let (w, h) = wallpaper.dimensions();
         let norm = |x: i32, y: i32| [(f64::from(x) / w) as f32, (f64::from(y) / h) as f32];
         let (origin, extent) = (norm(src.loc.x, src.loc.y), norm(src.size.w, src.size.h));
@@ -255,7 +249,7 @@ impl Composition {
             )
             .to_f64(),
             whole,
-            Transform::Flipped180,
+            turned,
             push,
         );
         let _ = frame.finish()?;
@@ -264,10 +258,27 @@ impl Composition {
     }
 }
 
+/// A part of the interface: its texture, where in it, and how that is turned.
+fn interface(
+    renderer: &mut VulkanRenderer,
+    textures: &dyn Textures,
+    source: Rect,
+) -> Result<(Texture, Rect, Transform)> {
+    #[cfg(feature = "skia")]
+    if let Some((texture, src)) = textures.canvas(source) {
+        return Ok((texture.clone(), src, Transform::Normal));
+    }
+    let (dmabuf, src) = textures
+        .shared(source)
+        .context("the interface has no shared textures")?;
+    let texture = renderer.import_dmabuf(dmabuf, None)?;
+    // GLES counts rows from the bottom.
+    Ok((texture, src, Transform::Flipped180))
+}
+
 fn sprite(
     frame: &mut VulkanFrame<'_, '_>,
-    texture: &Texture,
-    src: Rect,
+    (texture, src, turned): (Texture, Rect, Transform),
     sprite: &Sprite,
     damage: &[Rect],
 ) -> Result<()> {
@@ -277,12 +288,12 @@ fn sprite(
     )
     .to_f64();
     frame.render_texture_from_to(
-        texture,
+        &texture,
         src,
         sprite.dest,
         &local_damage(damage, sprite.dest),
         sprite.opaque.as_slice(),
-        Transform::Flipped180,
+        turned,
         sprite.alpha,
     )?;
     Ok(())
