@@ -6,7 +6,11 @@ use super::{device::Device, image::Texture};
 use anyhow::{Context, Result, anyhow};
 use ash::vk;
 use i_slint_renderer_skia::{SkiaWGPU31RenderTarget, SkiaWGPU31Renderer, SkiaWGPU31RendererExt};
-use std::{cell::RefCell, ffi::CStr, sync::Arc};
+use std::{
+    cell::{Cell, RefCell},
+    ffi::CStr,
+    sync::Arc,
+};
 use wgpu::{TextureUsages, TextureUses, hal, hal::api::Vulkan};
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -71,8 +75,10 @@ pub(super) fn requirements(
 
 pub struct Skia {
     renderer: SkiaWGPU31Renderer,
+    /// Number of paints so far, of all pictures.
+    paints: Cell<u64>,
     /// Painted since the last [`Self::finish`].
-    painted: RefCell<Vec<wgpu::Texture>>,
+    painted: RefCell<Vec<(wgpu::Texture, Texture)>>,
     queue: wgpu::Queue,
     device: wgpu::Device,
     dev: Arc<Device>,
@@ -84,6 +90,8 @@ pub struct Canvas {
     target: SkiaWGPU31RenderTarget,
     handle: wgpu::Texture,
     pub texture: Texture,
+    /// Which of all paints was the last one of this picture, 0 for none.
+    painted: Cell<u64>,
 }
 
 impl Skia {
@@ -127,9 +135,13 @@ impl Skia {
             )?;
             (instance, adapter, device, queue)
         };
+        let mut renderer =
+            SkiaWGPU31Renderer::new(instance, adapter, device.clone(), queue.clone())
+                .map_err(|e| anyhow!("{e}"))?;
+        renderer.enable_partial_rendering();
         Ok(Self {
-            renderer: SkiaWGPU31Renderer::new(instance, adapter, device.clone(), queue.clone())
-                .map_err(|e| anyhow!("{e}"))?,
+            renderer,
+            paints: Cell::new(0),
             painted: RefCell::default(),
             queue,
             device,
@@ -149,8 +161,8 @@ impl Skia {
             depth_or_array_layers: 1,
         };
         // SAFETY: the image has this size, format and these usages. `Canvas`
-        // keeps it, and the frames that sample it do. They come after Skia's
-        // work on the queue.
+        // keeps it, `finish` does until Skia's work is done, and the frames
+        // that sample it do.
         let handle = unsafe {
             let device = self
                 .device
@@ -205,18 +217,30 @@ impl Skia {
             target,
             handle,
             texture,
+            painted: Cell::new(0),
         })
     }
 
     /// Paints the part of the window whose top left corner is at `left`, `top`.
+    /// Slint repaints what has changed in the window since this picture's turn,
+    /// as with buffers of a swapchain. All pictures count, because each paint
+    /// uses up the changes, also those outside of its own part.
     pub fn paint(&self, canvas: &Canvas, left: i32, top: i32) -> Result<()> {
         let origin = (-left as f32, -top as f32);
+        let paint = self.paints.get() + 1;
+        self.paints.set(paint);
+        let age = match canvas.painted.replace(0) {
+            0 => 0,
+            last => u8::try_from(paint - last).unwrap_or(0),
+        };
         self.renderer
-            .render_to_target_transformed(&canvas.target, 0, 0., origin)
+            .render_to_target_transformed(&canvas.target, age, 0., origin)
             .map_err(|e| anyhow!("{e}"))?;
-        // SAFETY: a frame of age 0 clears the whole picture.
+        canvas.painted.set(paint);
+        // SAFETY: the first frame, of age 0, has cleared the whole picture.
         unsafe { canvas.handle.mark_externally_initialized() };
-        self.painted.borrow_mut().push(canvas.handle.clone());
+        let keep = (canvas.handle.clone(), canvas.texture.clone());
+        self.painted.borrow_mut().push(keep);
         Ok(())
     }
 
@@ -229,12 +253,19 @@ impl Skia {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         encoder.transition_resources(
             std::iter::empty(),
-            painted.iter().map(|texture| wgpu::TextureTransition {
+            painted.iter().map(|(texture, _)| wgpu::TextureTransition {
                 texture,
                 selector: None,
                 state: TextureUses::RESOURCE,
             }),
         );
         self.queue.submit([encoder.finish()]);
+        // Nobody may have composed a picture yet when it goes.
+        self.queue.on_submitted_work_done(move || drop(painted));
+    }
+
+    /// Waits for the GPU and frees pictures that are gone.
+    pub fn settle(&self) {
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
     }
 }

@@ -105,7 +105,8 @@ impl Session {
             && std::env::var_os("CHEETAH_UNCACHED_SCROLL").is_none();
         if pan {
             Change::Pan
-        } else if !dirty {
+        } else if !dirty || (motion && ui.settings_current()) {
+            // Fingers also move over a list at its end and between controls.
             Change::None
         } else if motion {
             Change::Settings

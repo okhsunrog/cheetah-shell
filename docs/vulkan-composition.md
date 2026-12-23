@@ -83,6 +83,8 @@ Vulkan composes in both columns. The other costs:
 The gesture costs the same, because the compositor only moves textures then. The text
 looks the same, and the edges of circles are smoother.
 
+These times are from before [partial paints](0011-slint-textures.md#partial-paints).
+
 FemtoVG on wgpu was not tried in the shell. It was slower than FemtoVG on GLES in the
 [drawer test](pixel-render-bench.md#slint-app-drawer).
 
@@ -272,11 +274,7 @@ GLES column names no compositor or scene, so they predict nothing here.
 
 ## Next steps
 
-1. Repaint only what changed. Settings paints its whole texture, 1440 × 4620, again for
-   every step of a scroll or an animation, at about 7 ms of CPU. Slint's Skia renderer
-   can repaint parts, but it remembers one picture per window, and the shell paints
-   several from one window.
-2. Live blur, which GLES cannot do cheaply.
+1. Live blur, which GLES cannot do cheaply.
 
 ## Side finding
 

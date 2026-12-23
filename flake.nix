@@ -15,6 +15,8 @@
           patches = [
             ./patches/slint-femtovg-framebuffer.patch
             ./patches/slint-flick-reversal.patch
+            ./patches/slint-skia-colorize.patch
+            ./patches/slint-skia-panvk.patch
           ];
         };
         materialSource = buildPkgs.applyPatches {

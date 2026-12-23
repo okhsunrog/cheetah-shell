@@ -125,7 +125,8 @@ impl Compositor {
         let beside_camera = settings::load_side_bar();
         let panel = output.panel(beside_camera);
         let initial = shell_ui::Atlas::new(&panel);
-        let bar = shell_ui::render_bar(painter(&mut backend, initial)?, initial, &handle)?;
+        #[cfg_attr(not(feature = "phone"), allow(unused_mut))]
+        let mut bar = shell_ui::render_bar(painter(&mut backend, initial)?, initial, &handle)?;
         bar.bar
             .global::<shell_ui::Preferences>()
             .set_screen(output.screen.clone());
@@ -154,6 +155,10 @@ impl Compositor {
         let session = session::Session::new(beside_camera);
 
         bar.bar.set_beside_camera(beside_camera);
+        #[cfg(feature = "phone")]
+        if native && let Err(e) = bar.warm(backend.renderer().map(|r| &*r)) {
+            tracing::warn!(%e, "warm the interface");
+        }
         let display = Display::<Server>::new()?;
         let dh = display.handle();
         let protocol_events = EventLoop::try_new()?;
