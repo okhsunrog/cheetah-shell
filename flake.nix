@@ -47,6 +47,23 @@
           src = vulkan-renderer;
           patches = [ ./patches/vulkan-renderer-c-char.patch ./patches/vulkan-renderer-poll.patch ];
         };
+        # skia-bindings downloads Skia, which the sandbox does not allow. It asks for the
+        # archive by name, so another version of it fails here instead of being mixed in.
+        skiaVersion = "0.157.0";
+        skiaArchives = {
+          aarch64-linux = "sha256-l4Z79a68LFGXGZ218TVqdtQguCG+F3aj5ftpUQsWk/c=";
+          x86_64-linux = "sha256-bj28Ad1yXTFZhRPySj60zdFh6vdTDTVYOfREfwH5T7w=";
+        };
+        skia = let
+          platform = pkgs.stdenv.hostPlatform;
+          name = "skia-binaries-30669978c3f39a73e8a7-${platform.parsed.cpu.name}-unknown-linux-gnu-ganesh-gl-jpegd-jpege-pdf-vulkan.tar.gz";
+        in buildPkgs.linkFarm "skia-${skiaVersion}" [{
+          inherit name;
+          path = buildPkgs.fetchurl {
+            url = "https://github.com/rust-skia/skia-binaries/releases/download/${skiaVersion}/${name}";
+            hash = skiaArchives.${platform.system};
+          };
+        }];
         graphics = with pkgs; [ fontconfig wayland libpulseaudio libinput seatd systemd libxkbcommon libglvnd libdrm libgbm vulkan-loader ];
       in {
         package = toolchain.rustPlatform.buildRustPackage {
@@ -66,6 +83,7 @@
             ln -s ${smithaySource} .deps/smithay
           '';
           buildFeatures = [ "phone" ];
+          SKIA_BINARIES_URL = "file://${skia}/skia-binaries-{key}.tar.gz";
           buildInputs = graphics;
           nativeBuildInputs = [ toolchain.pkg-config toolchain.makeWrapper buildPkgs.glslang ];
           # The in-process fixtures use wayland-client's dlopen backend.

@@ -7,14 +7,14 @@ use super::{
 };
 use crate::{
     panel::Rect,
-    render::{Clients, Painted, Request, damage, local_damage, protected},
+    render::{Clients, Painted, Request, Textures, damage, local_damage, protected},
     scene::{Overlay, Paint, Plan, Sprite},
 };
 use anyhow::{Context, Result};
 use smithay::{
     backend::{
         allocator::{Fourcc, dmabuf::Dmabuf},
-        renderer::{Bind, Color32F, Frame, ImportDma, Renderer, utils::draw_render_elements},
+        renderer::{Bind, Color32F, Frame, Renderer, utils::draw_render_elements},
     },
     utils::{Rectangle, Transform},
 };
@@ -113,11 +113,8 @@ impl Composition {
         for step in &plan.steps {
             match step {
                 Paint::Sprite(s) => {
-                    let (dmabuf, src) = textures
-                        .shared(s.source)
-                        .context("the interface has no shared textures")?;
-                    let texture = frame.interface(dmabuf)?;
-                    sprite(&mut frame, &texture, src, s, damage.for_clip(s.clip))?;
+                    let picture = interface(textures, s.source)?;
+                    sprite(&mut frame, picture, s, damage.for_clip(s.clip))?;
                 }
                 Paint::Solid(dst, rgba) => {
                     let local = local_damage(&damage.output, *dst);
@@ -214,7 +211,7 @@ impl Composition {
     fn prepare_backdrop(
         &mut self,
         renderer: &mut VulkanRenderer,
-        textures: &dyn crate::render::Textures,
+        textures: &dyn Textures,
         plan: &Plan,
         source: Rect,
     ) -> Result<()> {
@@ -225,10 +222,7 @@ impl Composition {
         }
         let size = ((area.w / 12).max(32), (area.h / 12).max(32));
         let mut texture = Texture::target(&renderer.dev, Fourcc::Abgr8888, size.into())?;
-        let (dmabuf, src) = textures
-            .shared(source)
-            .context("the interface has no shared textures")?;
-        let wallpaper = renderer.import_dmabuf(dmabuf, None)?;
+        let (wallpaper, src) = interface(textures, source)?;
         let (w, h) = wallpaper.dimensions();
         let norm = |x: i32, y: i32| [(f64::from(x) / w) as f32, (f64::from(y) / h) as f32];
         let (origin, extent) = (norm(src.loc.x, src.loc.y), norm(src.size.w, src.size.h));
@@ -248,14 +242,14 @@ impl Composition {
         let whole = Rectangle::from_size(size.into());
         frame.fill(
             Program::Blur,
-            &wallpaper,
+            wallpaper,
             Rectangle::new(
                 (src.loc.x, src.loc.y).into(),
                 (src.size.w, src.size.h).into(),
             )
             .to_f64(),
             whole,
-            Transform::Flipped180,
+            Transform::Normal,
             push,
         );
         let _ = frame.finish()?;
@@ -264,10 +258,16 @@ impl Composition {
     }
 }
 
+/// A part of the interface: its texture and where in it.
+fn interface(textures: &dyn Textures, source: Rect) -> Result<(&Texture, Rect)> {
+    textures
+        .canvas(source)
+        .context("the interface is not painted with Vulkan")
+}
+
 fn sprite(
     frame: &mut VulkanFrame<'_, '_>,
-    texture: &Texture,
-    src: Rect,
+    (texture, src): (&Texture, Rect),
     sprite: &Sprite,
     damage: &[Rect],
 ) -> Result<()> {
@@ -282,7 +282,7 @@ fn sprite(
         sprite.dest,
         &local_damage(damage, sprite.dest),
         sprite.opaque.as_slice(),
-        Transform::Flipped180,
+        Transform::Normal,
         sprite.alpha,
     )?;
     Ok(())

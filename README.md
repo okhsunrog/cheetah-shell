@@ -382,7 +382,7 @@ display power, sensors and real authentication require the device.
 
 - [snapshot.rs](src/snapshot.rs) records geometry and visible surface commits for one frame.
 - [scene.rs](src/scene.rs) builds ordered paint commands and selects texture samples.
-- [render.rs](src/render.rs) executes those commands on a supplied GLES target.
+- [render.rs](src/render.rs) executes those commands on a supplied GLES target, [vulkan](src/vulkan.rs) on the phone.
 - [session.rs](src/session.rs) coordinates shell input, actions and service results.
 - [shell_ui.rs](src/shell_ui.rs) owns the Slint platform adapter. [gesture-bar.slint](ui/gesture-bar.slint) composes the chrome and the [home and shade pages](ui/pages.slint).
 - [gesture.rs](src/gesture.rs) maps normalized input to card scale. Mouse and touch share the same transitions.

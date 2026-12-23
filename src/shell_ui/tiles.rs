@@ -1,11 +1,11 @@
 //! Independent raster targets in one logical Slint coordinate system.
 //! On a miss we paint the whole tile, preserving FemtoVG's normal clear.
-use super::{Atlas, GlesTexture};
+use super::{Atlas, painter::Picture};
 use crate::{
     panel::{Rect, rect},
     scene::Plan,
 };
-use smithay::backend::allocator::dmabuf::Dmabuf;
+use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Tile {
@@ -64,9 +64,7 @@ impl Tile {
 
 #[derive(Default)]
 struct Slot {
-    texture: Option<GlesTexture>,
-    /// The memory of `texture`, when another graphics API draws it.
-    shared: Option<Dmabuf>,
+    picture: Option<Picture>,
     dirty: bool,
     paints: u64,
 }
@@ -84,23 +82,22 @@ impl Tiles {
         for tile in Tile::ALL {
             let slot = &mut self.0[tile as usize];
             let size = tile.bounds(a).size;
-            if slot.texture.as_ref().is_some_and(|t| {
-                use smithay::backend::renderer::Texture;
-                t.size() != (size.w, size.h).into()
-            }) {
-                slot.texture = None;
-                slot.shared = None;
+            if slot
+                .picture
+                .as_ref()
+                .is_some_and(|p| p.size() != (size.w, size.h))
+            {
+                slot.picture = None;
             }
             slot.dirty = true;
         }
     }
     pub fn release_settings(&mut self) {
-        self.0[Tile::Settings as usize].texture = None;
-        self.0[Tile::Settings as usize].shared = None;
+        self.0[Tile::Settings as usize].picture = None;
     }
     fn needs_paint(&self, tile: Tile, required: &[bool; 5]) -> bool {
         let slot = &self.0[tile as usize];
-        required[tile as usize] && (slot.texture.is_none() || slot.dirty)
+        required[tile as usize] && (slot.picture.is_none() || slot.dirty)
     }
     pub fn report(&self, atlas: Atlas) -> serde_json::Value {
         let mut result = serde_json::Map::new();
@@ -110,9 +107,9 @@ impl Tiles {
             result.insert(
                 tile.name().into(),
                 serde_json::json!({
-                    "width":size.w,"height":size.h,"resident":slot.texture.is_some(),
-                    "dirty":slot.dirty || slot.texture.is_none(),"paints":slot.paints,
-                    "bytes":if slot.texture.is_some(){i64::from(size.w)*i64::from(size.h)*4}else{0}
+                    "width":size.w,"height":size.h,"resident":slot.picture.is_some(),
+                    "dirty":slot.dirty || slot.picture.is_none(),"paints":slot.paints,
+                    "bytes":if slot.picture.is_some(){i64::from(size.w)*i64::from(size.h)*4}else{0}
                 }),
             );
         }
@@ -122,31 +119,43 @@ impl Tiles {
 
 impl crate::render::Textures for super::ShellUi {
     /// Translate a Slint source rectangle to bottom-origin texture pixels.
-    fn sample(&self, src: Rect) -> (&GlesTexture, Rect) {
-        let (slot, src) = self.locate(src);
-        let texture = slot.texture.as_ref();
-        (texture.expect("visible tile must be painted"), src)
+    fn sample(&self, src: Rect) -> Option<(&GlesTexture, Rect)> {
+        let (picture, src, bounds) = self.locate(src);
+        match picture.expect("visible tile must be painted") {
+            Picture::Gles(texture) => Some((texture, from_bottom(src, bounds))),
+            #[cfg(feature = "phone")]
+            Picture::Skia(_) => None,
+        }
     }
 
-    fn shared(&self, src: Rect) -> Option<(&Dmabuf, Rect)> {
-        let (slot, src) = self.locate(src);
-        Some((slot.shared.as_ref()?, src))
+    #[cfg(feature = "phone")]
+    fn canvas(&self, src: Rect) -> Option<(&crate::vulkan::Texture, Rect)> {
+        match self.locate(src) {
+            (Some(Picture::Skia(canvas)), src, _) => Some((&canvas.texture, src)),
+            _ => None,
+        }
     }
 }
 
+fn from_bottom(src: Rect, bounds: Rect) -> Rect {
+    rect(
+        src.loc.x,
+        bounds.size.h - src.loc.y - src.size.h,
+        src.size.w,
+        src.size.h,
+    )
+}
+
 impl super::ShellUi {
-    fn locate(&self, src: Rect) -> (&Slot, Rect) {
+    /// The picture that has `src`, where in it, and the picture's part of the window.
+    fn locate(&self, src: Rect) -> (Option<&Picture>, Rect, Rect) {
         let tile = Tile::source(self.atlas, src);
         let bounds = tile.bounds(self.atlas);
         debug_assert!(bounds.contains_rect(src), "{tile:?} {bounds:?} {src:?}");
         (
-            &self.tiles.0[tile as usize],
-            rect(
-                src.loc.x - bounds.loc.x,
-                bounds.loc.y + bounds.size.h - src.loc.y - src.size.h,
-                src.size.w,
-                src.size.h,
-            ),
+            self.tiles.0[tile as usize].picture.as_ref(),
+            Rect::new(src.loc - bounds.loc, src.size),
+            bounds,
         )
     }
 }
@@ -164,12 +173,10 @@ impl super::ShellUi {
         for tile in Tile::ALL {
             let slot = &mut self.tiles.0[tile as usize];
             if !keep[tile as usize]
-                && let Some(texture) = slot.texture.take()
+                && let Some(picture) = slot.picture.take()
             {
-                use smithay::backend::renderer::Texture;
-                slot.shared = None;
-                let size = texture.size();
-                bytes += size.w as u64 * size.h as u64 * 4;
+                let (w, h) = picture.size();
+                bytes += w as u64 * h as u64 * 4;
                 slot.dirty = true;
             }
         }
@@ -180,9 +187,10 @@ impl super::ShellUi {
         self.tiles.report(self.atlas)
     }
 
+    /// `parent` composes the screen, if GLES does.
     pub fn paint_tiles(
         &mut self,
-        parent: &mut super::GlesRenderer,
+        parent: Option<&GlesRenderer>,
         plan: &Plan,
     ) -> anyhow::Result<()> {
         let mut required = [false; Tile::ALL.len()];
@@ -197,25 +205,8 @@ impl super::ShellUi {
         }
         let a = self.atlas;
         let start = std::time::Instant::now();
-        unsafe {
-            parent.egl_context().make_current()?;
-        }
-        self.handoff(&self.context)?;
+        self.painter.begin(parent, a.stencil())?;
         let retired = start.elapsed();
-        if self.stencil_size != (a.width, a.stencil_height()) {
-            use glow::HasContext;
-            unsafe {
-                self.gl
-                    .bind_renderbuffer(glow::RENDERBUFFER, Some(self.stencil));
-                self.gl.renderbuffer_storage(
-                    glow::RENDERBUFFER,
-                    glow::STENCIL_INDEX8,
-                    a.width,
-                    a.stencil_height(),
-                );
-            }
-            self.stencil_size = (a.width, a.stencil_height());
-        }
         let mut pixels = 0u64;
         for tile in Tile::ALL {
             if !self.tiles.needs_paint(tile, &required) {
@@ -223,16 +214,9 @@ impl super::ShellUi {
             }
             let bounds = tile.bounds(a);
             let slot = &mut self.tiles.0[tile as usize];
-            if slot.texture.is_none() {
+            if slot.picture.is_none() {
                 let (w, h) = (bounds.size.w, bounds.size.h);
-                (slot.texture, slot.shared) = match &mut self.exporter {
-                    Some(exporter) => {
-                        use smithay::backend::renderer::ImportDma;
-                        let dmabuf = exporter.allocate(w, h)?;
-                        (Some(parent.import_dmabuf(&dmabuf, None)?), Some(dmabuf))
-                    }
-                    None => (Some(super::allocate(parent, &self.gl, w, h)?), None),
-                };
+                slot.picture = Some(self.painter.picture(parent, w, h)?);
             }
             if tile == Tile::Settings {
                 use slint::ComponentHandle;
@@ -243,11 +227,8 @@ impl super::ShellUi {
                     .global::<super::Preferences>()
                     .set_list_inset((f64::from(self.list_inset) / a.scale) as f32);
             }
-            self.raster(
-                self.tiles.0[tile as usize].texture.as_ref().unwrap(),
-                bounds.loc.x,
-                bounds.loc.y,
-            )?;
+            let picture = self.tiles.0[tile as usize].picture.as_ref();
+            self.painter.paint(picture.expect("just made"), bounds)?;
             if tile == Tile::Settings {
                 self.painted_scroll = self.scroll_px();
             }
@@ -264,26 +245,12 @@ impl super::ShellUi {
                 );
             }
         }
-        // Release the last attachment so closing Settings never pins its storage.
-        use glow::HasContext;
-        unsafe {
-            self.gl
-                .bind_framebuffer(glow::FRAMEBUFFER, Some(self.framebuffer));
-            self.gl.framebuffer_texture_2d(
-                glow::FRAMEBUFFER,
-                glow::COLOR_ATTACHMENT0,
-                glow::TEXTURE_2D,
-                None,
-                0,
-            );
-        }
         let issued = start.elapsed();
-        self.handoff(parent.egl_context())?;
+        self.painter.end(parent)?;
         self.revision = self.revision.wrapping_add(1);
         if self.trace {
             tracing::info!(
                 pixels,
-                fences = self.fences,
                 retire_us = retired.as_micros() as u64,
                 render_us = (issued - retired).as_micros() as u64,
                 wait_us = (start.elapsed() - issued).as_micros() as u64,

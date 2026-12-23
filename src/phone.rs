@@ -3,22 +3,21 @@ use crate::{
     display::{Fallback, Link, Size},
     dqe::{Color, ProfileId, Profiles},
     kms::{Buffers, Kms, Plane},
-    shell_ui::Exporter,
+    server::Offer,
     state::ShellState,
     transaction::{Attempt, Extent, ModeChange, Output, OutputTransaction, Retry},
-    vulkan::{self, VulkanRenderer},
+    vulkan::{self, Skia, VulkanRenderer},
 };
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result, anyhow};
 use smithay::{
     backend::{
         allocator::{
-            Allocator, Fourcc, Modifier, Slot,
-            dmabuf::{AsDmabuf, Dmabuf},
-            format::FormatSet,
-            gbm::{GbmAllocator, GbmBuffer, GbmBufferFlags, GbmDevice},
+            Fourcc, Slot,
+            dmabuf::Dmabuf,
+            gbm::{GbmBuffer, GbmDevice},
         },
         drm::{DrmDevice, DrmDeviceFd, DrmEvent, DrmEventTime},
-        egl::{EGLContext, EGLDevice, EGLDisplay},
+        egl::{EGLContext, EGLDisplay},
         libinput::{LibinputInputBackend, LibinputSessionInterface},
         renderer::{
             Bind, ImportDma, Renderer,
@@ -87,10 +86,11 @@ impl Extent for DrmMode {
 }
 
 pub struct Phone {
-    pub renderer: GlesRenderer,
-    /// Composes the frames instead of `renderer`, which then only serves the
-    /// interface and screenshots.
+    /// One of the two composes the frames.
     vulkan: Option<VulkanRenderer>,
+    gles: Option<GlesRenderer>,
+    /// The interface's painter that goes with Vulkan, until the shell takes it.
+    skia: Option<Skia>,
     modes: Vec<DrmMode>,
     // Size and nominal rate of each mode, in the same order.
     timings: Vec<(Size, i32)>,
@@ -129,16 +129,21 @@ pub fn panel_idles() -> bool {
         .is_ok_and(|hz| hz.trim() != "0")
 }
 
-/// Vulkan composes the frames. With `CHEETAH_RENDERER=gles`, or when the driver
-/// lacks something, GLES does.
-fn vulkan() -> Option<VulkanRenderer> {
+/// Vulkan composes the frames and Skia paints the interface with it. With
+/// `CHEETAH_RENDERER=gles`, or when the driver lacks something, GLES does both.
+fn vulkan() -> Option<(VulkanRenderer, Skia)> {
     if std::env::var_os("CHEETAH_RENDERER").is_some_and(|v| v == "gles") {
         return None;
     }
-    match vulkan::Device::new().and_then(VulkanRenderer::new) {
-        Ok(renderer) => {
+    let start = || {
+        let renderer = VulkanRenderer::new(vulkan::Device::new()?)?;
+        let skia = Skia::new(renderer.dev.clone())?;
+        anyhow::Ok((renderer, skia))
+    };
+    match start() {
+        Ok((renderer, skia)) => {
             tracing::info!(gpu = renderer.dev.name, "composing with Vulkan");
-            Some(renderer)
+            Some((renderer, skia))
         }
         Err(e) => {
             tracing::error!(e = %format_args!("{e:#}"), "Vulkan is unusable, composing with GLES");
@@ -219,17 +224,20 @@ impl Phone {
             tracing::warn!("incomplete gs-decon DQE properties, disabling calibration");
         }
         let gbm = GbmDevice::new(fd)?;
-        let display = unsafe { EGLDisplay::new(gbm.clone()) }?;
-        let renderer = unsafe { GlesRenderer::new(EGLContext::new(&display)?) }?;
-        let mut formats = Bind::<Dmabuf>::supported_formats(&renderer)
-            .context("no renderable DMA-BUF formats")?;
-        let vulkan = vulkan();
-        if let Some(vulkan) = &vulkan {
-            formats = formats
-                .intersection(&vulkan.dev.rendered)
-                .copied()
-                .collect();
+        let (vulkan, skia) = vulkan().unzip();
+        let gles = match &vulkan {
+            Some(_) => None,
+            None => {
+                let display = unsafe { EGLDisplay::new(gbm.clone()) }?;
+                Some(unsafe { GlesRenderer::new(EGLContext::new(&display)?) }?)
+            }
+        };
+        let formats = match (&vulkan, &gles) {
+            (Some(vulkan), _) => Bind::<Dmabuf>::supported_formats(vulkan),
+            (None, Some(gles)) => Bind::<Dmabuf>::supported_formats(gles),
+            (None, None) => None,
         }
+        .context("no renderable DMA-BUF formats")?;
         let preferred = if prefs.depth == 10 {
             &[
                 Fourcc::Argb2101010,
@@ -406,8 +414,9 @@ impl Phone {
             "acquired phone display and input"
         );
         Ok(Self {
-            renderer,
             vulkan,
+            gles,
+            skia,
             reported: mode,
             refused: rejected,
             rejected,
@@ -616,12 +625,22 @@ impl Phone {
         self.rejected = Some(refused);
     }
 
-    /// The renderer keeps an EGL image for each buffer it has drawn to.
-    /// Destroy those of dropped buffers so the scanout pool gets them back.
+    /// The renderer keeps an image of each buffer it has drawn to. Destroy
+    /// those of dropped buffers so the scanout pool gets them back.
     fn release(&mut self) {
-        if let Err(e) = self.renderer.cleanup_texture_cache() {
+        if let Err(e) = self.cleanup() {
             tracing::warn!(%e, "release scanout buffers");
         }
+    }
+
+    pub fn cleanup(&mut self) -> Result<()> {
+        if let Some(vulkan) = &mut self.vulkan {
+            vulkan.cleanup_texture_cache()?;
+        }
+        if let Some(gles) = &mut self.gles {
+            gles.cleanup_texture_cache()?;
+        }
+        Ok(())
     }
 
     pub fn calibrated(&self) -> bool {
@@ -824,38 +843,34 @@ impl Phone {
         true
     }
 
-    /// Client formats that Vulkan samples, when it draws the clients.
-    pub fn composed_formats(&self) -> Option<FormatSet> {
-        Some(self.vulkan.as_ref()?.dmabuf_formats())
+    /// The clients' buffers go to Vulkan, when it draws them.
+    pub fn offer(&self) -> Option<Offer> {
+        let vulkan = self.vulkan.as_ref()?;
+        Some(Offer {
+            device: vulkan.dev.node,
+            formats: vulkan.dmabuf_formats(),
+        })
+    }
+
+    pub fn import(&mut self, buffer: &Dmabuf) -> Result<()> {
+        if let Some(vulkan) = &mut self.vulkan {
+            vulkan.import_dmabuf(buffer, None)?;
+        } else if let Some(gles) = &mut self.gles {
+            gles.import_dmabuf(buffer, None)?;
+        }
+        Ok(())
+    }
+
+    pub fn gles(&mut self) -> Option<&mut GlesRenderer> {
+        self.gles.as_mut()
+    }
+
+    pub fn take_skia(&mut self) -> Option<Skia> {
+        self.skia.take()
     }
 
     pub fn has_vulkan(&self) -> bool {
         self.vulkan.is_some()
-    }
-
-    /// Memory for textures that GLES paints and Vulkan composes.
-    pub fn exporter(&self) -> Result<Exporter> {
-        let vulkan = self.vulkan.as_ref().context("no Vulkan renderer")?;
-        let display = self.renderer.egl_context().display();
-        let node = EGLDevice::device_for_display(display)?.render_device_path()?;
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(node)?;
-        let mut gbm = GbmAllocator::new(GbmDevice::new(file)?, GbmBufferFlags::RENDERING);
-        let code = Fourcc::Abgr8888;
-        let modifiers: Vec<_> = display
-            .dmabuf_render_formats()
-            .intersection(display.dmabuf_texture_formats())
-            .filter(|f| f.code == code && f.modifier != Modifier::Invalid)
-            .filter(|f| vulkan.dev.sampled.contains(f))
-            .map(|f| f.modifier)
-            .collect();
-        ensure!(!modifiers.is_empty(), "no common texture layout");
-        Ok(Exporter::new(move |w, h| {
-            let buffer = gbm.create_buffer(w as u32, h as u32, code, &modifiers)?;
-            Ok(buffer.export()?)
-        }))
     }
 
     /// The next buffer of the screen for Vulkan.
@@ -867,26 +882,17 @@ impl Phone {
         Ok(Some((vulkan, dmabuf, usize::from(slot.age()))))
     }
 
-    /// GLES and the buffer that Vulkan has just composed.
-    pub fn compared(&mut self) -> Option<(&mut GlesRenderer, &mut Dmabuf)> {
+    /// Vulkan and the buffer it has just composed.
+    pub fn composed(&mut self) -> Option<(&mut VulkanRenderer, &mut Dmabuf)> {
         let (_, dmabuf, _) = self.next.as_mut()?;
-        Some((&mut self.renderer, dmabuf))
-    }
-
-    /// GLES, and whether Vulkan takes a client buffer too.
-    pub fn importers(&mut self) -> (&mut GlesRenderer, impl FnMut(&Dmabuf) -> bool) {
-        let vulkan = &mut self.vulkan;
-        (&mut self.renderer, move |buffer: &Dmabuf| {
-            vulkan
-                .as_mut()
-                .is_none_or(|v| v.import_dmabuf(buffer, None).is_ok())
-        })
+        Some((self.vulkan.as_mut()?, dmabuf))
     }
 
     pub fn bind(&mut self) -> Result<(&mut GlesRenderer, GlesTarget<'_>, usize)> {
+        let gles = self.gles.as_mut().context("no GLES renderer")?;
         let (slot, dmabuf, _) = self.next.insert(self.buffers.acquire(&self.kms)?);
-        let target = self.renderer.bind(dmabuf)?;
-        Ok((&mut self.renderer, target, usize::from(slot.age())))
+        let target = gles.bind(dmabuf)?;
+        Ok((gles, target, usize::from(slot.age())))
     }
 
     pub fn submit(

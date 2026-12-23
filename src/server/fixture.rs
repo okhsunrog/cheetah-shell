@@ -226,8 +226,7 @@ impl Fixture {
         let display = Display::new().unwrap();
         let mut dh = display.handle();
         let events = EventLoop::try_new().unwrap();
-        let mut server =
-            Server::new(&dh, None, events.handle(), None, None, Default::default()).unwrap();
+        let mut server = Server::new(&dh, None, events.handle(), None, Default::default()).unwrap();
         let panel = Panel::new((1440, 3120).into(), Rotation::Upright, false);
         let output = Output::new(
             "virtual".into(),

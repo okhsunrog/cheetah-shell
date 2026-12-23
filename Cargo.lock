@@ -767,6 +767,7 @@ dependencies = [
  "glow 0.18.0",
  "i-slint-core",
  "i-slint-renderer-femtovg",
+ "i-slint-renderer-skia",
  "png",
  "proptest",
  "pulsectl-rs",
@@ -785,6 +786,7 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-wlr",
+ "wgpu 31.0.1",
  "zbus",
 ]
 

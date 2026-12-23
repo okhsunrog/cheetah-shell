@@ -10,25 +10,26 @@ use crate::{
     scene::{Overlay, Paint, Plan, Sprite},
     snapshot::SceneSnapshot,
 };
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use smithay::{
-    backend::{
-        allocator::dmabuf::Dmabuf,
-        renderer::{
-            Color32F, Frame, Renderer,
-            gles::{GlesFrame, GlesRenderer, GlesTarget, GlesTexture, ffi},
-            sync::SyncPoint,
-            utils::draw_render_elements,
-        },
+    backend::renderer::{
+        Color32F, Frame, Renderer,
+        gles::{GlesFrame, GlesRenderer, GlesTarget, GlesTexture, ffi},
+        sync::SyncPoint,
+        utils::draw_render_elements,
     },
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::{Physical, Rectangle, Size, Transform},
 };
 
 pub trait Textures {
-    fn sample(&self, source: Rect) -> (&GlesTexture, Rect);
-    /// The same pixels for another graphics API.
-    fn shared(&self, source: Rect) -> Option<(&Dmabuf, Rect)>;
+    /// None if GLES has not painted it.
+    fn sample(&self, source: Rect) -> Option<(&GlesTexture, Rect)>;
+    /// What Skia has painted, top row first.
+    #[cfg(feature = "phone")]
+    fn canvas(&self, _: Rect) -> Option<(&crate::vulkan::Texture, Rect)> {
+        None
+    }
 }
 
 /// The renderer that executes the paint plans.
@@ -37,7 +38,7 @@ pub enum Composer {
     #[cfg(feature = "phone")]
     Vulkan(
         Box<crate::vulkan::Composition>,
-        Option<Box<crate::vulkan::Comparison>>,
+        Option<crate::vulkan::Shots>,
     ),
 }
 
@@ -242,6 +243,9 @@ pub(crate) fn local_damage(damage: &[Rect], dst: Rect) -> Vec<Rect> {
         .collect()
 }
 
+/// Only one Slint renderer runs, and GLES cannot sample what Skia paints.
+pub(crate) const FOREIGN: &str = "the interface is not painted with GLES";
+
 fn sprite(
     frame: &mut GlesFrame<'_, '_>,
     textures: &dyn Textures,
@@ -252,7 +256,7 @@ fn sprite(
     if local.is_empty() {
         return Ok(());
     }
-    let (texture, src) = textures.sample(sprite.source);
+    let (texture, src) = textures.sample(sprite.source).context(FOREIGN)?;
     let src = Rectangle::new(
         (src.loc.x, src.loc.y).into(),
         (src.size.w, src.size.h).into(),
@@ -294,11 +298,8 @@ mod tests {
 
     struct NoTextures;
     impl Textures for NoTextures {
-        fn sample(&self, _: Rect) -> (&GlesTexture, Rect) {
+        fn sample(&self, _: Rect) -> Option<(&GlesTexture, Rect)> {
             panic!("protected pass sampled a shell texture")
-        }
-        fn shared(&self, _: Rect) -> Option<(&Dmabuf, Rect)> {
-            None
         }
     }
 

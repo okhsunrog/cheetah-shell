@@ -125,8 +125,7 @@ impl Compositor {
         let beside_camera = settings::load_side_bar();
         let panel = output.panel(beside_camera);
         let initial = shell_ui::Atlas::new(&panel);
-        #[cfg_attr(not(feature = "phone"), allow(unused_mut))]
-        let mut bar = shell_ui::render_bar(backend.renderer(), initial, &handle)?;
+        let bar = shell_ui::render_bar(painter(&mut backend, initial)?, initial, &handle)?;
         bar.bar
             .global::<shell_ui::Preferences>()
             .set_screen(output.screen.clone());
@@ -143,15 +142,13 @@ impl Compositor {
 
         let composition = match &mut backend {
             #[cfg(feature = "phone")]
-            backend::Backend::Phone(phone) if phone.has_vulkan() => {
-                bar.share_textures(phone.exporter()?);
-                render::Composer::Vulkan(
-                    Box::new(crate::vulkan::Composition::new()),
-                    crate::vulkan::Comparison::from_env(&mut phone.renderer).map(Box::new),
-                )
-            }
+            backend::Backend::Phone(phone) if phone.has_vulkan() => render::Composer::Vulkan(
+                Box::new(crate::vulkan::Composition::new()),
+                crate::vulkan::Shots::from_env(),
+            ),
             backend => {
-                render::Composer::Gles(Box::new(render::Composition::new(backend.renderer())?))
+                let gles = backend.renderer().context("no renderer")?;
+                render::Composer::Gles(Box::new(render::Composition::new(gles)?))
             }
         };
         let session = session::Session::new(beside_camera);
@@ -165,17 +162,11 @@ impl Compositor {
             backend::Backend::Phone(phone) => Some(phone.scanout_formats()?),
             backend::Backend::Nested(_) | backend::Backend::Headless(_) => None,
         };
-        let composed = match &backend {
-            #[cfg(feature = "phone")]
-            backend::Backend::Phone(phone) => phone.composed_formats(),
-            backend::Backend::Nested(_) | backend::Backend::Headless(_) => None,
-        };
         let mut server = Server::new(
             &dh,
-            Some(backend.renderer()),
+            backend.offer(),
             protocol_events.handle(),
             scanout,
-            composed,
             frames.clone(),
         )?;
         if let Some(path) = crate::services::preferences::config_file("edge-to-edge")
@@ -368,4 +359,14 @@ impl Compositor {
         self.scheduler.collect(&mut self.shell.requests);
         self.scheduler.collect(&mut self.server.requests);
     }
+}
+
+fn painter(backend: &mut backend::Backend, atlas: shell_ui::Atlas) -> Result<shell_ui::Painter> {
+    #[cfg(feature = "phone")]
+    if let backend::Backend::Phone(phone) = backend
+        && let Some(skia) = phone.take_skia()
+    {
+        return Ok(shell_ui::Painter::Skia(Box::new(skia)));
+    }
+    shell_ui::Painter::gles(backend.renderer().context("no renderer")?, atlas.stencil())
 }

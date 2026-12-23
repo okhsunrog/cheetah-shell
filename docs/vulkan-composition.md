@@ -1,7 +1,8 @@
 # Vulkan composition
 
-The phone composes its frames with Vulkan. `CHEETAH_RENDERER=gles` brings GLES back,
-which also steps in when the driver lacks something.
+The phone composes its frames with Vulkan, and Slint paints the interface with Skia on
+the same device. `CHEETAH_RENDERER=gles` brings back GLES with FemtoVG, which also
+steps in when the driver lacks something. Without either reason no GLES context exists.
 The first part compares the two on the phone. The rest is the research before
 it: what drawing costs on this GPU and what other compositors do.
 
@@ -37,10 +38,11 @@ The kernel's `drm-engine-panthor` counter adds up the driver's three queues, so 
 shows twice the real GPU time for Vulkan. Timestamps slow Vulkan down, because
 they make the queues wait for each other. Measure power without them.
 
-`CHEETAH_COMPARE=N` draws every Nth frame with GLES as well and compares the
-pixels. Windows from shared memory, GPU windows and Chromium, the drawer, the
-shade, Overview, four orientations and frames after deep sleep have no pixel that
-differs by more than 2 of 255. The navigation handle is the exception, on purpose:
+While GLES still painted the interface, a test mode drew every Nth frame with GLES as
+well and compared the pixels (`CHEETAH_COMPARE`, up to commit 9d546cf). Windows from
+shared memory, GPU windows and Chromium, the drawer, the shade, Overview, four
+orientations and frames after deep sleep have no pixel that differs by more than 2 of
+255. The navigation handle is the exception, on purpose:
 Vulkan shades each pixel of it by what is under that pixel. The lock screen, with
 `swaylock`, has no pixel that differs at all.
 
@@ -51,7 +53,41 @@ The comparison found three faults of the GLES path, now fixed:
 - The blurred backdrop repeated at its edges.
 - Scaled windows mixed the opposite edge into their rim.
 
-Not done: Slint still paints with GLES, and screenshots go through GLES.
+`CHEETAH_SHOT=FILE` keeps a picture of the screen in FILE, for debugging.
+
+## The interface
+
+Slint paints the bars, the drawer, the shade and Settings into textures when their
+content changes. Skia records its own Vulkan commands and takes only the device and the
+images from wgpu, so its pictures need no copy and no fence. 23 December 2026, GPU at
+848 MHz, memory at 2028 MHz, the median of 30 repaints:
+
+| Repaint of a whole texture, CPU and GPU, ms | FemtoVG, GLES | Skia, Vulkan |
+| --- | ---: | ---: |
+| Status | 0.5 | 0.6 |
+| Home screen parts | 2.9–3.0 | 1.9–2.1 |
+| Drawer | 3.7 | 1.9–2.0 |
+| Shade | 2.3–2.5 | 1.1 |
+| Shade for the first time | 41–42 | 13–16 |
+| Drawer for the first time | 14–15 | 8–9 |
+
+Vulkan composes in both columns. The other costs:
+
+| | FemtoVG, GLES | Skia, Vulkan |
+| --- | ---: | ---: |
+| Proportional memory of the process, MB | 131–137 | 111–118 |
+| GPU memory, MB (may count shared textures twice with GLES) | 263–285 | 156–159 |
+| Overview gesture, mW | 473, 494 | 474, 476 |
+| Program, MB | 44 | 57 |
+
+The gesture costs the same, because the compositor only moves textures then. The text
+looks the same, and the edges of circles are smoother.
+
+FemtoVG on wgpu was not tried in the shell. It was slower than FemtoVG on GLES in the
+[drawer test](pixel-render-bench.md#slint-app-drawer).
+
+Skia comes as a prebuilt library from rust-skia. `flake.nix` names the archive with the
+hash of its version, so a new `skia-safe` needs new entries there.
 
 ## Video
 
@@ -236,10 +272,10 @@ GLES column names no compositor or scene, so they predict nothing here.
 
 ## Next steps
 
-1. Slint on Vulkan, one device, no EGL. `FemtoVGWGPURenderer` and
-   `SkiaWGPU31Renderer` both have `render_to_texture`, and wgpu accepts an external
-   `VkDevice`. FemtoVG on wgpu was slower than on GLES in the
-   [drawer test](pixel-render-bench.md#slint-app-drawer), Skia was not.
+1. Repaint only what changed. Settings paints its whole texture, 1440 × 4620, again for
+   every step of a scroll or an animation, at about 7 ms of CPU. Slint's Skia renderer
+   can repaint parts, but it remembers one picture per window, and the shell paints
+   several from one window.
 2. Live blur, which GLES cannot do cheaply.
 
 ## Side finding

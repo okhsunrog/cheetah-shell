@@ -2,7 +2,6 @@
 //! Client hints also follow host presentation and KMS completion.
 use super::Compositor;
 use crate::{scene::Plan, scheduler::Reason};
-use smithay::backend::renderer::Renderer as _;
 use std::time::Instant;
 
 impl Compositor {
@@ -37,7 +36,7 @@ impl Compositor {
             let bytes = self.bar.trim_hidden(plan.as_ref());
             shell.apps.memory.trimmed(bytes);
             if bytes > 0
-                && let Err(e) = self.backend.renderer().cleanup_texture_cache()
+                && let Err(e) = self.backend.cleanup()
             {
                 tracing::warn!(%e,"retire unused shell textures");
             }

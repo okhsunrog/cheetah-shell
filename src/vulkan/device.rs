@@ -3,7 +3,10 @@
 use super::pipeline::Pipelines;
 use anyhow::{Context, Result, ensure};
 use ash::{ext, khr, vk};
-use smithay::backend::allocator::{Format, Fourcc, Modifier, format::FormatSet};
+use smithay::{
+    backend::allocator::{Format, Fourcc, Modifier, format::FormatSet},
+    reexports::rustix,
+};
 use std::{
     ffi::CStr,
     os::fd::{AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd},
@@ -23,9 +26,14 @@ pub struct Device {
     pub name: String,
     pub sampled: FormatSet,
     pub rendered: FormatSet,
+    /// Number of the GPU's render node.
+    pub node: Option<u64>,
     pub pipelines: Pipelines,
-    instance: ash::Instance,
-    _entry: ash::Entry,
+    pub physical: vk::PhysicalDevice,
+    pub extensions: Vec<&'static CStr>,
+    pub instance_extensions: Vec<&'static CStr>,
+    pub(super) instance: ash::Instance,
+    pub(super) entry: ash::Entry,
 }
 
 /// Formats of client buffers. DRM names the bytes from the last to the first.
@@ -84,8 +92,12 @@ impl Device {
             let app = vk::ApplicationInfo::default()
                 .application_name(c"cheetah-shell")
                 .api_version(vk::API_VERSION_1_3);
+            let instance_extensions = super::skia::instance_extensions(&entry)?;
+            let names: Vec<_> = instance_extensions.iter().map(|n| n.as_ptr()).collect();
             let instance = entry.create_instance(
-                &vk::InstanceCreateInfo::default().application_info(&app),
+                &vk::InstanceCreateInfo::default()
+                    .application_info(&app)
+                    .enabled_extension_names(&names),
                 None,
             )?;
             let physical = instance
@@ -119,21 +131,30 @@ impl Device {
             let queues = [vk::DeviceQueueCreateInfo::default()
                 .queue_family_index(family)
                 .queue_priorities(&[1.])];
-            let mut v13 = vk::PhysicalDeviceVulkan13Features::default()
-                .dynamic_rendering(true)
-                .synchronization2(true);
+            let mut dynamic =
+                vk::PhysicalDeviceDynamicRenderingFeatures::default().dynamic_rendering(true);
+            let mut sync =
+                vk::PhysicalDeviceSynchronization2Features::default().synchronization2(true);
             let mut tile = vk::PhysicalDeviceShaderTileImageFeaturesEXT::default()
                 .shader_tile_image_color_read_access(true);
-            let names = EXTENSIONS.map(CStr::as_ptr);
-            let handle = instance.create_device(
+            let mut extensions = EXTENSIONS.to_vec();
+            let mut features = super::skia::requirements(
+                &entry,
+                &instance,
+                &instance_extensions,
                 physical,
-                &vk::DeviceCreateInfo::default()
-                    .queue_create_infos(&queues)
-                    .enabled_extension_names(&names)
-                    .push_next(&mut v13)
-                    .push_next(&mut tile),
-                None,
+                &mut extensions,
             )?;
+            let names: Vec<_> = extensions.iter().map(|n| n.as_ptr()).collect();
+            let info = vk::DeviceCreateInfo::default()
+                .queue_create_infos(&queues)
+                .enabled_extension_names(&names);
+            let info = features.add_to_device_create(info);
+            let info = info
+                .push_next(&mut dynamic)
+                .push_next(&mut sync)
+                .push_next(&mut tile);
+            let handle = instance.create_device(physical, &info, None)?;
             let (sampled, rendered) = formats(&instance, physical);
             Ok(Arc::new(Self {
                 push: khr::push_descriptor::Device::new(&instance, &handle),
@@ -146,10 +167,14 @@ impl Device {
                 name,
                 sampled,
                 rendered,
+                node: node(&instance, physical),
                 pipelines: Pipelines::new(&handle)?,
                 handle,
+                physical,
+                extensions,
+                instance_extensions,
                 instance,
-                _entry: entry,
+                entry,
             }))
         }
     }
@@ -212,6 +237,16 @@ impl Device {
         let _ = fd.into_raw_fd();
         Ok(())
     }
+}
+
+/// Clients allocate their buffers on this device.
+fn node(instance: &ash::Instance, physical: vk::PhysicalDevice) -> Option<u64> {
+    let mut drm = vk::PhysicalDeviceDrmPropertiesEXT::default();
+    let mut props = vk::PhysicalDeviceProperties2::default().push_next(&mut drm);
+    // SAFETY: a driver without the extension leaves the zeros in place.
+    unsafe { instance.get_physical_device_properties2(physical, &mut props) };
+    (drm.has_render != 0)
+        .then(|| rustix::fs::makedev(drm.render_major as u32, drm.render_minor as u32))
 }
 
 const SAMPLED: vk::FormatFeatureFlags = vk::FormatFeatureFlags::from_raw(

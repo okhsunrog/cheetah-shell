@@ -19,6 +19,7 @@ futures-lite = "2.6.1"
 glow = "0.18.0"
 i-slint-core = { version = "1.20.0", path = ".deps/slint/internal/core", default-features = false, features = ["accessibility-text"] }
 i-slint-renderer-femtovg = { version = "1.20.0", path = ".deps/slint/internal/renderers/femtovg", features = ["opengl"] }
+i-slint-renderer-skia = { version = "1.20.0", path = ".deps/slint/internal/renderers/skia", default-features = false, features = ["vulkan", "wgpu-31"], optional = true }
 png = "0.18.1"
 pulsectl-rs = "0.3.2"
 serde = { version = "1.0.230", features = ["derive"] }
@@ -34,6 +35,7 @@ udev = { version = "0.9.3", features = ["sync"] }
 usbpd = { git = "https://github.com/okhsunrog/usbpd", rev = "5f83f4af6ef161b4585d7aa2a01663a4c50fd4cf", version = "3.1.0" }
 wayland-client = { version = "0.31.15", optional = true }
 wayland-protocols = { version = "0.32.13", features = ["client", "unstable"], optional = true }
+wgpu = { version = "31.0.1", default-features = false, features = ["vulkan"], optional = true }
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 
 [dev-dependencies]
@@ -46,7 +48,7 @@ wayland-protocols-wlr = { version = "0.3.12", features = ["client"] }
 slint-build = { version = "1.20.0", path = ".deps/slint/api/rs/build" }
 
 [features]
-phone = ["dep:ash", "dep:evdev", "dep:wayland-client", "dep:wayland-protocols", "smithay/backend_drm", "smithay/backend_gbm", "smithay/backend_gbm_has_fd_for_plane", "smithay/backend_gbm_has_create_with_modifiers2", "smithay/backend_libinput", "smithay/backend_session_libseat", "smithay/backend_udev"]
+phone = ["dep:ash", "dep:i-slint-renderer-skia", "dep:wgpu", "dep:evdev", "dep:wayland-client", "dep:wayland-protocols", "smithay/backend_drm", "smithay/backend_gbm", "smithay/backend_gbm_has_fd_for_plane", "smithay/backend_gbm_has_create_with_modifiers2", "smithay/backend_libinput", "smithay/backend_session_libseat", "smithay/backend_udev"]
 bench-settings = ["slint/backend-winit-wayland"]
 bench-ui = ["slint/backend-winit-wayland", "slint/renderer-femtovg-wgpu", "slint/renderer-vello"]
 bench-skia = ["slint/backend-winit-wayland", "slint/renderer-skia-opengl", "slint/renderer-skia-vulkan"]

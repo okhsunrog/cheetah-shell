@@ -414,14 +414,8 @@ impl Compositor {
         if let Some(locker) = &mut self.locker {
             locker.update(&mut self.server, lost, &self.socket, &self.services);
         }
-        match &mut self.backend {
-            #[cfg(feature = "phone")]
-            Backend::Phone(phone) => {
-                let (renderer, mut second) = phone.importers();
-                self.server.import_buffers(renderer, |b| second(b));
-            }
-            backend => self.server.import_buffers(backend.renderer(), |_| true),
-        }
+        let backend = &mut self.backend;
+        self.server.import_buffers(|buffer| backend.import(buffer));
         self.sync_applications();
         self.display.flush_clients()?;
         self.collect_requests();

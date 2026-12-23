@@ -22,6 +22,26 @@ use smithay::{
 };
 use std::os::unix::fs::MetadataExt;
 
+/// The client buffers that the renderer takes, and the GPU they should be on.
+pub struct Offer {
+    pub device: Option<u64>,
+    pub formats: FormatSet,
+}
+
+impl Offer {
+    pub fn gles(renderer: &GlesRenderer) -> Self {
+        let device = EGLDevice::device_for_display(renderer.egl_context().display())
+            .and_then(|gpu| gpu.render_device_path().or_else(|_| gpu.drm_device_path()))
+            .ok()
+            .and_then(|path| std::fs::metadata(path).ok())
+            .map(|device| device.rdev());
+        Self {
+            device,
+            formats: renderer.dmabuf_formats(),
+        }
+    }
+}
+
 pub(super) struct Buffers {
     dmabuf: DmabufState,
     feedback: Option<(DmabufFeedback, DmabufFeedback)>,
@@ -30,40 +50,30 @@ pub(super) struct Buffers {
 impl Buffers {
     pub fn new(
         dh: &DisplayHandle,
-        renderer: Option<&GlesRenderer>,
+        offer: Option<Offer>,
         scanout: Option<(u64, FormatSet)>,
-        composed: Option<FormatSet>,
     ) -> anyhow::Result<Self> {
         let mut dmabuf = DmabufState::new();
         let mut surface_feedback = None;
-        if let Some(renderer) = renderer {
-            let mut formats = renderer.dmabuf_formats();
-            if let Some(composed) = composed {
-                // A client may create a buffer without asking whether it works.
-                formats = formats.intersection(&composed).copied().collect();
-            }
-            if formats.iter().next().is_some() {
-                let device = EGLDevice::device_for_display(renderer.egl_context().display())
-                    .and_then(|gpu| gpu.render_device_path().or_else(|_| gpu.drm_device_path()))
-                    .ok()
-                    .and_then(|path| std::fs::metadata(path).ok());
-                if let Some(device) = device {
-                    let feedback =
-                        DmabufFeedbackBuilder::new(device.rdev(), formats.clone()).build()?;
-                    if let Some((kms, plane)) = scanout {
-                        use smithay::reexports::wayland_protocols::wp::linux_dmabuf::zv1::server::zwp_linux_dmabuf_feedback_v1::TrancheFlags;
-                        let compatible = formats.intersection(&plane).copied().filter(|f| {
-                            f.modifier != smithay::backend::allocator::Modifier::Invalid
-                        });
-                        let direct = DmabufFeedbackBuilder::new(device.rdev(), formats.clone())
-                            .add_preference_tranche(kms, Some(TrancheFlags::Scanout), compatible)
-                            .build()?;
-                        surface_feedback = Some((feedback.clone(), direct));
-                    }
-                    dmabuf.create_global_with_default_feedback::<Server>(dh, &feedback);
-                } else {
-                    dmabuf.create_global::<Server>(dh, formats);
+        if let Some(Offer { device, formats }) = offer
+            && formats.iter().next().is_some()
+        {
+            if let Some(device) = device {
+                let feedback = DmabufFeedbackBuilder::new(device, formats.clone()).build()?;
+                if let Some((kms, plane)) = scanout {
+                    use smithay::reexports::wayland_protocols::wp::linux_dmabuf::zv1::server::zwp_linux_dmabuf_feedback_v1::TrancheFlags;
+                    let compatible = formats
+                        .intersection(&plane)
+                        .copied()
+                        .filter(|f| f.modifier != smithay::backend::allocator::Modifier::Invalid);
+                    let direct = DmabufFeedbackBuilder::new(device, formats.clone())
+                        .add_preference_tranche(kms, Some(TrancheFlags::Scanout), compatible)
+                        .build()?;
+                    surface_feedback = Some((feedback.clone(), direct));
                 }
+                dmabuf.create_global_with_default_feedback::<Server>(dh, &feedback);
+            } else {
+                dmabuf.create_global::<Server>(dh, formats);
             }
         }
         Ok(Self {
@@ -87,23 +97,16 @@ impl Buffers {
 }
 
 impl Server {
-    /// `accepts` is the word of a second renderer, if that draws the clients.
-    pub fn import_buffers(
-        &mut self,
-        renderer: &mut GlesRenderer,
-        mut accepts: impl FnMut(&Dmabuf) -> bool,
-    ) {
+    /// Answers the clients whose buffers `import` has seen.
+    pub fn import_buffers(&mut self, mut import: impl FnMut(&Dmabuf) -> anyhow::Result<()>) {
         for (buffer, notifier) in self.buffers.imports.drain(..) {
-            match renderer.import_dmabuf(&buffer, None) {
-                Ok(_) if accepts(&buffer) => {
+            match import(&buffer) {
+                Ok(()) => {
                     let _ = notifier.successful::<Self>();
                 }
-                Ok(_) => {
-                    tracing::warn!(format = ?buffer.format(), "no Vulkan import of a client DMA-BUF");
-                    notifier.failed();
-                }
-                Err(error) => {
-                    tracing::warn!(%error, "reject client DMA-BUF");
+                Err(e) => {
+                    let format = buffer.format();
+                    tracing::warn!(?format, e = %format_args!("{e:#}"), "reject client DMA-BUF");
                     notifier.failed();
                 }
             }

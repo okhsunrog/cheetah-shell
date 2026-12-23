@@ -9,8 +9,8 @@ On cheetah, libseat opens the gs-decon primary node through
 number can change after a module reload. Both the shell and the frame
 client follow this link. The compositor reads input through libinput on
 the same seat. GBM allocates scanout buffers on the display
-device. Mesa's kmsro driver pairs that device with Panfrost for GLES. This
-avoids a second compositor and lets Smithay negotiate a common
+device. [Vulkan](vulkan-composition.md) draws into them. Without it, Mesa's
+kmsro driver pairs that device with Panfrost for GLES. This avoids a second compositor and lets Smithay negotiate a common
 format/modifier with the primary plane. CHEETAH_DRM_DEVICE overrides the
 card path. Session pause suspends libinput and releases KMS. Resume resets
 the swapchain. The swapchain has the size of the selected mode and is
