@@ -12,14 +12,11 @@ use crate::{
 };
 use anyhow::{Context as _, Result};
 use smithay::{
-    backend::{
-        allocator::dmabuf::Dmabuf,
-        renderer::{
-            Color32F, Frame, Renderer,
-            gles::{GlesFrame, GlesRenderer, GlesTarget, GlesTexture, ffi},
-            sync::SyncPoint,
-            utils::draw_render_elements,
-        },
+    backend::renderer::{
+        Color32F, Frame, Renderer,
+        gles::{GlesFrame, GlesRenderer, GlesTarget, GlesTexture, ffi},
+        sync::SyncPoint,
+        utils::draw_render_elements,
     },
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::{Physical, Rectangle, Size, Transform},
@@ -28,10 +25,8 @@ use smithay::{
 pub trait Textures {
     /// None if GLES has not painted it.
     fn sample(&self, source: Rect) -> Option<(&GlesTexture, Rect)>;
-    /// The same pixels for another graphics API.
-    fn shared(&self, source: Rect) -> Option<(&Dmabuf, Rect)>;
     /// What Skia has painted, top row first.
-    #[cfg(feature = "skia")]
+    #[cfg(feature = "phone")]
     fn canvas(&self, _: Rect) -> Option<(&crate::vulkan::Texture, Rect)> {
         None
     }
@@ -43,7 +38,7 @@ pub enum Composer {
     #[cfg(feature = "phone")]
     Vulkan(
         Box<crate::vulkan::Composition>,
-        Option<Box<crate::vulkan::Comparison>>,
+        Option<crate::vulkan::Shots>,
     ),
 }
 
@@ -305,9 +300,6 @@ mod tests {
     impl Textures for NoTextures {
         fn sample(&self, _: Rect) -> Option<(&GlesTexture, Rect)> {
             panic!("protected pass sampled a shell texture")
-        }
-        fn shared(&self, _: Rect) -> Option<(&Dmabuf, Rect)> {
-            None
         }
     }
 

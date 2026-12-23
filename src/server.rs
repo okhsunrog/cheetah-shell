@@ -15,11 +15,11 @@ mod xdg;
 use crate::panel::Panel;
 pub use activation::Activation;
 use buffers::Buffers;
+pub use buffers::Offer;
 pub use clients::ApplicationPeer;
 use clients::Role;
 pub use lock::{Lock, LockView};
 use smithay::{
-    backend::renderer::gles::GlesRenderer,
     input::{Seat, SeatState, pointer::PointerHandle},
     reexports::{
         wayland_protocols::xdg::shell::server::xdg_toplevel,
@@ -74,10 +74,9 @@ pub struct Server {
 impl Server {
     pub fn new(
         dh: &DisplayHandle,
-        renderer: Option<&GlesRenderer>,
+        offer: Option<Offer>,
         timers: smithay::reexports::calloop::LoopHandle<'static, Self>,
         scanout: Option<(u64, smithay::backend::allocator::format::FormatSet)>,
-        composed: Option<smithay::backend::allocator::format::FormatSet>,
         frames: crate::presentation::DisplayedScene,
     ) -> anyhow::Result<Self> {
         let mut seat = SeatState::new();
@@ -121,7 +120,7 @@ impl Server {
             seat,
             seat_handle,
             data_device: DataDeviceState::new::<Self>(dh),
-            buffers: Buffers::new(dh, renderer, scanout, composed)?,
+            buffers: Buffers::new(dh, offer, scanout)?,
             pointer,
             active: None,
             editor_surface: None,

@@ -49,9 +49,11 @@ The two-process design and experiment below are deferred alternatives.
 
 ## Current cost model
 
-[ShellUi](../src/shell_ui.rs) owns a single Slint window adapter, FemtoVG
-renderer, icon cache and framebuffer. Its EGL context shares GL objects
-with Smithay. The [scene plan](../src/scene.rs) places regions of five
+[ShellUi](../src/shell_ui.rs) owns a single Slint window adapter, icon cache
+and [painter](../src/shell_ui/painter.rs). On the phone that is Skia on the
+[Vulkan device that composes](vulkan-composition.md). The rest of this section
+is about the other one, FemtoVG, whose EGL context shares GL objects with
+Smithay. The [scene plan](../src/scene.rs) places regions of five
 separately cached textures alongside live client surfaces. The
 [GLES renderer](../src/render.rs) owns damage history and shader programs. Dirty targets share one
 pair of GPU fence handoffs. The fallback uses `glFinish` when fences are

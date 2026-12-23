@@ -1,7 +1,7 @@
 //! Optional readback, test socket and benchmark bookkeeping.
 use super::{Compositor, frame::PreparedFrame};
 use crate::{capture::Capture, input::control::Control, scheduler::Reason};
-use anyhow::{Result, ensure};
+use anyhow::{Context as _, Result, ensure};
 use smithay::backend::renderer::gles::GlesMapping;
 use std::time::{Duration, Instant};
 pub(super) struct Probes {
@@ -84,7 +84,7 @@ impl Compositor {
         } else if let (Some(c), Some(mapping)) = (&mut self.probes.capture, mapping) {
             let first = c.first();
             c.record(
-                self.backend.renderer(),
+                self.backend.renderer().context("no GLES renderer")?,
                 &mapping,
                 size,
                 &panel,

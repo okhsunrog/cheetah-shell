@@ -14,7 +14,7 @@ use anyhow::{Context, Result};
 use smithay::{
     backend::{
         allocator::{Fourcc, dmabuf::Dmabuf},
-        renderer::{Bind, Color32F, Frame, ImportDma, Renderer, utils::draw_render_elements},
+        renderer::{Bind, Color32F, Frame, Renderer, utils::draw_render_elements},
     },
     utils::{Rectangle, Transform},
 };
@@ -113,7 +113,7 @@ impl Composition {
         for step in &plan.steps {
             match step {
                 Paint::Sprite(s) => {
-                    let picture = interface(frame.renderer(), textures, s.source)?;
+                    let picture = interface(textures, s.source)?;
                     sprite(&mut frame, picture, s, damage.for_clip(s.clip))?;
                 }
                 Paint::Solid(dst, rgba) => {
@@ -222,7 +222,7 @@ impl Composition {
         }
         let size = ((area.w / 12).max(32), (area.h / 12).max(32));
         let mut texture = Texture::target(&renderer.dev, Fourcc::Abgr8888, size.into())?;
-        let (wallpaper, src, turned) = interface(renderer, textures, source)?;
+        let (wallpaper, src) = interface(textures, source)?;
         let (w, h) = wallpaper.dimensions();
         let norm = |x: i32, y: i32| [(f64::from(x) / w) as f32, (f64::from(y) / h) as f32];
         let (origin, extent) = (norm(src.loc.x, src.loc.y), norm(src.size.w, src.size.h));
@@ -242,14 +242,14 @@ impl Composition {
         let whole = Rectangle::from_size(size.into());
         frame.fill(
             Program::Blur,
-            &wallpaper,
+            wallpaper,
             Rectangle::new(
                 (src.loc.x, src.loc.y).into(),
                 (src.size.w, src.size.h).into(),
             )
             .to_f64(),
             whole,
-            turned,
+            Transform::Normal,
             push,
         );
         let _ = frame.finish()?;
@@ -258,27 +258,16 @@ impl Composition {
     }
 }
 
-/// A part of the interface: its texture, where in it, and how that is turned.
-fn interface(
-    renderer: &mut VulkanRenderer,
-    textures: &dyn Textures,
-    source: Rect,
-) -> Result<(Texture, Rect, Transform)> {
-    #[cfg(feature = "skia")]
-    if let Some((texture, src)) = textures.canvas(source) {
-        return Ok((texture.clone(), src, Transform::Normal));
-    }
-    let (dmabuf, src) = textures
-        .shared(source)
-        .context("the interface has no shared textures")?;
-    let texture = renderer.import_dmabuf(dmabuf, None)?;
-    // GLES counts rows from the bottom.
-    Ok((texture, src, Transform::Flipped180))
+/// A part of the interface: its texture and where in it.
+fn interface(textures: &dyn Textures, source: Rect) -> Result<(&Texture, Rect)> {
+    textures
+        .canvas(source)
+        .context("the interface is not painted with Vulkan")
 }
 
 fn sprite(
     frame: &mut VulkanFrame<'_, '_>,
-    (texture, src, turned): (Texture, Rect, Transform),
+    (texture, src): (&Texture, Rect),
     sprite: &Sprite,
     damage: &[Rect],
 ) -> Result<()> {
@@ -288,12 +277,12 @@ fn sprite(
     )
     .to_f64();
     frame.render_texture_from_to(
-        &texture,
+        texture,
         src,
         sprite.dest,
         &local_damage(damage, sprite.dest),
         sprite.opaque.as_slice(),
-        turned,
+        Transform::Normal,
         sprite.alpha,
     )?;
     Ok(())

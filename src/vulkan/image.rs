@@ -219,7 +219,6 @@ impl Texture {
     }
 
     /// A target for Skia, which leaves it ready for sampling.
-    #[cfg(feature = "skia")]
     pub fn canvas(dev: &Arc<Device>, size: Size<i32, Buffer>) -> Result<Self> {
         let usage = vk::ImageUsageFlags::SAMPLED
             | vk::ImageUsageFlags::COLOR_ATTACHMENT
@@ -230,7 +229,6 @@ impl Texture {
         Ok(texture)
     }
 
-    #[cfg(feature = "skia")]
     pub fn image(&self) -> vk::Image {
         self.0.image
     }

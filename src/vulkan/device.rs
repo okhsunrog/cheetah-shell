@@ -3,7 +3,10 @@
 use super::pipeline::Pipelines;
 use anyhow::{Context, Result, ensure};
 use ash::{ext, khr, vk};
-use smithay::backend::allocator::{Format, Fourcc, Modifier, format::FormatSet};
+use smithay::{
+    backend::allocator::{Format, Fourcc, Modifier, format::FormatSet},
+    reexports::rustix,
+};
 use std::{
     ffi::CStr,
     os::fd::{AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd},
@@ -23,12 +26,11 @@ pub struct Device {
     pub name: String,
     pub sampled: FormatSet,
     pub rendered: FormatSet,
+    /// Number of the GPU's render node.
+    pub node: Option<u64>,
     pub pipelines: Pipelines,
-    #[cfg(feature = "skia")]
     pub physical: vk::PhysicalDevice,
-    #[cfg(feature = "skia")]
     pub extensions: Vec<&'static CStr>,
-    #[cfg(feature = "skia")]
     pub instance_extensions: Vec<&'static CStr>,
     pub(super) instance: ash::Instance,
     pub(super) entry: ash::Entry,
@@ -90,10 +92,7 @@ impl Device {
             let app = vk::ApplicationInfo::default()
                 .application_name(c"cheetah-shell")
                 .api_version(vk::API_VERSION_1_3);
-            #[cfg(feature = "skia")]
             let instance_extensions = super::skia::instance_extensions(&entry)?;
-            #[cfg(not(feature = "skia"))]
-            let instance_extensions: Vec<&CStr> = Vec::new();
             let names: Vec<_> = instance_extensions.iter().map(|n| n.as_ptr()).collect();
             let instance = entry.create_instance(
                 &vk::InstanceCreateInfo::default()
@@ -138,9 +137,7 @@ impl Device {
                 vk::PhysicalDeviceSynchronization2Features::default().synchronization2(true);
             let mut tile = vk::PhysicalDeviceShaderTileImageFeaturesEXT::default()
                 .shader_tile_image_color_read_access(true);
-            #[cfg_attr(not(feature = "skia"), allow(unused_mut))]
             let mut extensions = EXTENSIONS.to_vec();
-            #[cfg(feature = "skia")]
             let mut features = super::skia::requirements(
                 &entry,
                 &instance,
@@ -152,7 +149,6 @@ impl Device {
             let info = vk::DeviceCreateInfo::default()
                 .queue_create_infos(&queues)
                 .enabled_extension_names(&names);
-            #[cfg(feature = "skia")]
             let info = features.add_to_device_create(info);
             let info = info
                 .push_next(&mut dynamic)
@@ -171,13 +167,11 @@ impl Device {
                 name,
                 sampled,
                 rendered,
+                node: node(&instance, physical),
                 pipelines: Pipelines::new(&handle)?,
                 handle,
-                #[cfg(feature = "skia")]
                 physical,
-                #[cfg(feature = "skia")]
                 extensions,
-                #[cfg(feature = "skia")]
                 instance_extensions,
                 instance,
                 entry,
@@ -243,6 +237,16 @@ impl Device {
         let _ = fd.into_raw_fd();
         Ok(())
     }
+}
+
+/// Clients allocate their buffers on this device.
+fn node(instance: &ash::Instance, physical: vk::PhysicalDevice) -> Option<u64> {
+    let mut drm = vk::PhysicalDeviceDrmPropertiesEXT::default();
+    let mut props = vk::PhysicalDeviceProperties2::default().push_next(&mut drm);
+    // SAFETY: a driver without the extension leaves the zeros in place.
+    unsafe { instance.get_physical_device_properties2(physical, &mut props) };
+    (drm.has_render != 0)
+        .then(|| rustix::fs::makedev(drm.render_major as u32, drm.render_minor as u32))
 }
 
 const SAMPLED: vk::FormatFeatureFlags = vk::FormatFeatureFlags::from_raw(

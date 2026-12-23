@@ -48,9 +48,7 @@ wayland-protocols-wlr = { version = "0.3.12", features = ["client"] }
 slint-build = { version = "1.20.0", path = ".deps/slint/api/rs/build" }
 
 [features]
-phone = ["dep:ash", "dep:evdev", "dep:wayland-client", "dep:wayland-protocols", "smithay/backend_drm", "smithay/backend_gbm", "smithay/backend_gbm_has_fd_for_plane", "smithay/backend_gbm_has_create_with_modifiers2", "smithay/backend_libinput", "smithay/backend_session_libseat", "smithay/backend_udev"]
-# Slint on Skia and Vulkan, chosen with CHEETAH_SLINT=skia.
-skia = ["phone", "dep:wgpu", "dep:i-slint-renderer-skia"]
+phone = ["dep:ash", "dep:i-slint-renderer-skia", "dep:wgpu", "dep:evdev", "dep:wayland-client", "dep:wayland-protocols", "smithay/backend_drm", "smithay/backend_gbm", "smithay/backend_gbm_has_fd_for_plane", "smithay/backend_gbm_has_create_with_modifiers2", "smithay/backend_libinput", "smithay/backend_session_libseat", "smithay/backend_udev"]
 bench-settings = ["slint/backend-winit-wayland"]
 bench-ui = ["slint/backend-winit-wayland", "slint/renderer-femtovg-wgpu", "slint/renderer-vello"]
 bench-skia = ["slint/backend-winit-wayland", "slint/renderer-skia-opengl", "slint/renderer-skia-vulkan"]

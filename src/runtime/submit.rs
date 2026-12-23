@@ -8,7 +8,9 @@ use crate::{
     render,
     scheduler::{FramePath, Reason},
 };
-use anyhow::{Context as _, Result};
+#[cfg(feature = "phone")]
+use anyhow::Context as _;
+use anyhow::Result;
 use cheetah_shell::timing::{Event, Path};
 use smithay::{
     backend::{
@@ -88,8 +90,10 @@ impl Compositor {
             });
             // The test backend already waits for its own texture. Collect
             // available results even if no subsequent frame is requested.
-            if matches!(self.backend, Backend::Headless(_)) {
-                let _ = self.backend.renderer().with_context(|gl| timeline.poll(gl));
+            if matches!(self.backend, Backend::Headless(_))
+                && let Some(gles) = self.backend.renderer()
+            {
+                let _ = gles.with_context(|gl| timeline.poll(gl));
             }
         }
         if matches!(submission, Submission::Rejected) {
@@ -166,30 +170,18 @@ impl Compositor {
                 (painted, Some((renderer, target)))
             }
             #[cfg(feature = "phone")]
-            render::Composer::Vulkan(composition, comparison) => {
+            render::Composer::Vulkan(composition, shots) => {
                 let Backend::Phone(phone) = &mut self.backend else {
                     anyhow::bail!("Vulkan composes only the phone's screen")
                 };
                 let (renderer, target, age) = phone.bind_vulkan()?.context("no Vulkan renderer")?;
                 request.age = age;
                 let painted = composition.draw(renderer, target, request)?;
-                if !locked
-                    && let Some(comparison) = comparison
-                    && comparison.due()
-                {
-                    let request = render::Request {
-                        snapshot,
-                        plan: frame.paint(),
-                        textures: &self.bar,
-                        transform,
-                        mode,
-                        scale: frame.panel().pixels_per_logical,
-                        age: 0,
-                        timing: None,
-                    };
-                    let handle = frame.panel().handle;
-                    let (renderer, target) = phone.compared().context("no bound buffer")?;
-                    comparison.run(renderer, target, &painted.sync, request, handle)?;
+                if !locked && let Some(shots) = shots {
+                    let (renderer, screen) = phone.composed().context("no bound buffer")?;
+                    if let Err(e) = shots.take(renderer, screen, &painted.sync) {
+                        tracing::warn!(e = %format_args!("{e:#}"), "no picture of the screen");
+                    }
                 }
                 (painted, None)
             }

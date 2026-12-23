@@ -805,10 +805,6 @@ impl VulkanFrame<'_, '_> {
         self.quad(program, false, dst, Some((Some(texture), map)), push);
     }
 
-    pub fn renderer(&mut self) -> &mut VulkanRenderer {
-        self.renderer
-    }
-
     /// The pill at the bottom, shaded by what is under it.
     pub fn handle(&mut self, bounds: Rect) {
         let [x, y, w, h] = self.place(bounds);

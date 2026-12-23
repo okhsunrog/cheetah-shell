@@ -3,7 +3,6 @@ use slint::{
     ComponentHandle, PhysicalSize,
     platform::{Platform, WindowAdapter, WindowEvent},
 };
-use smithay::backend::allocator::dmabuf::Dmabuf;
 use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
@@ -351,10 +350,6 @@ pub fn render_bar(
         observed_status: None,
         atlas,
         actions,
-        bench: std::env::var("CHEETAH_PAINT_BENCH")
-            .ok()
-            .and_then(|n| n.parse().ok())
-            .unwrap_or_default(),
         order: (0..apps.len()).collect(),
         locale,
         apps,
@@ -375,20 +370,6 @@ pub fn render_bar(
     Ok(ui)
 }
 
-/// Allocates textures as DMA-BUFs on the GPU's own node, in a layout that GLES
-/// renders and Vulkan samples. Neither API waits for the other on the CPU: the
-/// kernel keeps the fences of a DMA-BUF.
-pub struct Exporter(Box<dyn FnMut(i32, i32) -> Result<Dmabuf>>);
-
-impl Exporter {
-    pub fn new(allocate: impl FnMut(i32, i32) -> Result<Dmabuf> + 'static) -> Self {
-        Self(Box::new(allocate))
-    }
-    fn allocate(&mut self, width: i32, height: i32) -> Result<Dmabuf> {
-        (self.0)(width, height)
-    }
-}
-
 pub struct ShellUi {
     pub headers: Vec<crate::recents::Card>,
     pub revision: u64,
@@ -402,7 +383,6 @@ pub struct ShellUi {
     pub access: crate::accessibility::Accessibility,
     pub atlas: Atlas,
     pub actions: Rc<RefCell<Vec<Action>>>,
-    bench: usize,
     pub apps: Rc<Catalog>,
     order: Vec<usize>,
     pub(crate) locale: Language,
@@ -424,10 +404,6 @@ fn apply_status(bar: &GestureBar, status: &crate::status::Status) {
     bar.set_wifi(status.wifi);
 }
 impl ShellUi {
-    pub fn share_textures(&mut self, exporter: Exporter) {
-        self.painter.share_textures(exporter);
-    }
-
     // Keep task indices stable when the translated app names change order.
     fn sort_apps(&mut self) {
         let settings = self.bar.get_settings_title();

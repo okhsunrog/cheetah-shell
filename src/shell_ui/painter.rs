@@ -1,8 +1,7 @@
 //! Who paints the Slint window into textures: FemtoVG on GLES, or Skia on the
 //! Vulkan device that composes the screen.
-use super::Exporter;
 use crate::panel::Rect;
-use anyhow::{Result, anyhow, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use glow::HasContext;
 use i_slint_renderer_femtovg::FemtoVGRendererExt;
 use slint::{
@@ -10,15 +9,14 @@ use slint::{
     platform::femtovg_renderer::{FemtoVGRenderer, OpenGLInterface},
 };
 use smithay::backend::{
-    allocator::dmabuf::Dmabuf,
     egl::{EGLContext, get_proc_address},
     renderer::{
-        ImportDma, Texture,
+        Texture,
         gles::{GlesRenderer, GlesTexture},
     },
 };
 use std::{
-    cell::{Cell, RefCell},
+    cell::Cell,
     ffi::{CStr, c_void},
     num::NonZeroU32,
     rc::Rc,
@@ -56,18 +54,18 @@ unsafe impl OpenGLInterface for Target {
 
 /// A painted part of the window.
 pub(super) enum Picture {
-    /// Bottom row first. The memory is there when Vulkan draws it.
-    Gles(GlesTexture, Option<Dmabuf>),
+    /// Bottom row first.
+    Gles(GlesTexture),
     /// Top row first.
-    #[cfg(feature = "skia")]
+    #[cfg(feature = "phone")]
     Skia(crate::vulkan::Canvas),
 }
 
 impl Picture {
     pub fn size(&self) -> (i32, i32) {
         let size = match self {
-            Self::Gles(texture, _) => texture.size(),
-            #[cfg(feature = "skia")]
+            Self::Gles(texture) => texture.size(),
+            #[cfg(feature = "phone")]
             Self::Skia(canvas) => canvas.texture.size(),
         };
         (size.w, size.h)
@@ -76,7 +74,7 @@ impl Picture {
 
 pub enum Painter {
     Gles(Box<Gles>),
-    #[cfg(feature = "skia")]
+    #[cfg(feature = "phone")]
     Skia(Box<crate::vulkan::Skia>),
 }
 
@@ -89,9 +87,9 @@ pub struct Gles {
     stencil: glow::NativeRenderbuffer,
     stencil_size: Cell<(i32, i32)>,
     pub fences: bool,
-    /// Memory for textures that a second graphics API samples.
-    exporter: RefCell<Option<Exporter>>,
 }
+
+const ALONE: &str = "FemtoVG needs the GLES renderer that composes";
 
 impl Painter {
     /// `stencil` is the size that every picture fits in.
@@ -138,50 +136,39 @@ impl Painter {
                 stencil: buffer,
                 stencil_size: Cell::new(stencil),
                 fences: fences && std::env::var_os("CHEETAH_SYNC_FINISH").is_none(),
-                exporter: RefCell::new(None),
                 gl,
             })))
-        }
-    }
-
-    pub fn share_textures(&self, exporter: Exporter) {
-        if let Self::Gles(gles) = self {
-            gles.exporter.replace(Some(exporter));
         }
     }
 
     pub fn renderer(&self) -> &dyn slint::platform::Renderer {
         match self {
             Self::Gles(gles) => &gles.renderer,
-            #[cfg(feature = "skia")]
+            #[cfg(feature = "phone")]
             Self::Skia(skia) => skia.renderer(),
         }
     }
 
-    pub(super) fn begin(&self, parent: &GlesRenderer, stencil: (i32, i32)) -> Result<()> {
+    pub(super) fn begin(&self, parent: Option<&GlesRenderer>, stencil: (i32, i32)) -> Result<()> {
         match self {
-            Self::Gles(gles) => gles.begin(parent, stencil),
-            #[cfg(feature = "skia")]
+            Self::Gles(gles) => gles.begin(parent.context(ALONE)?, stencil),
+            #[cfg(feature = "phone")]
             Self::Skia(_) => Ok(()),
         }
     }
 
     pub(super) fn picture(
         &self,
-        parent: &mut GlesRenderer,
+        parent: Option<&GlesRenderer>,
         width: i32,
         height: i32,
     ) -> Result<Picture> {
         match self {
-            Self::Gles(gles) => match &mut *gles.exporter.borrow_mut() {
-                Some(exporter) => {
-                    let dmabuf = exporter.allocate(width, height)?;
-                    let texture = parent.import_dmabuf(&dmabuf, None)?;
-                    Ok(Picture::Gles(texture, Some(dmabuf)))
-                }
-                None => Ok(Picture::Gles(gles.allocate(parent, width, height)?, None)),
-            },
-            #[cfg(feature = "skia")]
+            Self::Gles(gles) => {
+                let parent = parent.context(ALONE)?;
+                Ok(Picture::Gles(gles.allocate(parent, width, height)?))
+            }
+            #[cfg(feature = "phone")]
             Self::Skia(skia) => Ok(Picture::Skia(skia.canvas(width, height)?)),
         }
     }
@@ -189,30 +176,18 @@ impl Painter {
     /// `at` is the part of the window.
     pub(super) fn paint(&self, picture: &Picture, at: Rect) -> Result<()> {
         match (self, picture) {
-            (Self::Gles(gles), Picture::Gles(texture, _)) => {
-                gles.paint(texture, at.loc.x, at.loc.y)
-            }
-            #[cfg(feature = "skia")]
+            (Self::Gles(gles), Picture::Gles(texture)) => gles.paint(texture, at.loc.x, at.loc.y),
+            #[cfg(feature = "phone")]
             (Self::Skia(skia), Picture::Skia(canvas)) => skia.paint(canvas, at.loc.x, at.loc.y),
-            #[cfg(feature = "skia")]
+            #[cfg(feature = "phone")]
             _ => anyhow::bail!("the picture belongs to another painter"),
         }
     }
 
-    /// Waits for the GPU, for `Tiles::measure`.
-    pub(super) fn settle(&self) {
+    pub(super) fn end(&self, parent: Option<&GlesRenderer>) -> Result<()> {
         match self {
-            // SAFETY: called between `begin` and `end`, in FemtoVG's context.
-            Self::Gles(gles) => unsafe { gles.gl.finish() },
-            #[cfg(feature = "skia")]
-            Self::Skia(skia) => skia.settle(),
-        }
-    }
-
-    pub(super) fn end(&self, parent: &GlesRenderer) -> Result<()> {
-        match self {
-            Self::Gles(gles) => gles.end(parent),
-            #[cfg(feature = "skia")]
+            Self::Gles(gles) => gles.end(parent.context(ALONE)?),
+            #[cfg(feature = "phone")]
             Self::Skia(skia) => {
                 skia.finish();
                 Ok(())

@@ -103,7 +103,8 @@ impl Compositor {
         }
         let mut snapshot = self.desktop_scene(&panel);
         let mut paint = Plan::build(&snapshot).expect("desktop layout");
-        self.bar.paint_tiles(self.backend.renderer(), &paint)?;
+        self.bar
+            .paint_tiles(self.backend.renderer().map(|r| &*r), &paint)?;
         let layout = snapshot.shell.as_mut().unwrap();
         if layout.revision != self.bar.revision {
             requests.request(Reason::Shell);

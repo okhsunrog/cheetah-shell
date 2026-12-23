@@ -220,11 +220,6 @@ impl Skia {
         Ok(())
     }
 
-    pub fn settle(&self) {
-        // SAFETY: the queue belongs to this thread.
-        let _ = unsafe { self.dev.handle.device_wait_idle() };
-    }
-
     /// Makes the painted pictures ready for sampling.
     pub fn finish(&self) {
         let painted = self.painted.take();

@@ -5,10 +5,7 @@ use crate::{
     panel::{Rect, rect},
     scene::Plan,
 };
-use smithay::backend::{
-    allocator::dmabuf::Dmabuf,
-    renderer::gles::{GlesRenderer, GlesTexture},
-};
+use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Tile {
@@ -125,22 +122,13 @@ impl crate::render::Textures for super::ShellUi {
     fn sample(&self, src: Rect) -> Option<(&GlesTexture, Rect)> {
         let (picture, src, bounds) = self.locate(src);
         match picture.expect("visible tile must be painted") {
-            Picture::Gles(texture, _) => Some((texture, from_bottom(src, bounds))),
-            #[cfg(feature = "skia")]
+            Picture::Gles(texture) => Some((texture, from_bottom(src, bounds))),
+            #[cfg(feature = "phone")]
             Picture::Skia(_) => None,
         }
     }
 
-    fn shared(&self, src: Rect) -> Option<(&Dmabuf, Rect)> {
-        let (picture, src, bounds) = self.locate(src);
-        match picture? {
-            Picture::Gles(_, shared) => Some((shared.as_ref()?, from_bottom(src, bounds))),
-            #[cfg(feature = "skia")]
-            Picture::Skia(_) => None,
-        }
-    }
-
-    #[cfg(feature = "skia")]
+    #[cfg(feature = "phone")]
     fn canvas(&self, src: Rect) -> Option<(&crate::vulkan::Texture, Rect)> {
         match self.locate(src) {
             (Some(Picture::Skia(canvas)), src, _) => Some((&canvas.texture, src)),
@@ -199,53 +187,12 @@ impl super::ShellUi {
         self.tiles.report(self.atlas)
     }
 
-    /// `CHEETAH_PAINT_BENCH=N`: paints every tile N times and prints how long
-    /// the CPU and the GPU take.
-    fn measure(&mut self, parent: &mut GlesRenderer, rounds: usize) -> anyhow::Result<()> {
-        let cpu = || {
-            let t = smithay::reexports::rustix::time::clock_gettime(
-                smithay::reexports::rustix::time::ClockId::ThreadCPUTime,
-            );
-            t.tv_sec as f64 * 1e3 + t.tv_nsec as f64 / 1e6
-        };
-        for tile in Tile::ALL {
-            let bounds = tile.bounds(self.atlas);
-            if bounds.is_empty() {
-                continue;
-            }
-            self.painter.begin(parent, self.atlas.stencil())?;
-            let picture = self
-                .painter
-                .picture(parent, bounds.size.w, bounds.size.h)?;
-            let (mut on_cpu, mut whole) = (Vec::new(), Vec::new());
-            for _ in 0..rounds {
-                self.painter.settle();
-                let (wall, busy) = (std::time::Instant::now(), cpu());
-                self.painter.paint(&picture, bounds)?;
-                self.painter.end(parent)?;
-                on_cpu.push(cpu() - busy);
-                self.painter.begin(parent, self.atlas.stencil())?;
-                self.painter.settle();
-                whole.push(wall.elapsed().as_secs_f64() * 1e3);
-            }
-            self.painter.end(parent)?;
-            let first = (on_cpu[0], whole[0]);
-            on_cpu.sort_by(f64::total_cmp);
-            whole.sort_by(f64::total_cmp);
-            let (width, height) = (bounds.size.w, bounds.size.h);
-            tracing::info!(
-                "bench {} {width}x{height}: first cpu {:.2} whole {:.2}, then cpu {:.2} whole {:.2} ms",
-                tile.name(),
-                first.0,
-                first.1,
-                on_cpu[rounds / 2],
-                whole[rounds / 2],
-            );
-        }
-        Ok(())
-    }
-
-    pub fn paint_tiles(&mut self, parent: &mut GlesRenderer, plan: &Plan) -> anyhow::Result<()> {
+    /// `parent` composes the screen, if GLES does.
+    pub fn paint_tiles(
+        &mut self,
+        parent: Option<&GlesRenderer>,
+        plan: &Plan,
+    ) -> anyhow::Result<()> {
         let mut required = [false; Tile::ALL.len()];
         for src in plan.sources() {
             required[Tile::source(self.atlas, src) as usize] = true;
@@ -255,10 +202,6 @@ impl super::ShellUi {
             .any(|tile| self.tiles.needs_paint(tile, &required))
         {
             return Ok(());
-        }
-        if self.bench > 0 && self.revision > 0 && required[Tile::Drawer as usize] {
-            let rounds = std::mem::take(&mut self.bench);
-            self.measure(parent, rounds)?;
         }
         let a = self.atlas;
         let start = std::time::Instant::now();

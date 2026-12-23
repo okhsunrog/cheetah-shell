@@ -1,11 +1,11 @@
-use crate::{panel::Rect, state::ShellState};
+use crate::{panel::Rect, server::Offer, state::ShellState};
 use anyhow::{Result, anyhow};
 use smithay::{
     backend::{
-        allocator::Fourcc,
+        allocator::{Fourcc, dmabuf::Dmabuf},
         egl::{EGLContext, EGLDisplay, context::GlAttributes, native::EGLSurfacelessDisplay},
         renderer::{
-            Bind, Offscreen, Texture,
+            Bind, ImportDma, Offscreen, Renderer, Texture,
             gles::{GlesRenderer, GlesTarget, GlesTexture},
             sync::SyncPoint,
         },
@@ -127,12 +127,41 @@ impl Backend {
             .map_err(|e| anyhow!("register nested input: {e}"))?;
         Ok(Self::Nested(Box::new(backend)))
     }
-    pub fn renderer(&mut self) -> &mut GlesRenderer {
+    /// The GLES renderer. The phone has none while it composes with Vulkan.
+    pub fn renderer(&mut self) -> Option<&mut GlesRenderer> {
         match self {
-            Self::Headless(b) => &mut b.renderer,
-            Self::Nested(b) => b.renderer(),
+            Self::Headless(b) => Some(&mut b.renderer),
+            Self::Nested(b) => Some(b.renderer()),
             #[cfg(feature = "phone")]
-            Self::Phone(b) => &mut b.renderer,
+            Self::Phone(b) => b.gles(),
+        }
+    }
+    /// What clients may hand over.
+    pub fn offer(&mut self) -> Option<Offer> {
+        #[cfg(feature = "phone")]
+        if let Self::Phone(b) = self
+            && let Some(offer) = b.offer()
+        {
+            return Some(offer);
+        }
+        self.renderer().map(|gles| Offer::gles(gles))
+    }
+    /// Whether a client's buffer can be drawn.
+    pub fn import(&mut self, buffer: &Dmabuf) -> Result<()> {
+        match self {
+            #[cfg(feature = "phone")]
+            Self::Phone(b) => b.import(buffer),
+            Self::Headless(b) => Ok(b.renderer.import_dmabuf(buffer, None).map(drop)?),
+            Self::Nested(b) => Ok(b.renderer().import_dmabuf(buffer, None).map(drop)?),
+        }
+    }
+    /// Frees what the renderer keeps of textures and buffers that are gone.
+    pub fn cleanup(&mut self) -> Result<()> {
+        match self {
+            #[cfg(feature = "phone")]
+            Self::Phone(b) => b.cleanup(),
+            Self::Headless(b) => Ok(b.renderer.cleanup_texture_cache()?),
+            Self::Nested(b) => Ok(b.renderer().cleanup_texture_cache()?),
         }
     }
     pub fn size(&self) -> Size<i32, Physical> {
