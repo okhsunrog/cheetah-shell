@@ -7,6 +7,7 @@ use super::{
     pipeline::{Program, Push},
     sync::{self, SyncFile},
 };
+use crate::scene::{Glass, Pane};
 use anyhow::{Context, anyhow, ensure};
 use ash::vk;
 use smithay::{
@@ -29,9 +30,8 @@ use smithay::{
     },
 };
 use std::{
-    collections::{HashMap, HashSet, VecDeque, hash_map::DefaultHasher},
+    collections::{HashMap, HashSet, VecDeque},
     fmt,
-    hash::{Hash, Hasher},
     marker::PhantomData,
     os::fd::{AsFd, OwnedFd},
     sync::{Arc, Mutex},
@@ -90,10 +90,8 @@ pub struct VulkanRenderer {
     targets: HashMap<WeakDmabuf, Texture>,
     /// Fences the next submission waits for.
     waits: Vec<OwnedFd>,
-    /// Pictures of the screen at 1/8, 1/16, … of its size, for blurs.
-    levels: Vec<Texture>,
-    /// What the first of them shows, blurred.
-    blurred: Option<(Transform, u64)>,
+    /// One for each `Pane`.
+    glass: [Blur; 3],
     debug: DebugFlags,
     /// Frames to time, and how long the GPU took for the last ones.
     pub measure: Option<u64>,
@@ -132,8 +130,7 @@ impl VulkanRenderer {
             sampled: HashMap::new(),
             targets: HashMap::new(),
             waits: Vec::new(),
-            levels: Vec::new(),
-            blurred: None,
+            glass: Default::default(),
             debug: DebugFlags::empty(),
             measure: None,
             measured: VecDeque::new(),
@@ -228,23 +225,13 @@ impl VulkanRenderer {
             .any(|t| Arc::ptr_eq(&t.0, &texture.0))
     }
 
-    /// The pictures for a blur under `size` pixels of `format`.
-    fn levels(&mut self, size: Size<i32, Buffer>, code: Fourcc) -> anyhow::Result<Vec<Texture>> {
-        let first = Size::from(((size.w / 8).max(1), (size.h / 8).max(1)));
-        if self
-            .levels
-            .first()
-            .is_none_or(|t| t.0.size != first || t.0.code != code)
-        {
-            self.blurred = None;
-            self.levels = (0..LEVELS)
-                .map(|i| {
-                    let size = Size::from(((first.w >> i).max(1), (first.h >> i).max(1)));
-                    Texture::target(&self.dev, code, size)
-                })
-                .collect::<anyhow::Result<_>>()?;
+    /// Whether the picture behind `glass` has to be blurred, to show `shown`.
+    pub fn stale(&self, glass: &Glass, shown: Shown) -> bool {
+        match self.glass[glass.pane as usize].shown {
+            Some(old) if glass.live => old != shown,
+            Some((transform, ..)) => transform != shown.0,
+            None => true,
         }
-        Ok(self.levels.clone())
     }
 
     /// Runs the passes one after the other. Returns the end of the submission.
@@ -364,10 +351,41 @@ impl VulkanRenderer {
 }
 
 /// How much of the glass is its own colour and how much is the picture behind it.
-/// Light text stays readable over a white page.
-const TINT: f32 = 0.8;
-const PICTURE: f32 = 0.24;
+const TINT: f32 = 0.75;
+const PICTURE: f32 = 0.6;
 const COLOURFUL: f32 = 1.6;
+
+/// The turn of the screen, the contents of its windows and the plan of its quads.
+type Shown = (Transform, u64, u64);
+
+/// What lies behind a pane of glass.
+#[derive(Default)]
+struct Blur {
+    /// Pictures at 1/8, 1/16, … of the screen's size. The first is the result.
+    levels: Vec<Texture>,
+    shown: Option<Shown>,
+}
+
+impl Blur {
+    fn fit(
+        &mut self,
+        dev: &Arc<Device>,
+        size: Size<i32, Buffer>,
+        code: Fourcc,
+    ) -> anyhow::Result<()> {
+        let first = Size::from(((size.w / 8).max(1), (size.h / 8).max(1)));
+        let fits = |t: &Texture| t.0.size == first && t.0.code == code;
+        if !self.levels.first().is_some_and(fits) {
+            self.levels = (0..LEVELS)
+                .map(|i| {
+                    let size = Size::from(((first.w >> i).max(1), (first.h >> i).max(1)));
+                    Texture::target(dev, code, size)
+                })
+                .collect::<anyhow::Result<_>>()?;
+        }
+        Ok(())
+    }
+}
 
 /// How often a blur halves the picture, counting from an eighth of the screen.
 /// So small, a quad samples a few of the pixels it stands for. The blur hides
@@ -799,8 +817,8 @@ pub struct VulkanFrame<'frame, 'buffer> {
     transform: Transform,
     placement: Placement,
     ops: Vec<Op>,
-    /// How many quads the glass has to blur, and its colour.
-    frost: Option<(usize, [f32; 4])>,
+    /// Panes to blur: how many quads are behind each, and its colour.
+    frosts: Vec<(usize, Pane, [f32; 4])>,
 }
 
 impl VulkanFrame<'_, '_> {
@@ -888,57 +906,72 @@ impl VulkanFrame<'_, '_> {
         self.quad(program, false, dst, Some((Some(texture), map)), push);
     }
 
-    /// Glass in front of everything drawn so far, one for each frame. `content`
-    /// changes with the contents of the textures drawn. Without it, the glass
-    /// keeps the picture it had, provided there is one.
-    pub fn frost(&mut self, dst: Rect, tint: [f32; 4], content: Option<u64>) -> Result<()> {
-        if dst.is_empty() {
-            return Ok(());
-        }
+    /// The number of quads so far.
+    pub fn len(&self) -> usize {
+        self.ops.len()
+    }
+
+    /// Draws `glass` where the screen is damaged. With `shown`, it first blurs
+    /// what the first `below` quads draw.
+    pub fn frost(
+        &mut self,
+        glass: &Glass,
+        damage: &[Rect],
+        below: usize,
+        shown: Option<Shown>,
+    ) -> Result<()> {
         let size = self.target.0.size();
-        let levels = self.renderer.levels(size, self.target.0.0.code)?;
-        let [x, y, w, h] = self.place(dst);
-        let (sw, sh) = (size.w as f32, size.h as f32);
-        let stale = match (content, self.renderer.blurred) {
-            (None, Some((transform, _))) => transform != self.transform,
-            _ => true,
-        };
-        if stale {
-            let mut hash = DefaultHasher::new();
-            content.hash(&mut hash);
-            for op in &self.ops {
-                (op.program, op.blend, op.push.bytes()).hash(&mut hash);
-                op.texture
-                    .as_ref()
-                    .map(|t| Arc::as_ptr(&t.0))
-                    .hash(&mut hash);
-            }
-            // While a finger pulls the glass, what is behind it mostly rests.
-            let shown = Some((self.transform, hash.finish()));
-            if self.renderer.blurred != shown {
-                self.renderer.blurred = shown;
-                self.frost = Some((self.ops.len(), tint));
-            }
+        let blur = &mut self.renderer.glass[glass.pane as usize];
+        blur.fit(&self.renderer.dev, size, self.target.0.0.code)?;
+        if shown.is_some() {
+            blur.shown = shown;
+            self.frosts.push((below, glass.pane, glass.tint));
         }
-        self.ops.push(Op {
-            program: Program::Frost,
-            blend: false,
-            texture: Some(levels[0].clone()),
-            push: Push {
-                rect: [x, y, w, h],
-                uv: [x / sw, y / sh, w / sw, 0.],
-                uv_y: [0., h / sh],
-                ..Default::default()
-            },
-        });
+        let texture = blur.levels[0].clone();
+        let mut whole = glass.bounds;
+        if glass.foot {
+            // The rounding below would begin where the glass has ended.
+            whole.size.h += glass.radius;
+        }
+        let [x, y, w, h] = self.place(whole);
+        let edge = Push {
+            a: [x + w / 2., y + h / 2., w / 2., h / 2.],
+            b: [glass.radius as f32, 0., 0., 0.],
+            ..Default::default()
+        };
+        let (middle, bands) = glass.bands();
+        let mut draw = |program, blend, part: Rect, push: Push| {
+            for area in damage.iter().filter_map(|d| d.intersection(part)) {
+                let [x, y, w, h] = self.place(area);
+                if w <= 0. || h <= 0. {
+                    continue;
+                }
+                let (sw, sh) = (size.w as f32, size.h as f32);
+                self.ops.push(Op {
+                    program,
+                    blend,
+                    texture: Some(texture.clone()),
+                    push: Push {
+                        rect: [x, y, w, h],
+                        uv: [x / sw, y / sh, w / sw, 0.],
+                        uv_y: [0., h / sh],
+                        ..push
+                    },
+                });
+            }
+        };
+        draw(Program::Frost, false, middle, Push::default());
+        for band in bands {
+            draw(Program::FrostEdge, true, band, edge);
+        }
         Ok(())
     }
 
     /// The passes that blur what the first `below` quads draw. The scene is
     /// drawn a second time, small: to take it from the screen's own pass would
     /// send all its tiles to memory and back.
-    fn blur(&self, below: usize, tint: [f32; 4]) -> Vec<Pass> {
-        let levels = &self.renderer.levels;
+    fn blur(&self, below: usize, pane: Pane, tint: [f32; 4]) -> Vec<Pass> {
+        let levels = &self.renderer.glass[pane as usize].levels;
         let size = self.target.0.size();
         let space = (size.w as f32, size.h as f32);
         // The handle reads the tile and lies above the glass anyway.
@@ -1104,10 +1137,11 @@ impl Frame for VulkanFrame<'_, '_> {
     }
 
     fn finish(self) -> Result<SyncPoint> {
-        let mut passes = match self.frost {
-            Some((below, tint)) => self.blur(below, tint),
-            None => Vec::new(),
-        };
+        let mut passes: Vec<_> = self
+            .frosts
+            .iter()
+            .flat_map(|(below, pane, tint)| self.blur(*below, *pane, *tint))
+            .collect();
         let size = self.target.0.size();
         passes.push(Pass {
             target: self.target.0.clone(),
@@ -1164,7 +1198,7 @@ impl Renderer for VulkanRenderer {
             transform,
             placement: Placement::new(logical, transform),
             ops: Vec::new(),
-            frost: None,
+            frosts: Vec::new(),
         })
     }
 

@@ -18,6 +18,7 @@ pub enum Program {
     Grow,
     Glass,
     Frost,
+    FrostEdge,
 }
 
 /// `shaders/push.glsl`. The programs' own arguments are in `a` and `b`.
@@ -71,6 +72,7 @@ impl Program {
             Self::Grow => spirv!("grow.frag"),
             Self::Glass => spirv!("glass.frag"),
             Self::Frost => spirv!("frost.frag"),
+            Self::FrostEdge => spirv!("frost_edge.frag"),
         }
     }
 }
@@ -159,6 +161,7 @@ impl Pipelines {
             (Grow, false),
             (Glass, false),
             (Frost, false),
+            (FrostEdge, true),
         ] {
             self.get(dev, program, blend, format)?;
         }

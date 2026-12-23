@@ -5,6 +5,12 @@ use crate::{
     state::ShellState,
 };
 use std::time::{Duration, Instant};
+
+/// How long an application may take the CPUs' higher clocks to show a window,
+/// and then to fill it.
+pub(super) const STARTING: Duration = Duration::from_secs(5);
+const LOADING: Duration = Duration::from_secs(1);
+
 impl Session {
     pub fn focus_launch(
         &mut self,
@@ -25,7 +31,9 @@ impl Session {
         let app = &ui.apps[key.0];
         let task = input.apps.launch_target(&input.wm, opening.run, activated);
         if let Some(index) = task.and_then(|id| input.wm.index(id)) {
-            tracing::info!(desktop_id = %app.id, ?task, "launcher window mapped");
+            let took = opening.start.elapsed();
+            tracing::info!(desktop_id = %app.id, ?task, ?took, "launcher window mapped");
+            self.burst.hold(LOADING);
             ui.launched(key.0);
             input.drawer = Default::default();
             input.wm.lift.reveal_app(index);
@@ -54,6 +62,7 @@ impl Session {
                 );
             }
             ui.bar.set_launch_notice(LaunchNotice::LaunchError);
+            self.burst.hold(Duration::ZERO);
             input.opening = None;
             dirty = true;
         }

@@ -28,6 +28,7 @@ fn shaders() {
         "grow.frag",
         "glass.frag",
         "frost.frag",
+        "frost_edge.frag",
     ] {
         let status = Command::new("glslangValidator")
             .args(["--quiet", "--target-env", "vulkan1.3"])

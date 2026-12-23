@@ -24,6 +24,7 @@ pub struct Session {
     power: crate::battery::Controller,
     list_drag: Option<([f64; 2], bool)>,
     message_until: Option<Instant>,
+    burst: crate::burst::Burst,
 }
 impl Session {
     pub fn new(beside_camera: bool) -> Self {

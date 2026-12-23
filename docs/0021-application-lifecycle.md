@@ -133,6 +133,10 @@ writing that file. Existing files are left in place. For manual sessions
 use `CHEETAH_RESTORE_TASKS=0` or `1`. The default is off when nested.
 The standalone server and playground cannot launch programs from the UI.
 
+While an application starts, [the shell asks the kernel](../src/burst.rs) for
+higher CPU clocks, until a second after its window is there. Without
+`/dev/cpu-burst` nothing happens.
+
 ## Visibility and pressure
 
 [Visibility](../src/lifecycle/activity.rs) protects windows in both the

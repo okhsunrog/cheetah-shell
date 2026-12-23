@@ -193,6 +193,7 @@ impl Session {
                                     (run, Some(token))
                                 }
                             };
+                        self.burst.hold(super::launch::STARTING);
                         input.opening = Some(crate::launcher::Opening::new(
                             origin,
                             run,
