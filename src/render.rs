@@ -307,7 +307,7 @@ mod tests {
     #[ignore = "requires a local surfaceless EGL renderer"]
     fn protected_output_clears_the_entire_previous_image() -> Result<()> {
         let mut backend = Backend::headless(false)?;
-        let mut composition = Composition::new(backend.renderer())?;
+        let mut composition = Composition::new(backend.renderer().context("no renderer")?)?;
         let size = backend.size();
         let full = Rectangle::from_size(size);
         for transform in [
