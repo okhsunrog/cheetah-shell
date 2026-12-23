@@ -1,6 +1,7 @@
 # Vulkan composition
 
-`CHEETAH_RENDERER=vulkan` composes the phone's frames with Vulkan instead of GLES.
+The phone composes its frames with Vulkan. `CHEETAH_RENDERER=gles` brings GLES back,
+which also steps in when the driver lacks something.
 The first part compares the two on the phone. The rest is the research before
 it: what drawing costs on this GPU and what other compositors do.
 
@@ -40,8 +41,8 @@ they make the queues wait for each other. Measure power without them.
 pixels. Windows from shared memory, GPU windows and Chromium, the drawer, the
 shade, Overview, four orientations and frames after deep sleep have no pixel that
 differs by more than 2 of 255. The navigation handle is the exception, on purpose:
-Vulkan shades each pixel of it by what is under that pixel. The lock screen was not
-compared.
+Vulkan shades each pixel of it by what is under that pixel. The lock screen, with
+`swaylock`, has no pixel that differs at all.
 
 The comparison found three faults of the GLES path, now fixed:
 
@@ -50,8 +51,27 @@ The comparison found three faults of the GLES path, now fixed:
 - The blurred backdrop repeated at its edges.
 - Scaled windows mixed the opposite edge into their rim.
 
-Not done: buffers with several planes (NV12 and P010 video) are not offered to
-clients, Slint still paints with GLES, and screenshots go through GLES.
+Not done: Slint still paints with GLES, and screenshots go through GLES.
+
+## Video
+
+Clients can hand over NV12 and P010 buffers, uncompressed. The two planes are two
+textures and `video.frag` turns them into RGB. A client does not say which matrix
+its video uses, so the shell guesses as players do: BT.709 from 720p on, BT.601
+below. Mesa's GLES takes BT.601 for everything.
+
+Colour bars from hardware decoders, shown by mpv with `--vo=dmabuf-wayland`, largest
+error of the 75 % bars out of 255:
+
+| | GLES | Vulkan |
+| --- | ---: | ---: |
+| 480p, 8 bits | 2 | 2 |
+| 1080p, 8 bits | 32 | 2 |
+| 1080p, 10 bits | 32 | 1 |
+
+A 1080p video at 60 frames per second takes 334–338 mW with Vulkan and 331–348 with
+GLES (memory, GPU, CPU and `VDD_INT`). High dynamic range is not mapped to the
+screen's range. `wp_color_representation_v1` would replace the guess.
 
 ## Compressed scanout
 
@@ -220,8 +240,7 @@ GLES column names no compositor or scene, so they predict nothing here.
    `SkiaWGPU31Renderer` both have `render_to_texture`, and wgpu accepts an external
    `VkDevice`. FemtoVG on wgpu was slower than on GLES in the
    [drawer test](pixel-render-bench.md#slint-app-drawer), Skia was not.
-2. Video buffers with several planes.
-3. Live blur, which GLES cannot do cheaply.
+2. Live blur, which GLES cannot do cheaply.
 
 ## Side finding
 

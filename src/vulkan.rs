@@ -1,5 +1,5 @@
 //! Composition on Vulkan, beside the GLES one in `render`. It executes the same
-//! paint plan. `CHEETAH_RENDERER=vulkan` selects it on the phone.
+//! paint plan. The phone uses it unless `CHEETAH_RENDERER=gles`.
 //! Background and measurements: docs/vulkan-composition.md.
 mod compare;
 mod composition;

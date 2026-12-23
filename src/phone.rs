@@ -129,10 +129,10 @@ pub fn panel_idles() -> bool {
         .is_ok_and(|hz| hz.trim() != "0")
 }
 
-/// `CHEETAH_RENDERER=vulkan` asks for Vulkan. Without it, or when the driver
-/// lacks something, GLES composes the frames.
+/// Vulkan composes the frames. With `CHEETAH_RENDERER=gles`, or when the driver
+/// lacks something, GLES does.
 fn vulkan() -> Option<VulkanRenderer> {
-    if std::env::var_os("CHEETAH_RENDERER").is_none_or(|v| v != "vulkan") {
+    if std::env::var_os("CHEETAH_RENDERER").is_some_and(|v| v == "gles") {
         return None;
     }
     match vulkan::Device::new().and_then(VulkanRenderer::new) {
