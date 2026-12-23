@@ -8,7 +8,7 @@ use crate::{
     render,
     scheduler::{FramePath, Reason},
 };
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use cheetah_shell::timing::{Event, Path};
 use smithay::{
     backend::{
@@ -148,26 +148,58 @@ impl Compositor {
         } else {
             self.backend.transform()
         };
-        let (renderer, mut target, age) = self.backend.bind()?;
+        let mut request = render::Request {
+            snapshot,
+            plan: frame.paint(),
+            textures: &self.bar,
+            transform,
+            mode,
+            scale: frame.panel().pixels_per_logical,
+            age: 0,
+            timing: self.probes.timeline.as_mut().map(|t| (t, id)),
+        };
+        let (painted, mut target) = match &mut self.composition {
+            render::Composer::Gles(composition) => {
+                let (renderer, mut target, age) = self.backend.bind()?;
+                request.age = age;
+                let painted = composition.draw(renderer, &mut target, request)?;
+                (painted, Some((renderer, target)))
+            }
+            #[cfg(feature = "phone")]
+            render::Composer::Vulkan(composition, comparison) => {
+                let Backend::Phone(phone) = &mut self.backend else {
+                    anyhow::bail!("Vulkan composes only the phone's screen")
+                };
+                let (renderer, target, age) = phone.bind_vulkan()?.context("no Vulkan renderer")?;
+                request.age = age;
+                let painted = composition.draw(renderer, target, request)?;
+                if !locked
+                    && let Some(comparison) = comparison
+                    && comparison.due()
+                {
+                    let request = render::Request {
+                        snapshot,
+                        plan: frame.paint(),
+                        textures: &self.bar,
+                        transform,
+                        mode,
+                        scale: frame.panel().pixels_per_logical,
+                        age: 0,
+                        timing: None,
+                    };
+                    let handle = frame.panel().handle;
+                    let (renderer, target) = phone.compared().context("no bound buffer")?;
+                    comparison.run(renderer, target, &painted.sync, request, handle)?;
+                }
+                (painted, None)
+            }
+        };
         let render::Painted {
             sync,
             damage,
             logical_damage,
             omitted,
-        } = self.composition.draw(
-            renderer,
-            &mut target,
-            render::Request {
-                snapshot,
-                plan: frame.paint(),
-                textures: &self.bar,
-                transform,
-                mode,
-                scale: frame.panel().pixels_per_logical,
-                age,
-                timing: self.probes.timeline.as_mut().map(|t| (t, id)),
-            },
-        )?;
+        } = painted;
         let rendered = Instant::now();
         let repair_px = if self.probes.timeline.is_some() {
             damage
@@ -182,9 +214,9 @@ impl Compositor {
             && frame.requests.has(Reason::Client)
             && !snapshot.windows.is_empty();
         let size = frame.panel().output_size;
-        let mapping = if readback {
+        let mapping = if readback && let Some((renderer, target)) = &mut target {
             Some(renderer.copy_framebuffer(
-                &target,
+                target,
                 Rectangle::from_size((size.w, size.h).into()),
                 Fourcc::Abgr8888,
             )?)

@@ -6,6 +6,7 @@ license = "GPL-3.0-or-later"
 default-run = "cheetah-shell"
 
 [dependencies]
+ash = { version = "0.38", optional = true }
 accesskit = "0.25"
 accesskit_unix = { version = "0.24", default-features = false, features = ["tokio"] }
 anyhow = "1.0.105"
@@ -45,7 +46,7 @@ wayland-protocols-wlr = { version = "0.3.12", features = ["client"] }
 slint-build = { version = "1.20.0", path = ".deps/slint/api/rs/build" }
 
 [features]
-phone = ["dep:evdev", "dep:wayland-client", "dep:wayland-protocols", "smithay/backend_drm", "smithay/backend_gbm", "smithay/backend_gbm_has_fd_for_plane", "smithay/backend_gbm_has_create_with_modifiers2", "smithay/backend_libinput", "smithay/backend_session_libseat", "smithay/backend_udev"]
+phone = ["dep:ash", "dep:evdev", "dep:wayland-client", "dep:wayland-protocols", "smithay/backend_drm", "smithay/backend_gbm", "smithay/backend_gbm_has_fd_for_plane", "smithay/backend_gbm_has_create_with_modifiers2", "smithay/backend_libinput", "smithay/backend_session_libseat", "smithay/backend_udev"]
 bench-settings = ["slint/backend-winit-wayland"]
 bench-ui = ["slint/backend-winit-wayland", "slint/renderer-femtovg-wgpu", "slint/renderer-vello"]
 bench-skia = ["slint/backend-winit-wayland", "slint/renderer-skia-opengl", "slint/renderer-skia-vulkan"]

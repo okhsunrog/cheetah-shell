@@ -15,6 +15,8 @@ pub struct Gpu {
     pub dev: ash::Device,
     pub push: khr::push_descriptor::Device,
     layout2: khr::maintenance5::Device,
+    memory_fd: khr::external_memory_fd::Device,
+    semaphore_fd: khr::external_semaphore_fd::Device,
     exec: khr::pipeline_executable_properties::Device,
     memory: vk::PhysicalDeviceMemoryProperties,
     pub queue: vk::Queue,
@@ -83,6 +85,11 @@ impl Gpu {
                 khr::pipeline_executable_properties::NAME,
                 ext::image_compression_control::NAME,
                 ext::shader_tile_image::NAME,
+                ext::image_drm_format_modifier::NAME,
+                ext::external_memory_dma_buf::NAME,
+                ext::queue_family_foreign::NAME,
+                khr::external_memory_fd::NAME,
+                khr::external_semaphore_fd::NAME,
             ]
             .map(CStr::as_ptr);
             let queues = [vk::DeviceQueueCreateInfo::default().queue_priorities(&[1.0])];
@@ -110,6 +117,8 @@ impl Gpu {
             )?;
             let push = khr::push_descriptor::Device::new(&instance, &dev);
             let layout2 = khr::maintenance5::Device::new(&instance, &dev);
+            let memory_fd = khr::external_memory_fd::Device::new(&instance, &dev);
+            let semaphore_fd = khr::external_semaphore_fd::Device::new(&instance, &dev);
             let exec = khr::pipeline_executable_properties::Device::new(&instance, &dev);
             let sampler = dev.create_sampler(
                 &vk::SamplerCreateInfo::default()
@@ -160,6 +169,8 @@ impl Gpu {
                 _instance: instance,
                 push,
                 layout2,
+                memory_fd,
+                semaphore_fd,
                 exec,
                 queue,
                 pool,
@@ -188,6 +199,54 @@ impl Gpu {
             .allocation_size(need.size)
             .memory_type_index(index);
         Ok(unsafe { self.dev.allocate_memory(&info, None)? })
+    }
+
+    /// Memory of a DMA-BUF for one image. Vulkan takes the descriptor.
+    pub fn import(&self, image: vk::Image, fd: i32) -> Result<vk::DeviceMemory> {
+        let handle = vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT;
+        unsafe {
+            let mut properties = vk::MemoryFdPropertiesKHR::default();
+            self.memory_fd
+                .get_memory_fd_properties(handle, fd, &mut properties)?;
+            let need = self.dev.get_image_memory_requirements(image);
+            let index = (need.memory_type_bits & properties.memory_type_bits).trailing_zeros();
+            let mut import = vk::ImportMemoryFdInfoKHR::default()
+                .handle_type(handle)
+                .fd(fd);
+            let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().image(image);
+            Ok(self.dev.allocate_memory(
+                &vk::MemoryAllocateInfo::default()
+                    .allocation_size(need.size)
+                    .memory_type_index(index)
+                    .push_next(&mut import)
+                    .push_next(&mut dedicated),
+                None,
+            )?)
+        }
+    }
+
+    /// A semaphore whose signal can leave Vulkan as a sync_file.
+    pub fn exportable_semaphore(&self) -> Result<vk::Semaphore> {
+        let mut export = vk::ExportSemaphoreCreateInfo::default()
+            .handle_types(vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD);
+        Ok(unsafe {
+            self.dev.create_semaphore(
+                &vk::SemaphoreCreateInfo::default().push_next(&mut export),
+                None,
+            )?
+        })
+    }
+
+    pub fn sync_file(&self, semaphore: vk::Semaphore) -> Result<std::os::fd::OwnedFd> {
+        use std::os::fd::FromRawFd;
+        let info = vk::SemaphoreGetFdInfoKHR::default()
+            .semaphore(semaphore)
+            .handle_type(vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD);
+        Ok(
+            unsafe {
+                std::os::fd::OwnedFd::from_raw_fd(self.semaphore_fd.get_semaphore_fd(&info)?)
+            },
+        )
     }
 
     /// A host visible buffer mapped for the life of the process.

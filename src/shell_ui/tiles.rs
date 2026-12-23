@@ -5,6 +5,7 @@ use crate::{
     panel::{Rect, rect},
     scene::Plan,
 };
+use smithay::backend::allocator::dmabuf::Dmabuf;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Tile {
@@ -64,6 +65,8 @@ impl Tile {
 #[derive(Default)]
 struct Slot {
     texture: Option<GlesTexture>,
+    /// The memory of `texture`, when another graphics API draws it.
+    shared: Option<Dmabuf>,
     dirty: bool,
     paints: u64,
 }
@@ -86,12 +89,14 @@ impl Tiles {
                 t.size() != (size.w, size.h).into()
             }) {
                 slot.texture = None;
+                slot.shared = None;
             }
             slot.dirty = true;
         }
     }
     pub fn release_settings(&mut self) {
         self.0[Tile::Settings as usize].texture = None;
+        self.0[Tile::Settings as usize].shared = None;
     }
     fn needs_paint(&self, tile: Tile, required: &[bool; 5]) -> bool {
         let slot = &self.0[tile as usize];
@@ -118,15 +123,24 @@ impl Tiles {
 impl crate::render::Textures for super::ShellUi {
     /// Translate a Slint source rectangle to bottom-origin texture pixels.
     fn sample(&self, src: Rect) -> (&GlesTexture, Rect) {
+        let (slot, src) = self.locate(src);
+        let texture = slot.texture.as_ref();
+        (texture.expect("visible tile must be painted"), src)
+    }
+
+    fn shared(&self, src: Rect) -> Option<(&Dmabuf, Rect)> {
+        let (slot, src) = self.locate(src);
+        Some((slot.shared.as_ref()?, src))
+    }
+}
+
+impl super::ShellUi {
+    fn locate(&self, src: Rect) -> (&Slot, Rect) {
         let tile = Tile::source(self.atlas, src);
         let bounds = tile.bounds(self.atlas);
         debug_assert!(bounds.contains_rect(src), "{tile:?} {bounds:?} {src:?}");
-        let texture = self.tiles.0[tile as usize]
-            .texture
-            .as_ref()
-            .expect("visible tile must be painted");
         (
-            texture,
+            &self.tiles.0[tile as usize],
             rect(
                 src.loc.x - bounds.loc.x,
                 bounds.loc.y + bounds.size.h - src.loc.y - src.size.h,
@@ -153,6 +167,7 @@ impl super::ShellUi {
                 && let Some(texture) = slot.texture.take()
             {
                 use smithay::backend::renderer::Texture;
+                slot.shared = None;
                 let size = texture.size();
                 bytes += size.w as u64 * size.h as u64 * 4;
                 slot.dirty = true;
@@ -165,7 +180,11 @@ impl super::ShellUi {
         self.tiles.report(self.atlas)
     }
 
-    pub fn paint_tiles(&mut self, parent: &super::GlesRenderer, plan: &Plan) -> anyhow::Result<()> {
+    pub fn paint_tiles(
+        &mut self,
+        parent: &mut super::GlesRenderer,
+        plan: &Plan,
+    ) -> anyhow::Result<()> {
         let mut required = [false; Tile::ALL.len()];
         for src in plan.sources() {
             required[Tile::source(self.atlas, src) as usize] = true;
@@ -205,12 +224,15 @@ impl super::ShellUi {
             let bounds = tile.bounds(a);
             let slot = &mut self.tiles.0[tile as usize];
             if slot.texture.is_none() {
-                slot.texture = Some(super::allocate(
-                    parent,
-                    &self.gl,
-                    bounds.size.w,
-                    bounds.size.h,
-                )?);
+                let (w, h) = (bounds.size.w, bounds.size.h);
+                (slot.texture, slot.shared) = match &mut self.exporter {
+                    Some(exporter) => {
+                        use smithay::backend::renderer::ImportDma;
+                        let dmabuf = exporter.allocate(w, h)?;
+                        (Some(parent.import_dmabuf(&dmabuf, None)?), Some(dmabuf))
+                    }
+                    None => (Some(super::allocate(parent, &self.gl, w, h)?), None),
+                };
             }
             if tile == Tile::Settings {
                 use slint::ComponentHandle;

@@ -2,32 +2,33 @@
 use crate::snapshot::{Coordinates, LayerTree, Node, SceneSnapshot};
 use smithay::{
     backend::renderer::{
-        Color32F, Frame, Renderer,
+        ImportAll, Renderer,
         element::{
             Kind,
             surface::WaylandSurfaceRenderElement,
             utils::{CropRenderElement, Relocate, RelocateRenderElement, RescaleRenderElement},
         },
-        gles::{GlesRenderer, GlesTarget},
-        sync::SyncPoint,
-        utils::draw_render_elements,
     },
     reexports::wayland_server::protocol::wl_surface::WlSurface,
-    utils::{Physical, Rectangle, Size, Transform},
+    utils::Rectangle,
 };
 
-type Surface = WaylandSurfaceRenderElement<GlesRenderer>;
-pub(super) type Card = RelocateRenderElement<RescaleRenderElement<CropRenderElement<Surface>>>;
+type Surface<R> = WaylandSurfaceRenderElement<R>;
+pub(crate) type Card<R> =
+    RelocateRenderElement<RescaleRenderElement<CropRenderElement<Surface<R>>>>;
 
-pub(super) struct Clients {
-    pub windows: Vec<Card>,
-    pub above: Vec<Surface>,
-    pub below: Vec<Surface>,
+pub(crate) struct Clients<R: Renderer + ImportAll> {
+    pub windows: Vec<Card<R>>,
+    pub above: Vec<Surface<R>>,
+    pub below: Vec<Surface<R>>,
 }
 
-impl Clients {
+impl<R: Renderer + ImportAll> Clients<R>
+where
+    R::TextureId: Clone + 'static,
+{
     pub fn import(
-        renderer: &mut GlesRenderer,
+        renderer: &mut R,
         snapshot: &SceneSnapshot,
         omitted: &mut Vec<WlSurface>,
     ) -> Self {
@@ -69,12 +70,15 @@ impl Clients {
 }
 
 impl Node<WlSurface> {
-    fn element(
+    fn element<R: Renderer + ImportAll>(
         &self,
-        renderer: &mut GlesRenderer,
+        renderer: &mut R,
         coords: Coordinates,
         omitted: &mut Vec<WlSurface>,
-    ) -> Option<WaylandSurfaceRenderElement<GlesRenderer>> {
+    ) -> Option<WaylandSurfaceRenderElement<R>>
+    where
+        R::TextureId: Clone + 'static,
+    {
         if !self.visible {
             return None;
         }
@@ -103,26 +107,29 @@ impl Node<WlSurface> {
 }
 
 impl LayerTree<WlSurface> {
-    fn elements<'a>(
+    fn elements<'a, R: Renderer + ImportAll>(
         &'a self,
-        renderer: &'a mut GlesRenderer,
+        renderer: &'a mut R,
         omitted: &'a mut Vec<WlSurface>,
-    ) -> impl Iterator<Item = WaylandSurfaceRenderElement<GlesRenderer>> + 'a {
+    ) -> impl Iterator<Item = WaylandSurfaceRenderElement<R>> + 'a
+    where
+        R::TextureId: Clone + 'static,
+    {
         self.nodes
             .iter()
             .filter_map(move |node| node.element(renderer, self.coords, omitted))
     }
 }
 
-pub(super) fn protected(
+/// The surfaces of the lock screen, and nothing of the shell.
+pub(crate) fn protected<R: Renderer + ImportAll>(
     snapshot: &crate::snapshot::SceneSnapshot,
-    renderer: &mut GlesRenderer,
-    target: &mut GlesTarget<'_>,
-    mode: Size<i32, Physical>,
-    transform: Transform,
-    scale: f64,
+    renderer: &mut R,
     omitted: &mut Vec<WlSurface>,
-) -> anyhow::Result<SyncPoint> {
+) -> Vec<WaylandSurfaceRenderElement<R>>
+where
+    R::TextureId: Clone + 'static,
+{
     let mut elements = Vec::new();
     for window in &snapshot.windows {
         elements.extend(
@@ -132,9 +139,5 @@ pub(super) fn protected(
                 .filter_map(|node| node.element(renderer, window.placement.coords, omitted)),
         );
     }
-    let damage = [Rectangle::from_size(transform.transform_size(mode))];
-    let mut frame = renderer.render(target, mode, transform)?;
-    super::clear_target(&mut frame, Color32F::BLACK)?;
-    draw_render_elements(&mut frame, scale, &elements, &damage)?;
-    Ok(frame.finish()?)
+    elements
 }

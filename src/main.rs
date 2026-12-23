@@ -53,6 +53,8 @@ mod settings;
 mod sheet;
 #[cfg(test)]
 mod touch_test;
+#[cfg(feature = "phone")]
+mod vulkan;
 mod wifi;
 mod wm;
 use anyhow::{Context, Result, ensure};
