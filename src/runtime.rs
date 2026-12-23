@@ -267,7 +267,9 @@ impl Compositor {
             native || (!playground && std::env::var_os("CHEETAH_NOTIFICATIONS").is_some()),
         )?;
         #[cfg(feature = "phone")]
-        let feedback = native.then(haptics::Haptics::connect).flatten();
+        let feedback = native
+            .then(|| haptics::Haptics::connect(&services))
+            .flatten();
 
         let start = Instant::now();
         Ok(Self {

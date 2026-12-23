@@ -56,7 +56,7 @@ The clock, battery and Wi-Fi indicators use the machine running the shell. The c
 
 The deck centers each card in the space above suggestions. A cached, downsampled blur of the static wallpaper stays behind the live surface trees. On tall screens the shelf rises by 48 logical pixels in Overview. Its gauges show memory in use (total minus available) and occupied slots in active zram swap devices. The zram figure is logical swap usage. Physical storage for compressed pages already counts towards RAM usage.
 
-On cheetah the haptic driver (CS40L26) clicks when an upward drag pauses with the finger still down, when a back gesture arms, and when a held power key opens its menu. The click is the waveform Android uses; a kernel without waveform effects gets a 7 ms buzz instead. Set `CHEETAH_NO_HAPTICS=1` in the session environment to disable it.
+On cheetah the haptic driver (CS40L26) clicks when an upward drag pauses with the finger still down, when a back gesture arms, and when a held power key opens its menu. The click is the waveform Android uses; a kernel without waveform effects gets a 7 ms buzz instead. It is off in feedbackd's `silent` profile, like the vibration of applications. Set `CHEETAH_NO_HAPTICS=1` in the session environment to disable it.
 
 ## Brightness and Settings
 

@@ -1,12 +1,47 @@
 //! Pulses of the CS40L26 for gestures: a settled pause under a held finger
 //! confirms entry to Overview, an armed back gesture and a held power key
 //! answer the finger before it lifts.
-use crate::state::ShellState;
+use crate::{services::Services, state::ShellState};
 use evdev::{
     Device, EventType, FFEffect, FFEffectCode, FFEffectData, FFEffectKind, FFReplay, InputEvent,
 };
+use futures_lite::StreamExt;
 use smithay::reexports::rustix::ioctl::{self, Updater, opcode};
-use std::{io, os::fd::AsFd};
+use std::{
+    io,
+    os::fd::AsFd,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+/// Applications vibrate through feedbackd. The shell plays its own pulses to
+/// save the way over the bus, but keeps to the same profile.
+#[zbus::proxy(
+    interface = "org.sigxcpu.Feedback",
+    default_service = "org.sigxcpu.Feedback",
+    default_path = "/org/sigxcpu/Feedback",
+    gen_blocking = false
+)]
+trait Feedback {
+    #[zbus(property)]
+    fn profile(&self) -> zbus::Result<String>;
+}
+
+async fn follow_profile(silent: &AtomicBool) -> zbus::Result<()> {
+    let bus = zbus::Connection::session().await?;
+    let feedback = FeedbackProxy::new(&bus).await?;
+    // The stream starts with the current value
+    let mut changes = feedback.receive_profile_changed().await;
+    while let Some(change) = changes.next().await {
+        let profile = change.get().await?;
+        tracing::debug!(profile, "feedback profile");
+        silent.store(profile == "silent", Ordering::Relaxed);
+    }
+    Ok(())
+}
 
 /// The click of the stock wavetable: 9 ms of drive and 17 ms of braking.
 /// Android's clicks and ticks are this waveform at different levels
@@ -40,13 +75,14 @@ pub struct Haptics {
     effects: [u16; Pulse::ALL.len()],
     /// Erases the effect when dropped
     _rumble: Option<FFEffect>,
+    silent: Arc<AtomicBool>,
     paused: bool,
     menu: bool,
     back_pulses: u64,
 }
 
 impl Haptics {
-    pub fn connect() -> Option<Self> {
+    pub fn connect(services: &Services) -> Option<Self> {
         if std::env::var_os("CHEETAH_NO_HAPTICS").is_some() {
             return None;
         }
@@ -63,6 +99,15 @@ impl Haptics {
             Ok(h) => {
                 let kind = if h._rumble.is_some() { "buzz" } else { "click" };
                 tracing::info!(kind, "CS40L26 gesture feedback ready");
+                let silent = h.silent.clone();
+                services.spawn(async move {
+                    loop {
+                        if let Err(error) = follow_profile(&silent).await {
+                            tracing::debug!(%error, "no feedback profile");
+                        }
+                        tokio::time::sleep(Duration::from_secs(10)).await;
+                    }
+                });
                 Some(h)
             }
             Err(error) => {
@@ -104,6 +149,7 @@ impl Haptics {
             device,
             effects,
             _rumble: rumble,
+            silent: Default::default(),
             paused: false,
             menu: false,
             back_pulses: 0,
@@ -111,6 +157,9 @@ impl Haptics {
     }
 
     fn play(&mut self, pulse: Pulse) {
+        if self.silent.load(Ordering::Relaxed) {
+            return;
+        }
         let start = InputEvent::new(EventType::FORCEFEEDBACK.0, self.effects[pulse as usize], 1);
         if let Err(error) = self.device.send_events(&[start]) {
             tracing::warn!(%error, "gesture pulse failed");
