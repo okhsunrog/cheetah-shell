@@ -41,6 +41,17 @@ pub fn format(code: Fourcc) -> Option<vk::Format> {
     })
 }
 
+/// Brightness and colour planes of video buffers. The GPU could sample them as
+/// one picture, but only through a sampler that is baked into the pipeline.
+pub fn planes(code: Fourcc) -> Option<[vk::Format; 2]> {
+    Some(match code {
+        Fourcc::Nv12 => [vk::Format::R8_UNORM, vk::Format::R8G8_UNORM],
+        // Ten bits at the top of sixteen.
+        Fourcc::P010 => [vk::Format::R16_UNORM, vk::Format::R16G16_UNORM],
+        _ => return None,
+    })
+}
+
 const CODES: [Fourcc; 11] = [
     Fourcc::Argb8888,
     Fourcc::Xrgb8888,
@@ -203,11 +214,15 @@ impl Device {
     }
 }
 
-/// What the GPU samples and what it renders to, of one-plane buffers.
+const SAMPLED: vk::FormatFeatureFlags = vk::FormatFeatureFlags::from_raw(
+    vk::FormatFeatureFlags::SAMPLED_IMAGE.as_raw()
+        | vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR.as_raw(),
+);
+
+/// What the GPU samples and what it renders to.
 fn formats(instance: &ash::Instance, physical: vk::PhysicalDevice) -> (FormatSet, FormatSet) {
     let (mut sampled, mut rendered) = (Vec::new(), Vec::new());
-    for code in CODES {
-        let format = format(code).expect("listed");
+    let modifiers = |format| {
         let mut list = vk::DrmFormatModifierPropertiesListEXT::default();
         let mut props = vk::FormatProperties2::default().push_next(&mut list);
         // SAFETY: two calls, the first for the length of the array.
@@ -221,24 +236,35 @@ fn formats(instance: &ash::Instance, physical: vk::PhysicalDevice) -> (FormatSet
         let mut props = vk::FormatProperties2::default().push_next(&mut list);
         // SAFETY: the array has the length the driver asked for.
         unsafe { instance.get_physical_device_format_properties2(physical, format, &mut props) };
-        for one in all {
-            if one.drm_format_modifier_plane_count != 1 {
-                continue;
-            }
+        all.retain(|one| one.drm_format_modifier_plane_count == 1);
+        all
+    };
+    for code in CODES {
+        for one in modifiers(format(code).expect("listed")) {
             let entry = Format {
                 code,
                 modifier: Modifier::from(one.drm_format_modifier),
             };
             let features = one.drm_format_modifier_tiling_features;
-            if features.contains(
-                vk::FormatFeatureFlags::SAMPLED_IMAGE
-                    | vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR,
-            ) {
+            if features.contains(SAMPLED) {
                 sampled.push(entry);
             }
             if features.contains(vk::FormatFeatureFlags::COLOR_ATTACHMENT_BLEND) {
                 rendered.push(entry);
             }
+        }
+    }
+    // A compressed video is one block of data for both planes.
+    let modifier = Modifier::Linear;
+    for code in [Fourcc::Nv12, Fourcc::P010] {
+        let readable = |format| {
+            modifiers(format).iter().any(|one| {
+                one.drm_format_modifier == u64::from(modifier)
+                    && one.drm_format_modifier_tiling_features.contains(SAMPLED)
+            })
+        };
+        if planes(code).expect("listed").into_iter().all(readable) {
+            sampled.push(Format { code, modifier });
         }
     }
     (

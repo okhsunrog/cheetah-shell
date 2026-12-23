@@ -8,6 +8,7 @@ use std::{collections::HashMap, io::Cursor, sync::Mutex};
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Program {
     Texture,
+    Video,
     Solid,
     Card,
     Opening,
@@ -56,6 +57,7 @@ impl Program {
     fn code(self) -> &'static [u8] {
         match self {
             Self::Texture => spirv!("texture.frag"),
+            Self::Video => spirv!("video.frag"),
             Self::Solid => spirv!("solid.frag"),
             Self::Card => spirv!("card.frag"),
             Self::Opening => spirv!("opening.frag"),
@@ -69,10 +71,14 @@ impl Pipelines {
     pub fn new(dev: &ash::Device) -> Result<Self> {
         // SAFETY: plain creation; the device destroys these before itself.
         unsafe {
-            let bindings = [vk::DescriptorSetLayoutBinding::default()
-                .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
-                .descriptor_count(1)
-                .stage_flags(vk::ShaderStageFlags::FRAGMENT)];
+            // The second is the colour plane of a video.
+            let bindings = [0, 1].map(|binding| {
+                vk::DescriptorSetLayoutBinding::default()
+                    .binding(binding)
+                    .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                    .descriptor_count(1)
+                    .stage_flags(vk::ShaderStageFlags::FRAGMENT)
+            });
             let set = dev.create_descriptor_set_layout(
                 &vk::DescriptorSetLayoutCreateInfo::default()
                     .flags(vk::DescriptorSetLayoutCreateFlags::PUSH_DESCRIPTOR_KHR)
@@ -135,6 +141,7 @@ impl Pipelines {
         for (program, blend) in [
             (Texture, true),
             (Texture, false),
+            (Video, false),
             (Solid, true),
             (Solid, false),
             (Card, true),

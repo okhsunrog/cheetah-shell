@@ -260,7 +260,10 @@ impl VulkanRenderer {
                 load = vk::AttachmentLoadOp::CLEAR;
                 clear = first.push.color;
                 ops.remove(0);
-            } else if covers && !first.blend && first.program == Program::Texture {
+            } else if covers
+                && !first.blend
+                && matches!(first.program, Program::Texture | Program::Video)
+            {
                 load = vk::AttachmentLoadOp::DONT_CARE;
             }
         }
@@ -277,8 +280,9 @@ impl VulkanRenderer {
         let mut read = Vec::new();
         for texture in &textures {
             if let Some(dmabuf) = texture.0.dmabuf.as_ref().and_then(|d| d.upgrade()) {
-                let handle = dmabuf.handles().next().context("no plane")?;
-                waits.extend(sync::writers(handle).unwrap_or_default());
+                for plane in dmabuf.handles() {
+                    waits.extend(sync::writers(plane).unwrap_or_default());
+                }
                 read.push(dmabuf);
             }
         }
@@ -327,18 +331,23 @@ impl VulkanRenderer {
                 let sample = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
                 if texture.0.dmabuf.is_some() {
                     let shared = vk::ImageLayout::GENERAL;
-                    before.push(
-                        texture
-                            .barrier(shared, sample)
-                            .src_queue_family_index(foreign)
-                            .dst_queue_family_index(dev.family),
-                    );
-                    after.push(
-                        texture
-                            .barrier(sample, shared)
-                            .src_queue_family_index(dev.family)
-                            .dst_queue_family_index(foreign),
-                    );
+                    let color = texture.0.video.as_ref().map(|v| v.image);
+                    for image in std::iter::once(texture.0.image).chain(color) {
+                        before.push(
+                            texture
+                                .barrier(shared, sample)
+                                .image(image)
+                                .src_queue_family_index(foreign)
+                                .dst_queue_family_index(dev.family),
+                        );
+                        after.push(
+                            texture
+                                .barrier(sample, shared)
+                                .image(image)
+                                .src_queue_family_index(dev.family)
+                                .dst_queue_family_index(foreign),
+                        );
+                    }
                 } else {
                     let read = texture.sampled();
                     let old = texture.move_to(read);
@@ -426,19 +435,27 @@ impl VulkanRenderer {
                         && texture.0.view != view
                     {
                         view = texture.0.view;
-                        let image = [vk::DescriptorImageInfo {
-                            sampler: dev.pipelines.linear,
-                            image_view: view,
-                            image_layout: texture.sampled(),
-                        }];
+                        let color = texture.0.video.as_ref().map(|v| v.view);
+                        let images = [Some(view), color].map(|view| {
+                            [vk::DescriptorImageInfo {
+                                sampler: dev.pipelines.linear,
+                                image_view: view.unwrap_or_default(),
+                                image_layout: texture.sampled(),
+                            }]
+                        });
+                        let write = |binding: usize| {
+                            vk::WriteDescriptorSet::default()
+                                .dst_binding(binding as u32)
+                                .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                                .image_info(&images[binding])
+                        };
+                        let writes = [write(0), write(1)];
                         dev.push.cmd_push_descriptor_set(
                             cmd,
                             vk::PipelineBindPoint::GRAPHICS,
                             dev.pipelines.layout,
                             0,
-                            &[vk::WriteDescriptorSet::default()
-                                .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
-                                .image_info(&image)],
+                            &writes[..1 + usize::from(color.is_some())],
                         );
                     }
                     dev.pipelines.push(
@@ -483,9 +500,9 @@ impl VulkanRenderer {
         textures.push(target.clone());
         flight.textures = textures;
         for dmabuf in read {
-            if let Some(handle) = dmabuf.handles().next() {
+            for plane in dmabuf.handles() {
                 // A client that ignores releases still must not overwrite it.
-                let _ = sync::reads(handle, fence.as_fd());
+                let _ = sync::reads(plane, fence.as_fd());
             }
         }
         Ok(SyncPoint::from(SyncFile(fence)))
@@ -857,8 +874,14 @@ impl Frame for VulkanFrame<'_, '_> {
             transform: src_transform,
             y_inverted: texture.0.y_inverted,
         };
+        let (program, a, b) = match &texture.0.video {
+            Some(video) => (Program::Video, video.a, video.b),
+            None => (Program::Texture, [0.; 4], [0.; 4]),
+        };
         let push = Push {
             color: [alpha; 4],
+            a,
+            b,
             ..Default::default()
         };
         // Opaque parts go without blending, so that the GPU can drop what is
@@ -877,7 +900,7 @@ impl Frame for VulkanFrame<'_, '_> {
                 // Overlapping regions must not draw a pixel twice.
                 for piece in rest.iter().filter_map(|r| r.intersection(part)) {
                     self.quad(
-                        Program::Texture,
+                        program,
                         false,
                         place(piece),
                         Some((Some(texture), map)),
@@ -888,7 +911,7 @@ impl Frame for VulkanFrame<'_, '_> {
             }
             for piece in rest {
                 self.quad(
-                    Program::Texture,
+                    program,
                     true,
                     place(piece),
                     Some((Some(texture), map)),

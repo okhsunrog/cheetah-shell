@@ -18,6 +18,7 @@ fn shaders() {
     for name in [
         "quad.vert",
         "texture.frag",
+        "video.frag",
         "solid.frag",
         "card.frag",
         "opening.frag",

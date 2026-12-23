@@ -1,5 +1,5 @@
 //! Textures and targets: images of our own and imported DMA-BUFs.
-use super::device::{Device, format};
+use super::device::{Device, format, planes};
 use anyhow::{Context, Result, ensure};
 use ash::vk;
 use smithay::{
@@ -39,7 +39,63 @@ pub(super) struct Inner {
     pub dmabuf: Option<WeakDmabuf>,
     /// Where the CPU writes the pixels, for textures that it fills.
     host: Option<Host>,
+    /// The second plane of a video, whose first one is `image`.
+    pub video: Option<Video>,
     pub y_inverted: bool,
+}
+
+/// The colour plane of a video and the way to RGB.
+pub(super) struct Video {
+    dev: Arc<Device>,
+    pub image: vk::Image,
+    pub view: vk::ImageView,
+    memory: vk::DeviceMemory,
+    /// Arguments of `shaders/video.frag`.
+    pub a: [f32; 4],
+    pub b: [f32; 4],
+}
+
+impl Drop for Video {
+    fn drop(&mut self) {
+        // SAFETY: as for `Inner`, which owns this.
+        unsafe {
+            self.dev.handle.destroy_image_view(self.view, None);
+            self.dev.handle.destroy_image(self.image, None);
+            self.dev.handle.free_memory(self.memory, None);
+        }
+    }
+}
+
+/// From limited range YCbCr to RGB. Clients do not say which matrix they mean,
+/// so guess like the players do: BT.709 from 720p on, BT.601 below.
+fn conversion(code: Fourcc, size: Size<i32, Buffer>) -> ([f32; 4], [f32; 4]) {
+    let (red, blue) = if size.w >= 1280 || size.h > 576 {
+        (0.2126, 0.0722)
+    } else {
+        (0.299, 0.114)
+    };
+    let green: f32 = 1. - red - blue;
+    // The largest value of a sample, in steps of the 8-bit scale.
+    let steps = if code == Fourcc::P010 {
+        65535. / 64. / 4.
+    } else {
+        255.
+    };
+    let color = steps / 224.;
+    (
+        [
+            steps / 219.,
+            -16. / 219.,
+            -128. / steps,
+            0.5 / size.w as f32,
+        ],
+        [
+            2. * (1. - red) * color,
+            -2. * blue * (1. - blue) / green * color,
+            -2. * red * (1. - red) / green * color,
+            2. * (1. - blue) * color,
+        ],
+    )
 }
 
 /// Rows of a mapped linear image.
@@ -108,12 +164,13 @@ impl Texture {
         image: vk::Image,
         memory: vk::DeviceMemory,
         code: Fourcc,
+        format: vk::Format,
         size: Size<i32, Buffer>,
         target: bool,
         dmabuf: Option<&Dmabuf>,
         host: Option<Host>,
+        video: Option<Video>,
     ) -> Result<Self> {
-        let format = format(code).context("unknown format")?;
         let view = |alpha| -> Result<vk::ImageView> {
             // SAFETY: a live image with its memory bound.
             Ok(unsafe {
@@ -151,6 +208,7 @@ impl Texture {
             y_inverted: dmabuf.is_some_and(|d| d.y_inverted()),
             dmabuf: dmabuf.map(|d| d.weak()),
             host,
+            video,
         })))
     }
 
@@ -175,6 +233,7 @@ impl Texture {
         target: bool,
     ) -> Result<Self> {
         ensure!(size.w > 0 && size.h > 0, "empty texture");
+        let format = format(code).context("unknown format")?;
         let (tiling, start, flags) = if target {
             (
                 vk::ImageTiling::OPTIMAL,
@@ -191,7 +250,7 @@ impl Texture {
         // SAFETY: valid create infos; `finish` takes over both objects.
         unsafe {
             let image = dev.handle.create_image(
-                &Self::info(size, format(code).context("unknown format")?)
+                &Self::info(size, format)
                     .usage(usage)
                     .tiling(tiling)
                     .initial_layout(start),
@@ -223,7 +282,9 @@ impl Texture {
                     pitch: layout.row_pitch as usize,
                 })
             };
-            let texture = Self::finish(dev, image, memory, code, size, target, None, host)?;
+            let texture = Self::finish(
+                dev, image, memory, code, format, size, target, None, host, None,
+            )?;
             *texture.0.layout.lock().unwrap() = start;
             Ok(texture)
         }
@@ -271,8 +332,16 @@ impl Texture {
     /// The pixels of a DMA-BUF, without a copy.
     pub fn import(dev: &Arc<Device>, dmabuf: &Dmabuf, target: bool) -> Result<Self> {
         let code = dmabuf.format().code;
-        let format = format(code).with_context(|| format!("format {code:?}"))?;
-        ensure!(dmabuf.num_planes() == 1, "{} planes", dmabuf.num_planes());
+        let video = planes(code);
+        let format = video
+            .map(|planes| planes[0])
+            .or_else(|| format(code))
+            .with_context(|| format!("format {code:?}"))?;
+        ensure!(
+            dmabuf.num_planes() == 1 + usize::from(video.is_some()),
+            "{} planes",
+            dmabuf.num_planes()
+        );
         let known = if target { &dev.rendered } else { &dev.sampled };
         ensure!(
             known.contains(&dmabuf.format()),
@@ -283,12 +352,64 @@ impl Texture {
         if target {
             usage |= vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC;
         }
+        let size = dmabuf.size();
+        let video = match video {
+            Some([_, format]) => {
+                let half = Size::from(((size.w + 1) / 2, (size.h + 1) / 2));
+                let (image, memory) = Self::plane(dev, dmabuf, 1, format, half, usage)?;
+                let (a, b) = conversion(code, size);
+                let mut video = Video {
+                    dev: dev.clone(),
+                    image,
+                    view: vk::ImageView::null(),
+                    memory,
+                    a,
+                    b,
+                };
+                let info = vk::ImageViewCreateInfo::default()
+                    .image(image)
+                    .view_type(vk::ImageViewType::TYPE_2D)
+                    .format(format)
+                    .subresource_range(COLOR);
+                // SAFETY: a live image with its memory bound.
+                video.view = unsafe { dev.handle.create_image_view(&info, None)? };
+                Some(video)
+            }
+            None => None,
+        };
+        let (image, memory) = Self::plane(dev, dmabuf, 0, format, size, usage)?;
+        let texture = Self::finish(
+            dev,
+            image,
+            memory,
+            code,
+            format,
+            size,
+            target,
+            Some(dmabuf),
+            None,
+            video,
+        )?;
+        // Somebody else has written it, or will before it is shown.
+        *texture.0.layout.lock().unwrap() = vk::ImageLayout::GENERAL;
+        Ok(texture)
+    }
+
+    /// One plane of a DMA-BUF as an image.
+    fn plane(
+        dev: &Arc<Device>,
+        dmabuf: &Dmabuf,
+        index: usize,
+        format: vk::Format,
+        size: Size<i32, Buffer>,
+        usage: vk::ImageUsageFlags,
+    ) -> Result<(vk::Image, vk::DeviceMemory)> {
         let planes = [vk::SubresourceLayout {
-            offset: dmabuf.offsets().next().unwrap_or(0).into(),
-            row_pitch: dmabuf.strides().next().unwrap_or(0).into(),
+            offset: dmabuf.offsets().nth(index).unwrap_or(0).into(),
+            row_pitch: dmabuf.strides().nth(index).unwrap_or(0).into(),
             ..Default::default()
         }];
-        let fd = dmabuf.handles().next().context("no plane")?;
+        let fd = dmabuf.handles().nth(index).context("no plane")?;
         // SAFETY: valid create infos. Vulkan owns the duplicate of the
         // descriptor once the allocation succeeds.
         unsafe {
@@ -298,7 +419,7 @@ impl Texture {
                 .drm_format_modifier(dmabuf.format().modifier.into())
                 .plane_layouts(&planes);
             let image = dev.handle.create_image(
-                &Self::info(dmabuf.size(), format)
+                &Self::info(size, format)
                     .usage(usage)
                     .tiling(vk::ImageTiling::DRM_FORMAT_MODIFIER_EXT)
                     .push_next(&mut external)
@@ -328,19 +449,7 @@ impl Texture {
                 Ok(memory)
             };
             let memory = bind().inspect_err(|_| dev.handle.destroy_image(image, None))?;
-            let texture = Self::finish(
-                dev,
-                image,
-                memory,
-                code,
-                dmabuf.size(),
-                target,
-                Some(dmabuf),
-                None,
-            )?;
-            // Somebody else has written it, or will before it is shown.
-            *texture.0.layout.lock().unwrap() = vk::ImageLayout::GENERAL;
-            Ok(texture)
+            Ok((image, memory))
         }
     }
 
@@ -362,5 +471,38 @@ impl Drop for Inner {
             self.dev.handle.destroy_image(self.image, None);
             self.dev.handle.free_memory(self.memory, None);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// As `shaders/video.frag`.
+    fn rgb(code: Fourcc, size: (i32, i32), sample: [f32; 3]) -> [i32; 3] {
+        let (a, b) = conversion(code, size.into());
+        let y = sample[0] * a[0] + a[1];
+        let (cb, cr) = (sample[1] + a[2], sample[2] + a[2]);
+        [y + b[0] * cr, y + b[1] * cb + b[2] * cr, y + b[3] * cb].map(|v| (v * 255.).round() as i32)
+    }
+
+    #[test]
+    fn video_colours_are_the_standards() {
+        let near = |a: [i32; 3], b: [i32; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 1);
+        let nv12 = |size, s: [u8; 3]| rgb(Fourcc::Nv12, size, s.map(|v| f32::from(v) / 255.));
+        let p010 =
+            |size, s: [u16; 3]| rgb(Fourcc::P010, size, s.map(|v| f32::from(v << 6) / 65535.));
+        let (sd, hd) = ((640, 480), (1920, 1080));
+        for size in [sd, hd] {
+            assert_eq!(nv12(size, [16, 128, 128]), [0; 3]);
+            assert_eq!(nv12(size, [235, 128, 128]), [255; 3]);
+            assert_eq!(p010(size, [64, 512, 512]), [0; 3]);
+            assert_eq!(p010(size, [940, 512, 512]), [255; 3]);
+        }
+        // Pure red and blue: BT.601 below 720p, BT.709 from there on.
+        assert!(near(nv12(sd, [81, 90, 240]), [255, 0, 0]));
+        assert!(near(nv12(hd, [63, 102, 240]), [255, 0, 0]));
+        assert!(near(nv12(hd, [32, 240, 118]), [0, 0, 255]));
+        assert!(near(p010(hd, [250, 409, 960]), [255, 0, 0]));
     }
 }
