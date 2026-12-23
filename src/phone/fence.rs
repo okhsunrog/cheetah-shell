@@ -89,7 +89,8 @@ mod tests {
         writer.write_all(&[1; 8192]).unwrap();
         drain_events(reader.as_fd()).unwrap();
         drain_events(reader.as_fd()).unwrap();
-        drop(writer);
+        // Not a drop: a child of another test may hold a copy of the descriptor.
+        writer.shutdown(std::net::Shutdown::Both).unwrap();
         assert!(drain_events(reader.as_fd()).is_err());
     }
 
