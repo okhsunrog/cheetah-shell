@@ -101,28 +101,25 @@ F0 is 146.83 Hz and Redc 12.62 ohms versus board defaults of 145 Hz and
 13 ohms. Stock showed F0 compensation enabled, Redc compensation disabled
 and q_stored zero even though a factory Q value exists.
 
-The local drivers/input/misc/cs40l26-vibra.c programs BUZZ_EFFECTS2
-(mailbox 0x01800081). The Linux memoryless FF layer times the stop.
-[Shell feedback](../src/haptics.rs) requests FF_RUMBLE for 7 ms at 0x3300
-once [Lift](../src/gesture.rs) recognizes a 110 ms hold. It has no
-cancellable lift texture or shaped click. The gesture is independent of
-keyboard feedback.
+Since 2026-12-23 the local drivers/input/misc/cs40l26-vibra.c plays the
+physical waves through FF_CUSTOM (bank 0, index), loads the SVC and DVL
+tuning and leaves the length of an effect to the firmware. The magnitude
+and FF_GAIN become the firmware's attenuation, as in the reference. See
+docs/haptics.md in the cheetah-nixos repository for measurements.
 
-1. Keep the current fallback for generic clients. Validate the DSP version,
-   table size, control locations, protection settings and per-device
-   calibration at probe. Handle amplifier faults and completion before
-   enabling new effects. Avoid embedding this phone's calibration.
-2. Support bounded, named RAM effects with gain, cancellation and reset
-   handling. Start with index 2 and measure completion against 26 ms.
-   Keep the driver's arbitration shared with ordinary rumble. A real
-   FF_CUSTOM upload path requires moving beyond ff-memless and the
-   current high-level evdev wrapper. Never infer a click from duration.
-3. Add a validated OWT recipe for the ramp and click. Keep sections on
-   the DSP and uploads off the frame loop. A cached recipe can avoid the
-   observed 22–23 ms ramp upload delay if ownership survives suspend.
-   Invalidate handles on DSP reset. Reject unsupported tables.
-4. Trigger the ramp once on upward lift recognition, cancel on reversal,
-   release, lock or loss of the gesture, and confirm Overview once on
-   hold while the finger is down. Check quick Home, held Overview,
-   aborted lifts and interruption by another FF client. Compare software
-   timings and physical feel separately before enabling it by default.
+[Shell feedback](../src/haptics.rs) plays wave 2, the click, for Overview,
+an armed back gesture and the power menu, at a level for each. It gives
+the effect 40 ms, more than the 26 ms the click needs, so that the driver
+knows when the firmware is free again. feedbackd sets the gain of the
+whole device to 75% when it starts, and that applies to the shell too.
+Without FF_CUSTOM the shell falls back to a 7 ms buzz.
+
+Still missing compared with stock:
+
+1. The cancellable LOW_TICK ramp during the lift. It needs OWT upload in
+   the driver. Keep sections on the DSP and uploads off the frame loop. A
+   cached recipe can avoid the observed 22-23 ms ramp upload delay if
+   ownership survives suspend.
+2. Per-device calibration. F0 and Redc come from the board's device tree;
+   avoid embedding this phone's values.
+3. Amplifier faults and completion through the interrupt.

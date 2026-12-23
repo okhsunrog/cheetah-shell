@@ -1,14 +1,50 @@
-//! The first settled pause under a held finger confirms entry to Overview.
-//! The same pulse confirms a held power key when its menu opens.
+//! Pulses of the CS40L26 for gestures: a settled pause under a held finger
+//! confirms entry to Overview, an armed back gesture and a held power key
+//! answer the finger before it lifts.
 use crate::state::ShellState;
-use evdev::{Device, FFEffect, FFEffectData, FFEffectKind, FFReplay};
+use evdev::{
+    Device, EventType, FFEffect, FFEffectCode, FFEffectData, FFEffectKind, FFReplay, InputEvent,
+};
+use smithay::reexports::rustix::ioctl::{self, Updater, opcode};
+use std::{io, os::fd::AsFd};
+
+/// The click of the stock wavetable: 9 ms of drive and 17 ms of braking.
+/// Android's clicks and ticks are this waveform at different levels
+/// (docs/pixel-haptics.md).
+const CLICK: i16 = 2;
+
+#[derive(Clone, Copy)]
+enum Pulse {
+    Overview,
+    Menu,
+    Back,
+}
+
+impl Pulse {
+    const ALL: [Self; 3] = [Self::Overview, Self::Menu, Self::Back];
+
+    /// Percent of full scale. The device's gain comes on top: feedbackd sets
+    /// 75% when it starts.
+    fn level(self) -> u8 {
+        match self {
+            Self::Overview => 90,
+            Self::Menu => 100,
+            Self::Back => 55,
+        }
+    }
+}
 
 pub struct Haptics {
-    tap: FFEffect,
+    device: Device,
+    /// By the order of `Pulse`
+    effects: [u16; Pulse::ALL.len()],
+    /// Erases the effect when dropped
+    _rumble: Option<FFEffect>,
     paused: bool,
     menu: bool,
     back_pulses: u64,
 }
+
 impl Haptics {
     pub fn connect() -> Option<Self> {
         if std::env::var_os("CHEETAH_NO_HAPTICS").is_some() {
@@ -23,9 +59,10 @@ impl Haptics {
                         .is_ok_and(|s| s.trim() == "cs40l26_vibra")
             })?;
         let path = std::path::Path::new("/dev/input").join(entry.file_name());
-        match Self::open(Device::open(path)) {
+        match Device::open(path).and_then(Self::open) {
             Ok(h) => {
-                tracing::info!("CS40L26 gesture feedback ready");
+                let kind = if h._rumble.is_some() { "buzz" } else { "click" };
+                tracing::info!(kind, "CS40L26 gesture feedback ready");
                 Some(h)
             }
             Err(error) => {
@@ -35,45 +72,118 @@ impl Haptics {
         }
     }
 
-    fn open(device: std::io::Result<Device>) -> std::io::Result<Self> {
-        let mut device = device?;
-
-        // The current cs40l26 driver has a resonant buzz generator only.
-        // Match the local feedbackd button-pressed preset (7 ms, 20%).
-        let tap = device.upload_ff_effect(FFEffectData {
-            trigger: Default::default(),
-            direction: 0,
-            replay: FFReplay {
-                length: 7,
-                delay: 0,
-            },
-            kind: FFEffectKind::Rumble {
-                strong_magnitude: 0x3300,
-                weak_magnitude: 0,
-            },
-        })?;
+    fn open(mut device: Device) -> io::Result<Self> {
+        let waves = device
+            .supported_ff()
+            .is_some_and(|ff| ff.contains(FFEffectCode::FF_CUSTOM));
+        let mut effects = [0; Pulse::ALL.len()];
+        let rumble = if waves {
+            for pulse in Pulse::ALL {
+                effects[pulse as usize] = upload_wave(&device, CLICK, pulse.level())?;
+            }
+            None
+        } else {
+            // A driver with the resonant buzz only: feedbackd's preset for
+            // button-pressed (7 ms, 20%).
+            let tap = device.upload_ff_effect(FFEffectData {
+                trigger: Default::default(),
+                direction: 0,
+                replay: FFReplay {
+                    length: 7,
+                    delay: 0,
+                },
+                kind: FFEffectKind::Rumble {
+                    strong_magnitude: 0x3300,
+                    weak_magnitude: 0,
+                },
+            })?;
+            effects.fill(tap.id());
+            Some(tap)
+        };
         Ok(Self {
-            tap,
+            device,
+            effects,
+            _rumble: rumble,
             paused: false,
             menu: false,
             back_pulses: 0,
         })
     }
 
-    pub fn update(&mut self, input: &ShellState) {
-        let now = input.wm.lift.paused();
-        let menu = input.overlays.power.is_some();
-        if ((now && !self.paused && !input.lock.held() && input.opening.is_none())
-            || (menu && !self.menu)
-            || (input.router.back.pulses != self.back_pulses
-                && !input.dark()
-                && !input.lock.held()))
-            && let Err(error) = self.tap.play(1)
-        {
-            tracing::warn!(%error,"gesture pulse failed");
+    fn play(&mut self, pulse: Pulse) {
+        let start = InputEvent::new(EventType::FORCEFEEDBACK.0, self.effects[pulse as usize], 1);
+        if let Err(error) = self.device.send_events(&[start]) {
+            tracing::warn!(%error, "gesture pulse failed");
         }
-        self.back_pulses = input.router.back.pulses;
-        self.paused = now;
+    }
+
+    pub fn update(&mut self, input: &ShellState) {
+        let paused = input.wm.lift.paused();
+        let menu = input.overlays.power.is_some();
+        let back = input.router.back.pulses;
+        if menu && !self.menu {
+            self.play(Pulse::Menu);
+        } else if paused && !self.paused && !input.lock.held() && input.opening.is_none() {
+            self.play(Pulse::Overview);
+        } else if back != self.back_pulses && !input.dark() && !input.lock.held() {
+            self.play(Pulse::Back);
+        }
+        self.back_pulses = back;
+        self.paused = paused;
         self.menu = menu;
     }
+}
+
+/// linux/input.h: struct ff_effect with its periodic member. The evdev crate
+/// has no custom effects.
+#[repr(C)]
+struct Custom {
+    kind: u16,
+    id: i16,
+    direction: u16,
+    trigger: [u16; 2],
+    /// ms
+    length: u16,
+    delay: u16,
+    _pad: u16,
+    waveform: u16,
+    period: u16,
+    magnitude: i16,
+    offset: i16,
+    phase: u16,
+    envelope: [u16; 4],
+    data_len: u32,
+    data: *const i16,
+}
+const _: () = assert!(size_of::<Custom>() == 48);
+const FF_PERIODIC: u16 = 0x51;
+const UPLOAD: ioctl::Opcode = opcode::write::<Custom>(b'E', 0x80);
+
+/// The bank and the index of a waveform are the driver's custom data.
+fn upload_wave(device: &Device, index: i16, percent: u8) -> io::Result<u16> {
+    const WAVETABLE: i16 = 0;
+    let data = [WAVETABLE, index];
+    let mut effect = Custom {
+        kind: FF_PERIODIC,
+        id: -1,
+        direction: 0,
+        trigger: [0; 2],
+        // Longer than the click, so it only tells the driver when the firmware
+        // is free again: a later effect needs no stop before it.
+        length: 40,
+        delay: 0,
+        _pad: 0,
+        waveform: FFEffectCode::FF_CUSTOM.0,
+        period: 0,
+        magnitude: (i32::from(i16::MAX) * i32::from(percent) / 100) as i16,
+        offset: 0,
+        phase: 0,
+        envelope: [0; 4],
+        data_len: data.len() as u32,
+        data: data.as_ptr(),
+    };
+    // SAFETY: an event device; the kernel copies `data` during the call and
+    // stores the new effect's number in `effect`.
+    unsafe { ioctl::ioctl(device.as_fd(), Updater::<UPLOAD, _>::new(&mut effect))? };
+    Ok(effect.id as u16)
 }
