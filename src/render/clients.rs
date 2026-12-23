@@ -1,5 +1,10 @@
 //! Import the selected nodes. Do not rediscover topology during a draw.
 use crate::snapshot::{Coordinates, LayerTree, Node, SceneSnapshot};
+#[cfg(feature = "phone")]
+use smithay::backend::renderer::{
+    element::{Element as _, Id},
+    utils::CommitCounter,
+};
 use smithay::{
     backend::renderer::{
         ImportAll, Renderer,
@@ -27,6 +32,25 @@ impl<R: Renderer + ImportAll> Clients<R>
 where
     R::TextureId: Clone + 'static,
 {
+    /// A number that changes when a client or the shell has painted.
+    /// `revision` counts the shell's paints.
+    #[cfg(feature = "phone")]
+    pub fn content(&self, revision: u64) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hash = DefaultHasher::new();
+        revision.hash(&mut hash);
+        let mut add = |id: &Id, commit: CommitCounter| {
+            (id, commit.distance(Some(CommitCounter::default()))).hash(&mut hash);
+        };
+        for e in &self.windows {
+            add(e.id(), e.current_commit());
+        }
+        for e in self.below.iter().chain(&self.above) {
+            add(e.id(), e.current_commit());
+        }
+        hash.finish()
+    }
+
     pub fn import(
         renderer: &mut R,
         snapshot: &SceneSnapshot,

@@ -194,6 +194,10 @@ impl Composition {
                 Paint::UpperLayers => {
                     draw_render_elements(&mut frame, scale, &clients.above, &damage.output)?;
                 }
+                Paint::Frost { bounds: dst, .. } => {
+                    let local = local_damage(&damage.output, *dst);
+                    frame.draw_solid(*dst, &local, Color32F::from(crate::scene::SURFACE))?;
+                }
                 Paint::Opening(launch) => self.effects.opening(&mut frame, *launch)?,
                 Paint::Handle { bounds, .. } => {
                     if damage.output.iter().any(|r| r.overlaps(*bounds)) {

@@ -14,6 +14,10 @@ pub enum Program {
     Opening,
     Handle,
     Blur,
+    Shrink,
+    Grow,
+    Glass,
+    Frost,
 }
 
 /// `shaders/push.glsl`. The programs' own arguments are in `a` and `b`.
@@ -63,6 +67,10 @@ impl Program {
             Self::Opening => spirv!("opening.frag"),
             Self::Handle => spirv!("handle.frag"),
             Self::Blur => spirv!("blur.frag"),
+            Self::Shrink => spirv!("shrink.frag"),
+            Self::Grow => spirv!("grow.frag"),
+            Self::Glass => spirv!("glass.frag"),
+            Self::Frost => spirv!("frost.frag"),
         }
     }
 }
@@ -147,6 +155,10 @@ impl Pipelines {
             (Card, true),
             (Opening, true),
             (Handle, false),
+            (Shrink, false),
+            (Grow, false),
+            (Glass, false),
+            (Frost, false),
         ] {
             self.get(dev, program, blend, format)?;
         }

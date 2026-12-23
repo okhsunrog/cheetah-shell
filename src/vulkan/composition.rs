@@ -158,6 +158,10 @@ impl Composition {
                 Paint::UpperLayers => {
                     draw_render_elements(&mut frame, scale, &clients.above, &damage.output)?;
                 }
+                Paint::Frost { bounds, live } => {
+                    let content = live.then(|| clients.content(layout.revision));
+                    frame.frost(*bounds, crate::scene::SURFACE, content)?;
+                }
                 Paint::Opening(launch) => {
                     let size = launch.card.size;
                     let push = Push {

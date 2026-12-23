@@ -59,10 +59,13 @@ impl<S> SceneSnapshot<S> {
     pub(super) fn classify(&mut self, output: Rect) {
         let mut coverage = Coverage::default();
         if let Some(frame) = &self.shell {
-            for area in [frame.panel.status, frame.shade] {
-                if !area.is_empty() {
-                    coverage.opaque.push(area);
-                }
+            if !frame.panel.status.is_empty() {
+                coverage.opaque.push(frame.panel.status);
+            }
+            // The shade is glass. Once it is open it keeps the picture it has,
+            // and what is behind it may rest.
+            if frame.shade_position >= 1. {
+                coverage.opaque.push(frame.shade);
             }
         }
         coverage.layers(&mut self.above, output);
