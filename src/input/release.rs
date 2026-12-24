@@ -17,6 +17,8 @@ pub(super) enum Motion {
 pub(super) enum Action {
     None,
     Uncover,
+    LeavePad,
+    ReleaseKey,
     Volume { mute: bool },
     Brightness(f64),
     Home,
@@ -59,6 +61,7 @@ impl Finish {
                 Self::new(Motion::CancelDeck, Action::None)
             }
             Contact::Cover(_) => Self::new(Motion::ResetCover, Action::None),
+            Contact::Pad => Self::new(Motion::None, Action::ReleaseKey),
             Contact::Audio(_)
             | Contact::Light { .. }
             | Contact::Power(_)
@@ -76,17 +79,21 @@ impl ShellState {
         let action = match contact {
             Contact::Cover(start) => {
                 let up = (start[1] - p[1]) * self.height_dp;
-                let uncover =
-                    !self.dark() && up >= 68. && up > ((p[0] - start[0]) * self.light.width).abs();
+                // Down again puts the keys of the PIN away.
+                let along = if self.pin.open() { -up } else { up };
+                let swipe = !self.dark()
+                    && along >= 68.
+                    && along > ((p[0] - start[0]) * self.light.width).abs();
                 return Finish::new(
                     Motion::ResetCover,
-                    if uncover {
-                        Action::Uncover
-                    } else {
-                        Action::None
+                    match swipe {
+                        true if self.pin.open() => Action::LeavePad,
+                        true => Action::Uncover,
+                        false => Action::None,
                     },
                 );
             }
+            Contact::Pad => Action::ReleaseKey,
             Contact::Audio(mute) => Action::Volume {
                 mute: mute
                     && matches!(

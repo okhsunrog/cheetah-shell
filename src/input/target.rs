@@ -16,6 +16,7 @@ pub(super) enum Target {
         mute: bool,
     },
     Cover,
+    Pad(crate::pin::Key),
     Banner(crate::system::Banner, bool),
     DismissOpening,
     SideBar,
@@ -53,6 +54,7 @@ impl Target {
             Self::Audio { mute: true } => "mute",
             Self::Audio { mute: false } => "volume",
             Self::Cover => "cover",
+            Self::Pad(_) => "pin-key",
             Self::Banner(..) => "banner",
             Self::DismissOpening => "dismiss-opening",
             Self::SideBar => "side-bar",
@@ -73,6 +75,14 @@ impl Target {
 }
 
 impl ShellState {
+    fn cover_target(&self, p: [f64; 2], frame: Option<&crate::layout::ShellFrame>) -> Target {
+        let key = frame.and_then(|f| f.pad.as_ref()?.hit(f.pixel(p)));
+        match key.filter(|_| self.pin.open()) {
+            Some(key) => Target::Pad(key),
+            None => Target::Cover,
+        }
+    }
+
     pub(super) fn press_target(&self, p: [f64; 2]) -> Target {
         self.press_target_in(p, self.shown().as_deref())
     }
@@ -145,7 +155,7 @@ impl ShellState {
                             return Target::Power(choice);
                         }
                         (Scope::Power(_), _) | (_, Some(Hit::Power(..))) => return Target::Blocked,
-                        (Scope::Cover, _) => return Target::Cover,
+                        (Scope::Cover, _) => return self.cover_target(p, frame),
                         (_, Some(Hit::Banner(banner, close))) => {
                             return if self.notices.contains(banner) {
                                 Target::Banner(banner, close)
@@ -170,7 +180,7 @@ impl ShellState {
                         return Target::Blocked;
                     }
                 }
-                Plane::Cover => return Target::Cover,
+                Plane::Cover => return self.cover_target(p, frame),
                 Plane::Navigation => {
                     if bottom && (drawer > 0. || shade > 0.) {
                         return Target::HomeEdge {

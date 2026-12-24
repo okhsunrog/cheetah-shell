@@ -26,6 +26,11 @@ in {
       default = null;
       description = "Trusted ext-session-lock executable for explicit logind Lock requests. Must run in the foreground and handle authentication.";
     };
+    pinSocket = lib.mkOption {
+      type = lib.types.nullOr lib.types.path;
+      default = null;
+      description = "Socket of the service that checks the PIN of the wake cover (docs/0022-pin.md). Without it there is no PIN.";
+    };
     layerClients = lib.mkOption {
       type = lib.types.listOf lib.types.path;
       default = [];
@@ -61,6 +66,7 @@ in {
         CHEETAH_SYSTEMD_RUN = lib.mkIf cfg.appScopes "${pkgs.systemd}/bin/systemd-run";
         CHEETAH_RESTORE_TASKS = if cfg.restoreTasks then "1" else "0";
         CHEETAH_LOCKER = lib.mkIf (cfg.locker != null) (toString cfg.locker);
+        CHEETAH_PIN_SOCKET = lib.mkIf (cfg.pinSocket != null) (toString cfg.pinSocket);
         CHEETAH_LAYER_CLIENTS = lib.mkIf (cfg.layerClients != []) (lib.concatMapStringsSep ":" toString cfg.layerClients);
         XDG_SESSION_TYPE = "wayland";
         XDG_CURRENT_DESKTOP = "Cheetah";

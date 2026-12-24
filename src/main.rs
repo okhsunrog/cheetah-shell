@@ -22,6 +22,7 @@ mod notifications;
 mod panel;
 #[cfg(feature = "phone")]
 mod phone;
+mod pin;
 mod policy;
 mod power_menu;
 mod presentation;

@@ -36,6 +36,7 @@ usbpd = { git = "https://github.com/okhsunrog/usbpd", rev = "5f83f4af6ef161b4585
 wayland-client = { version = "0.31.15", optional = true }
 wayland-protocols = { version = "0.32.13", features = ["client", "unstable"], optional = true }
 wgpu = { version = "31.0.1", default-features = false, features = ["vulkan"], optional = true }
+zeroize = { version = "1", features = ["serde"] }
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 
 [dev-dependencies]

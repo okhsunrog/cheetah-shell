@@ -1,5 +1,6 @@
-//! Optional native locker. logind can request a lock. Only the authenticated
-//! Wayland owner can release it. Losing a helper never opens the session.
+//! logind's requests to lock and unlock the session, and an optional native
+//! locker. Only its authenticated Wayland owner can release a lock of its own.
+//! Losing a helper never opens the session.
 use crate::{
     server::Server,
     services::{self, Services, SystemBus},
@@ -32,37 +33,44 @@ pub(super) struct Locker {
     delay: Duration,
 }
 
-impl Locker {
-    pub fn new(
-        native: bool,
-        handle: &LoopHandle<'_, ShellState>,
-        services: &Services,
-    ) -> Result<Option<Self>> {
-        if !native {
-            return Ok(None);
+enum Signal {
+    Lock,
+    Unlock,
+}
+
+/// `loginctl lock-session` and `unlock-session`.
+pub(super) fn follow_logind(
+    handle: &LoopHandle<'_, ShellState>,
+    services: &Services,
+) -> Result<()> {
+    let (send, receive) = channel::channel();
+    handle
+        .insert_source(receive, |ev, _, shell| match ev {
+            channel::Event::Msg(Signal::Lock) => shell.lock_requested = true,
+            channel::Event::Msg(Signal::Unlock) => shell.unlock_requested = true,
+            channel::Event::Closed => {}
+        })
+        .map_err(|e| anyhow!("register lock requests: {e}"))?;
+    let system = services.system_bus();
+    services.spawn(async move {
+        while let Err(e) = listen(&system, &send).await {
+            tracing::warn!(%e, "session lock listener disconnected");
+            tokio::time::sleep(Duration::from_secs(3)).await;
         }
-        let Some(path) = std::env::var_os("CHEETAH_LOCKER").map(PathBuf::from) else {
+    });
+    Ok(())
+}
+
+impl Locker {
+    pub fn new(native: bool) -> Result<Option<Self>> {
+        let path = std::env::var_os("CHEETAH_LOCKER").filter(|_| native);
+        let Some(path) = path.map(PathBuf::from) else {
             return Ok(None);
         };
         ensure!(
             path.is_absolute(),
             "locker must be an absolute executable path"
         );
-        let (send, receive) = channel::channel();
-        handle
-            .insert_source(receive, |ev, _, shell| {
-                if let channel::Event::Msg(()) = ev {
-                    shell.lock_requested = true;
-                }
-            })
-            .map_err(|e| anyhow!("register locker: {e}"))?;
-        let system = services.system_bus();
-        services.spawn(async move {
-            while let Err(e) = listen(&system, &send).await {
-                tracing::warn!(%e, "session lock listener disconnected");
-                tokio::time::sleep(Duration::from_secs(3)).await;
-            }
-        });
         Ok(Some(Self::configured(path)))
     }
 
@@ -154,7 +162,7 @@ impl Locker {
     }
 }
 
-async fn listen(system: &SystemBus, send: &channel::Sender<()>) -> Result<()> {
+async fn listen(system: &SystemBus, send: &channel::Sender<Signal>) -> Result<()> {
     let bus = system.get().await?;
     let service = "org.freedesktop.login1";
     let manager = Proxy::new(
@@ -169,13 +177,18 @@ async fn listen(system: &SystemBus, send: &channel::Sender<()>) -> Result<()> {
         .await?;
     let session = Proxy::new(&bus, service, path, "org.freedesktop.login1.Session").await?;
     let mut locks = session.receive_signal("Lock").await?;
+    let mut unlocks = session.receive_signal("Unlock").await?;
     let mut owners = session.receive_owner_changed().await?;
     loop {
         tokio::select! {
             _ = owners.next() => return Err(anyhow!("logind changed owner")),
             signal = locks.next() => {
                 ensure!(signal.is_some(), "logind disconnected");
-                if send.send(()).is_err() { return Ok(()); }
+                if send.send(Signal::Lock).is_err() { return Ok(()); }
+            }
+            signal = unlocks.next() => {
+                ensure!(signal.is_some(), "logind disconnected");
+                if send.send(Signal::Unlock).is_err() { return Ok(()); }
             }
         }
     }

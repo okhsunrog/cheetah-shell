@@ -9,8 +9,8 @@ use crate::{
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use std::time::Instant;
 
-/// Physical blanking and the unauthenticated wake cover. The independent
-/// Wayland lock has a single writer in server::lock and always takes priority.
+/// Physical blanking and the wake cover, which takes a swipe and, if there is
+/// one, the PIN. The independent Wayland lock has a single writer in server::lock and always takes priority.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Screen {
     Workspace,
@@ -46,7 +46,10 @@ pub struct ShellState {
     pub layer_focus: Option<WlSurface>,
     pub editing: bool,
     pub lock: crate::server::LockView,
+    /// logind asks for the session to be locked or unlocked.
     pub lock_requested: bool,
+    pub unlock_requested: bool,
+    pub pin: crate::pin::Pin,
     pub wake_screen: bool,
     screen: Screen,
     pub pull: f64,
@@ -88,6 +91,8 @@ impl ShellState {
             editing: false,
             lock: Default::default(),
             lock_requested: false,
+            unlock_requested: false,
+            pin: Default::default(),
             wake_screen,
             screen: if wake_screen {
                 Screen::Cover
@@ -145,6 +150,7 @@ impl ShellState {
         matches!(self.screen, Screen::Blank { .. })
     }
 
+    /// Nothing of the session may be seen or touched.
     pub fn covered(&self) -> bool {
         matches!(
             self.screen,
@@ -152,16 +158,50 @@ impl ShellState {
                 | Screen::Blank {
                     require_swipe: true
                 }
-        )
+        ) || (self.screen == Screen::Workspace && self.pin.changing())
     }
 
+    /// The swipe. With a PIN it only brings the keys.
     pub fn uncover(&mut self) {
-        if self.screen == Screen::Cover && !self.lock.held() {
+        if self.screen != Screen::Cover || self.lock.held() {
+        } else if self.pin.required() {
+            self.pin.show();
+        } else {
             self.screen = Screen::Workspace;
         }
     }
 
+    /// The PIN was right, or whoever may open the session asks for it.
+    pub fn open(&mut self) {
+        if self.pin.changing() {
+            return;
+        }
+        self.pin.close();
+        self.screen = match self.screen {
+            Screen::Blank { .. } => Screen::Blank {
+                require_swipe: false,
+            },
+            _ => Screen::Workspace,
+        };
+    }
+
+    /// Closes the session without waiting for the display to go dark. Without
+    /// a PIN or a wake screen there is nothing to close it with.
+    pub fn cover(&mut self) {
+        if self.wake_screen || self.pin.required() {
+            self.pin.close();
+            self.screen = match self.screen {
+                Screen::Blank { .. } => Screen::Blank {
+                    require_swipe: true,
+                },
+                _ => Screen::Cover,
+            };
+        }
+    }
+
     pub fn toggle_screen_power(&mut self) {
+        self.pin.close();
+        self.pin.refresh();
         self.screen = match self.screen {
             Screen::Workspace => Screen::Blank {
                 require_swipe: !self.lock.held(),
@@ -171,7 +211,7 @@ impl ShellState {
             },
             Screen::Blank {
                 require_swipe: true,
-            } if self.wake_screen => Screen::Cover,
+            } if self.wake_screen || self.pin.required() => Screen::Cover,
             Screen::Blank { .. } => Screen::Workspace,
         };
         self.overlays = Default::default();

@@ -171,6 +171,7 @@ pub enum Action {
     Power(String, i64),
     ToggleBar,
     ToggleWakeScreen,
+    ScreenLock(crate::pin::Change),
     Toggle(Toggle),
     Close,
 }
@@ -329,6 +330,8 @@ pub fn render_bar(
             .push(Action::Power(key.to_string(), value.into()))
     });
     setting!(on_toggle_wake_screen() => Action::ToggleWakeScreen);
+    setting!(on_change_pin() => Action::ScreenLock(crate::pin::Change::Set));
+    setting!(on_remove_pin() => Action::ScreenLock(crate::pin::Change::Remove));
     setting!(on_show() => Action::Settings);
     setting!(on_leave() => Action::LeaveSettings);
     setting!(on_choose_language(language) => Action::Language(language));
@@ -645,6 +648,39 @@ impl ShellUi {
             PinChange::Removed => LaunchNotice::Removed,
             PinChange::Full => LaunchNotice::Full,
         });
+    }
+    /// The keys of the PIN on the cover. Slint paints them where `pin::Grid`
+    /// looks for the finger.
+    pub fn show_pin(&mut self, view: crate::pin::View) {
+        use crate::pin::{Note, Title};
+        let sys = self.bar.global::<SystemUi>();
+        let a = self.atlas;
+        let place = crate::pin::Place::new(f64::from(a.pw) / a.scale, f64::from(a.ph) / a.scale);
+        sys.set_pad(PadView {
+            open: view.open,
+            left: place.left as f32,
+            top: place.top as f32,
+            key: place.key as f32,
+            gap: place.gap as f32,
+            title: match view.title {
+                Title::Enter => PadTitle::Enter,
+                Title::Old => PadTitle::Old,
+                Title::New => PadTitle::New,
+                Title::Repeat => PadTitle::Repeat,
+            },
+            note: match view.note {
+                Note::None => PadNote::None,
+                Note::Wrong => PadNote::Wrong,
+                Note::Wait => PadNote::Wait,
+                Note::Different => PadNote::Different,
+                Note::Easy => PadNote::Easy,
+                Note::Unavailable => PadNote::Unavailable,
+            },
+            time: format!("{}:{:02}", view.seconds / 60, view.seconds % 60).into(),
+            typed: view.typed as i32,
+            pressed: view.pressed.map_or(-1, |i| i as i32),
+        });
+        self.tiles.invalidate(&[Tile::Shade]);
     }
     pub fn invalidate_chrome(&mut self) {
         self.tiles

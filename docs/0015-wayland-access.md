@@ -51,8 +51,8 @@ Set `services.cheetah-shell.locker` to an absolute, trusted foreground
 locker executable with authentication configured for the session user.
 For arguments use a wrapper that ends in `exec`. The service sets
 `CHEETAH_LOCKER`. The default is unset and provides no authentication.
-The built-in swipe cover is independent. Power and manual sleep behavior
-are unchanged.
+The built-in swipe cover and [its PIN](0022-pin.md) are independent. Power
+and manual sleep behavior are unchanged.
 
 The native [supervisor](../src/runtime/locker.rs) subscribes to
 [logind](https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.login1.html)

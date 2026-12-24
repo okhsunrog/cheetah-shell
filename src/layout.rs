@@ -41,6 +41,7 @@ pub struct ShellFrame {
     pub settings: Option<Rect>,
     pub settings_active: bool,
     pub cover: Option<Rect>,
+    pub pad: Option<crate::pin::Grid>,
     pub opening: Option<Launch>,
     pub empty: bool,
     pub progress: f64,
@@ -94,6 +95,9 @@ impl ShellFrame {
             dst.loc.y -= px(s.pull * 0.52);
             dst
         });
+        let pad = cover
+            .filter(|_| s.pin.open())
+            .map(|dst| crate::pin::Grid::new(dst, (a.pw, a.ph), a.scale));
         let layers = crate::system::Stack::sample(s, app, work, a.scale);
         let mut settings = None;
         let mut placements = Vec::new();
@@ -152,6 +156,7 @@ impl ShellFrame {
             settings,
             settings_active: s.settings_active(),
             cover,
+            pad,
             opening,
             empty: lift.is_empty(),
             progress: lift.progress,

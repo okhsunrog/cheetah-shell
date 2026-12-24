@@ -46,7 +46,7 @@ use crate::scene::Overlay;
 impl Target {
     fn tint(&self) -> Rgba {
         match self {
-            Self::Blocked | Self::Cover | Self::DismissOpening => [78, 12, 16, 96],
+            Self::Blocked | Self::Cover | Self::Pad(_) | Self::DismissOpening => [78, 12, 16, 96],
             Self::Audio { .. } | Self::Light => [16, 108, 68, 124],
             Self::Banner(..) => [105, 42, 18, 120],
             Self::SideBar | Self::Shade(..) => [18, 38, 116, 132],

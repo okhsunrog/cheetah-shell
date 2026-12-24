@@ -301,6 +301,73 @@ fn wake_screen_policy_applies_at_start_and_after_power_cycles() {
 }
 
 #[test]
+fn a_pin_keeps_the_cover_until_it_is_confirmed() {
+    for wake_screen in [false, true] {
+        let mut input = ShellState::new(wake_screen);
+        input.pin = crate::pin::Pin::set_for_test();
+        input.uncover();
+        input.cover();
+        assert!(input.covered());
+        // The swipe brings the keys, again and again.
+        for _ in 0..2 {
+            input.uncover();
+            assert!(input.covered() && input.pin.open());
+        }
+        // Darkness puts them away. Light does not open, whatever the wake
+        // screen is set to.
+        for _ in 0..2 {
+            input.toggle_screen_power();
+            assert!(input.dark() && input.covered() && !input.pin.open());
+            input.toggle_screen_power();
+            assert!(!input.dark() && input.covered() && !input.pin.open());
+        }
+        input.uncover();
+        input.open();
+        assert!(!input.covered() && !input.pin.open());
+    }
+}
+
+#[test]
+fn logind_opens_a_dark_display_for_its_next_wake_and_closes_a_lit_one() {
+    let mut input = ShellState::new(false);
+    input.cover();
+    assert!(!input.covered(), "nothing to close it with");
+    input.pin = crate::pin::Pin::set_for_test();
+    input.toggle_screen_power();
+    input.open();
+    assert!(input.dark() && !input.covered());
+    input.cover();
+    assert!(input.dark() && input.covered());
+    input.open();
+    input.toggle_screen_power();
+    assert!(!input.dark() && !input.covered());
+    input.cover();
+    assert!(input.covered());
+}
+
+#[test]
+fn changing_the_pin_covers_the_desktop_and_only_a_cancel_returns_to_it() {
+    use crate::pin::{Change, Key};
+    let mut input = ShellState::new(false);
+    input.pin = crate::pin::Pin::set_for_test();
+    input.uncover();
+    input.open();
+    input.pin.change(Change::Remove);
+    assert!(input.covered());
+    // Neither a swipe nor logind takes the keys for an unlocking.
+    input.uncover();
+    input.open();
+    assert!(input.covered() && input.pin.changing());
+    input.pin.press(Key::Cancel, Instant::now());
+    assert!(!input.covered());
+    // The power key during a change ends at the cover, not on the desktop.
+    input.pin.change(Change::Set);
+    input.toggle_screen_power();
+    input.toggle_screen_power();
+    assert!(input.covered() && !input.pin.changing());
+}
+
+#[test]
 fn power_cannot_unlock_an_external_locker() {
     let mut input = ShellState::new(false);
     input.lock = crate::server::LockView::sealed();

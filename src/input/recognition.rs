@@ -27,7 +27,7 @@ impl Arena {
         use Contact::*;
         match contact {
             Client => Self::exclusive(Kind::Client),
-            Cover(_) => Self::exclusive(Kind::Cover),
+            Cover(_) | Pad => Self::exclusive(Kind::Cover),
             Audio(_) => Self::exclusive(Kind::Volume),
             Banner(..) => Self::exclusive(Kind::Banner),
             Power(_) => Self::new(&[Kind::Tap]),

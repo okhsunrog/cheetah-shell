@@ -112,6 +112,7 @@ impl Session {
                     &action,
                     Action::Settings
                         | Action::LeaveSettings
+                        | Action::ScreenLock(_)
                         | Action::Search
                         | Action::Page(_)
                         | Action::Close
@@ -209,6 +210,7 @@ impl Session {
                 Action::ToggleWakeScreen => {
                     services.save(Edit::Wake(self.wake.next(input.wake_screen)))
                 }
+                Action::ScreenLock(change) => input.pin.change(change),
                 Action::ToggleBar => {
                     services.save(Edit::SideBar(self.placement.next(self.beside_camera)))
                 }

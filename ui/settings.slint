@@ -4,12 +4,13 @@ import { Palette } from "std-widgets.slint";
 
 export enum NetworkState { connected, saved, open, psk, sae, other }
 export enum WifiNotice { none, scanning, missing, connecting, failed, unavailable }
+export enum PinState { missing, off, on, unknown }
 export enum Language { system, english, russian }
 export struct NetworkRow {
     key: string, name: string, state: NetworkState, strength: int, connected: bool, password: bool, supported: bool,
 }
 export struct OutputRow { key: string, name: string, active: bool, speakers: bool }
-export enum Section { main, wifi, password, sound, display, battery, charge, pd, cable, health, readings, about, language, colors, night, motion }
+export enum Section { main, wifi, password, sound, display, battery, charge, pd, cable, health, readings, about, language, colors, night, motion, security }
 export struct ScreenPrefs {
     profile: int, kelvin: int, saturation: int, correction: int,
     night: int, start: int, end: int, warmth: int,
@@ -112,6 +113,9 @@ export global Preferences {
     out property <length> bottom-inset: 28px;
     in property <bool> wake-screen;
     callback toggle-wake-screen();
+    in-out property <PinState> pin;
+    callback change-pin();
+    callback remove-pin();
     in-out property <ScreenPrefs> screen;
     in-out property <bool> calibrated;
     in-out property <int> depth;
@@ -543,6 +547,7 @@ export component SettingsPage inherits Rectangle {
         root.page == Section.cable ? @tr("Port and cable") :
         root.page == Section.health ? @tr("Battery health") :
         root.page == Section.readings ? @tr("Readings") :
+        root.page == Section.security ? @tr("Security") :
         root.page == Section.battery ? @tr("Battery") : @tr("About device");
     changed page => { scroll.content-y = 0px; }
     header := Rectangle {
@@ -584,7 +589,9 @@ export component SettingsPage inherits Rectangle {
                 Row { title: @tr("Notifications"); subtitle: SystemUi.quiet ? @tr("Do not disturb") : @tr("Show banners");
                     glyph: @image-url("icons/material/social_notifications.svg"); accent: #c3b4ff;
                     toggle: true; checked: !SystemUi.quiet; clicked => {SystemUi.toggle-quiet();} }
-                Pending { title: @tr("Security"); glyph: @image-url("icons/material/action_lock.svg"); }
+                Row { title: @tr("Security"); glyph: @image-url("icons/material/action_lock.svg");
+                    subtitle: Preferences.pin == PinState.on ? @tr("Screen lock: PIN") : Preferences.wake-screen ? @tr("Screen lock: swipe") : @tr("No screen lock");
+                    clicked => {Preferences.section = Section.security;} }
                 Pending { title: @tr("Keyboard"); glyph: @image-url("icons/material/hardware_keyboard.svg"); }
                 Pending { title: @tr("Accessibility"); glyph: @image-url("icons/material/action_accessibility.svg"); }
                 Row { title: @tr("About device"); subtitle: "Cheetah Shell"; glyph: @image-url("icons/material/action_info.svg"); clicked => {Preferences.section = Section.about;} }
@@ -682,12 +689,6 @@ export component SettingsPage inherits Rectangle {
                     accessible-action-increment => { Preferences.screen.brightness = min(100, Preferences.screen.brightness + 5); }
                     accessible-action-decrement => { Preferences.screen.brightness = max(1, Preferences.screen.brightness - 5); }
                 }
-                Row {
-                    title: @tr("Swipe to unlock");
-                    subtitle: Preferences.wake-screen ? @tr("On startup and wake") : @tr("Open session directly");
-                    toggle: true; checked: Preferences.wake-screen;
-                    clicked => { Preferences.toggle-wake-screen(); }
-                }
                 Row { title: @tr("Adaptive brightness"); toggle: true; checked: Preferences.screen.auto == 1;
                     clicked => { Preferences.screen.auto = 1 - Preferences.screen.auto; } }
                 if Preferences.screen.auto == 1 : Row {
@@ -707,6 +708,24 @@ export component SettingsPage inherits Rectangle {
                     clicked => { Preferences.screen.hdr = 1 - Preferences.screen.hdr; } }
                 if Preferences.screen.hdr == 1 : Level { label: @tr("Intensity"); amount: Preferences.screen.intensity; apply(v) => { Preferences.screen.intensity = v; } }
                 Hint { text: @tr("Saved for HDR playback. The current session outputs SDR only."); }
+            }
+            if root.page == Section.security : VerticalLayout {
+                spacing: 5px;
+                Label { text: @tr("Screen lock"); }
+                if Preferences.pin != PinState.missing : Row {
+                    title: "PIN"; toggle: true; checked: Preferences.pin == PinState.on;
+                    subtitle: Preferences.pin == PinState.unknown ? @tr("Unavailable") : Preferences.pin == PinState.on ? @tr("On startup and wake") : @tr("Six digits");
+                    interactive: Preferences.pin != PinState.unknown;
+                    clicked => { if Preferences.pin == PinState.on { Preferences.remove-pin(); } else { Preferences.change-pin(); } }
+                }
+                if Preferences.pin == PinState.on : Row { title: @tr("Change PIN"); clicked => { Preferences.change-pin(); } }
+                if Preferences.pin != PinState.on : Row {
+                    title: @tr("Swipe to unlock");
+                    subtitle: Preferences.wake-screen ? @tr("On startup and wake") : @tr("Open session directly");
+                    toggle: true; checked: Preferences.wake-screen;
+                    clicked => { Preferences.toggle-wake-screen(); }
+                }
+                if Preferences.pin == PinState.on : Hint { text: @tr("After five wrong PINs you have to wait, each time longer. A security chip does the counting, a restart does not end it."); }
             }
             if root.page == Section.colors : VerticalLayout {
                 spacing: 5px;

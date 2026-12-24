@@ -2,7 +2,15 @@ export struct Notice {
     id: int, app: string, title: string, body: string, urgent: bool,
     primary: string, secondary: string, primary-key: string, secondary-key: string,
 }
+export enum PadTitle { enter, old, new, repeat }
+export enum PadNote { none, wrong, wait, different, easy, unavailable }
+// The keys of the PIN, row by row. Their place is in dp of the page.
+export struct PadView {
+    open: bool, left: float, top: float, key: float, gap: float,
+    title: PadTitle, note: PadNote, time: string, typed: int, pressed: int,
+}
 export global SystemUi {
+    in property <PadView> pad;
     in property <bool> covered;
     in property <bool> quiet;
     in property <[Notice]> notices;
@@ -18,37 +26,88 @@ export global SystemUi {
     callback toggle-quiet();
     callback power-choice(int);
 }
+component Pad inherits Rectangle {
+    property <PadView> pad: SystemUi.pad;
+    property <bool> wide: root.width > root.height;
+    // Beside the keys on a wide page, above them on a tall one.
+    property <length> middle: root.wide ? root.width * 0.27 : root.width / 2;
+    property <length> dots-y: root.wide ? root.height * 0.66 : root.pad.top * 1px - 50px;
+    Text {
+        x: root.middle - self.width / 2; width: root.wide ? root.width * 0.46 : root.width - 40px;
+        y: root.dots-y - 46px; height: 26px; horizontal-alignment: center; vertical-alignment: center;
+        overflow: elide; font-size: 17px; font-weight: 500;
+        color: root.pad.note == PadNote.none ? #edf8f4 : #ffc4ba;
+        text: root.pad.note == PadNote.wrong ? @tr("Wrong PIN") :
+            root.pad.note == PadNote.wait ? @tr("Try again in {}", root.pad.time) :
+            root.pad.note == PadNote.different ? @tr("The PINs differ. Enter a new one") :
+            root.pad.note == PadNote.easy ? @tr("Too easy to guess. Enter another one") :
+            root.pad.note == PadNote.unavailable ? @tr("The PIN cannot be checked now") :
+            root.pad.title == PadTitle.old ? @tr("Enter the current PIN") :
+            root.pad.title == PadTitle.new ? @tr("Enter a new PIN, six digits") :
+            root.pad.title == PadTitle.repeat ? @tr("Enter the new PIN again") : @tr("Enter PIN");
+    }
+    for i in 6 : Rectangle {
+        x: root.middle - 71px + i * 26px; y: root.dots-y; width: 12px; height: 12px; border-radius: 6px;
+        background: i < root.pad.typed ? #e2fff0 : transparent;
+        border-width: 1.5px; border-color: i < root.pad.typed ? #e2fff0 : #b7ebd8a0;
+    }
+    for label[i] in ["1", "2", "3", "4", "5", "6", "7", "8", "9", "", "0", ""] : Rectangle {
+        property <bool> pressed: root.pad.pressed == i;
+        x: (root.pad.left + mod(i, 3) * (root.pad.key + root.pad.gap)) * 1px;
+        y: (root.pad.top + floor(i / 3) * (root.pad.key + root.pad.gap)) * 1px;
+        width: root.pad.key * 1px; height: self.width; border-radius: self.width / 2;
+        background: self.pressed ? #b7ebd8 : label == "" ? transparent : #ffffff1c;
+        if label != "" : Text { text: label; font-size: root.pad.key * 0.42px; color: pressed ? #102b30 : #f0fbf6;
+            horizontal-alignment: center; vertical-alignment: center; }
+        if i == 9 : Image { width: root.pad.key * 0.34px; height: self.width; colorize: pressed ? #102b30 : #ceebdd;
+            source: @image-url("icons/material/navigation_close.svg"); }
+        if i == 11 : Image { width: root.pad.key * 0.36px; height: self.width; colorize: pressed ? #102b30 : #ceebdd;
+            source: @image-url("icons/material/content_backspace.svg"); }
+    }
+}
+
 export component Cover inherits Rectangle {
     in property <string> clock;
     in property <string> date;
     in property <string> battery;
     property <bool> wide: self.width > self.height;
+    property <bool> keys: SystemUi.pad.open;
+    // A path keeps its proportions: on a wide page it goes on below.
+    property <length> waves-height: max(root.height, (root.width + 24px) * 2);
+    property <length> waves-y: min(0px, root.height * 0.42 - root.waves-height * 0.39);
+    // The clock makes room for the keys.
+    property <length> clock-width: root.keys && root.wide ? root.width * 0.54 : root.width;
+    property <length> clock-size: root.keys
+        ? (root.wide ? min(root.clock-width * 0.24, root.height * 0.2) : min(root.width * 0.17, root.height * 0.1))
+        : min(root.width * 0.31, root.height * 0.225);
     background: @linear-gradient(155deg, #10232c 0%, #274d51 58%, #153b43 100%);
     clip: true;
     Path {
-        x: -12px; width: parent.width + 24px; height: parent.height;
+        x: -12px; width: parent.width + 24px; y: root.waves-y; height: root.waves-height;
         viewbox-width: 400; viewbox-height: 800;
         commands: "M -3 310 C 147 350 166 601 402 465 L 402 810 L -3 810 Z";
         fill: @linear-gradient(160deg, #70b79d 0%, #27595b 60%, #224655 100%);
     }
     Path {
-        x: -12px; width: parent.width + 24px; height: parent.height;
+        x: -12px; width: parent.width + 24px; y: root.waves-y; height: root.waves-height;
         viewbox-width: 400; viewbox-height: 800;
         commands: "M -3 691 C 123 685 176 414 402 497 L 402 810 L -3 810 Z";
         fill: @linear-gradient(146deg, #416c75 0%, #122a38 90%);
     }
-    Image { x: (parent.width - self.width)/2; y: root.wide ? 9px : 32px;
+    Image { x: (root.clock-width - self.width)/2; y: root.wide ? 9px : 32px;
         width: 23px; height: self.width; source: @image-url("icons/material/action_lock.svg"); colorize: #bdeddf; }
     date-label := Text {
-        y: root.height * 0.145; height: 28px; text: root.date; font-size: 19px;
+        x: 0; width: root.clock-width;
+        y: root.height * (root.keys && !root.wide ? 0.075 : 0.145); height: 28px; text: root.date; font-size: 19px;
         color: #ceebdd; horizontal-alignment: center;
     }
     time-label := Text {
+        x: 0; width: root.clock-width;
         y: date-label.y + 26px; height: self.font-size * 1.26;
-        text: root.clock; font-size: min(parent.width * 0.31, parent.height * 0.225);
+        text: root.clock; font-size: root.clock-size;
         font-weight: 350; horizontal-alignment: center; color: #e2fff0;
     }
-    if SystemUi.notices.length > 0 : Rectangle {
+    if SystemUi.notices.length > 0 && !root.keys : Rectangle {
         y: time-label.y + time-label.height + 8px; height: 42px; width: min(root.width - 30px, 250px);
         border-radius: 21px; background: #102b30bc;
         HorizontalLayout {
@@ -57,11 +116,12 @@ export component Cover inherits Rectangle {
             Text { text: @tr("Notifications") + "  ·  " + SystemUi.notices.length; color: #edf8f4; font-size: 15px; vertical-alignment: center; }
         }
     }
-    Path { y: root.height - 89px; x: (root.width - 18px)/2; width: 18px; height: 9px;
+    if !root.keys : Path { y: root.height - 89px; x: (root.width - 18px)/2; width: 18px; height: 9px;
         commands: "M 1 8 L 9 1 L 17 8"; stroke: #b7ebd8; stroke-width: 2px; }
-    Text { y: parent.height - 76px; height: 24px; text: @tr("Swipe up to unlock"); horizontal-alignment: center; color: #edf8f4; font-size: 16px; }
-    Text { y: parent.height - 48px; height: 22px; text: root.battery; horizontal-alignment: center; color: #bcd6d5; font-size: 13px; }
+    if !root.keys : Text { y: parent.height - 76px; height: 24px; text: @tr("Swipe up to unlock"); horizontal-alignment: center; color: #edf8f4; font-size: 16px; }
+    if !root.keys || !root.wide : Text { y: parent.height - 48px; height: 22px; text: root.battery; horizontal-alignment: center; color: #bcd6d5; font-size: 13px; }
     Rectangle { width: min(parent.width * 0.32, 132px); height: 4px; y: parent.height - 12px; background: #e2fff0; border-radius: 2px; }
+    if root.keys : Pad { width: 100%; height: 100%; }
 }
 
 export component VolumePanel inherits Rectangle {

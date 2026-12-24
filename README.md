@@ -469,7 +469,7 @@ access to fingerprint illumination.
 
 ## Wake screen, sound and notifications
 
-**Settings → Display → Swipe to unlock** controls the built-in cover
+**Settings → Security → Swipe to unlock** controls the built-in cover
 at startup and on wake. The native session enables it by default. Turn
 it off to start on Home and resume the current app or Home on wake.
 The change applies to the next Power cycle without restarting the shell.
@@ -484,8 +484,9 @@ startup cover in a nested test.
 
 Swipe up at least 68 logical pixels to dismiss the cover. It consumes
 contacts, drops client focus, disables direct scanout and shows a
-notification count without message contents. It does not authenticate
-the user. The independent ext-session-lock path continues to require
+notification count without message contents. On its own it does not
+authenticate the user. **Settings → Security → PIN** makes it ask for six
+digits, if the system has a [service that checks them](docs/0022-pin.md). The independent ext-session-lock path continues to require
 an unlock from the protocol owner regardless of this preference.
 
 Volume keys change the default output by five percentage points. Hold to

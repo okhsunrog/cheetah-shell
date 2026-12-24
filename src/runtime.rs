@@ -47,6 +47,8 @@ pub struct Compositor {
     notices: notifications::Hub,
     sleep: sleep::ManualSleep,
     shutdown: crate::power_menu::Shutdown,
+    /// What the cover shows of it, and the page size that was painted for.
+    pin_shown: (crate::pin::View, (i32, i32)),
     locker: Option<locker::Locker>,
     #[cfg(feature = "phone")]
     feedback: Option<haptics::Haptics>,
@@ -95,7 +97,10 @@ impl Compositor {
         let events = EventLoop::try_new()?;
         let handle = events.handle();
         let services = crate::services::Services::new(&handle)?;
-        let locker = locker::Locker::new(native, &handle, &services)?;
+        let locker = locker::Locker::new(native)?;
+        if native {
+            locker::follow_logind(&handle, &services)?;
+        }
         let monitor = crate::monitor::Monitor::start(&handle, &services, native)?;
         let frames = presentation::DisplayedScene::default();
         let mut backend = if test_mode {
@@ -239,6 +244,12 @@ impl Compositor {
         }
         let wake_screen = !playground && settings::load_wake_screen(native);
         let mut shell = ShellState::new(wake_screen);
+        if !playground || test_mode {
+            shell.pin = crate::pin::Pin::load();
+            if shell.pin.required() {
+                shell.cover();
+            }
+        }
         shell.rotation_mode = rotation_mode;
         bar.bar
             .set_rotation_locked(rotation_mode != crate::display::RotationMode::Sensor);
@@ -286,6 +297,7 @@ impl Compositor {
             notices,
             sleep: Default::default(),
             shutdown: Default::default(),
+            pin_shown: Default::default(),
             #[cfg(feature = "phone")]
             feedback,
             start,

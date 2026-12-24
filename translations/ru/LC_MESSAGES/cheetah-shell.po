@@ -852,3 +852,51 @@ msgstr "Охлаждение"
 
 msgid "Waiting for Qi"
 msgstr "Ожидание Qi"
+
+msgid "Wrong PIN"
+msgstr "Неверный PIN"
+
+msgid "Try again in {}"
+msgstr "Повторите через {}"
+
+msgid "The PINs differ. Enter a new one"
+msgstr "PIN не совпали. Введите новый"
+
+msgid "Too easy to guess. Enter another one"
+msgstr "Слишком простой. Введите другой"
+
+msgid "The PIN cannot be checked now"
+msgstr "Сейчас проверить PIN нельзя"
+
+msgid "Enter the current PIN"
+msgstr "Введите текущий PIN"
+
+msgid "Enter a new PIN, six digits"
+msgstr "Введите новый PIN, шесть цифр"
+
+msgid "Enter the new PIN again"
+msgstr "Повторите новый PIN"
+
+msgid "Enter PIN"
+msgstr "Введите PIN"
+
+msgid "Screen lock: PIN"
+msgstr "Блокировка экрана: PIN"
+
+msgid "Screen lock: swipe"
+msgstr "Блокировка экрана: свайп"
+
+msgid "No screen lock"
+msgstr "Без блокировки экрана"
+
+msgid "Screen lock"
+msgstr "Блокировка экрана"
+
+msgid "Six digits"
+msgstr "Шесть цифр"
+
+msgid "Change PIN"
+msgstr "Сменить PIN"
+
+msgid "After five wrong PINs you have to wait, each time longer. A security chip does the counting, a restart does not end it."
+msgstr "После пяти неверных PIN придётся ждать, каждый раз дольше. Попытки считает чип безопасности, перезагрузка ожидание не прерывает."

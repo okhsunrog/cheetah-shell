@@ -70,6 +70,8 @@ impl Light {
 }
 enum Contact {
     Cover([f64; 2]),
+    /// A key of the PIN has done its work when it was pressed.
+    Pad,
     Power(Option<crate::power_menu::Choice>),
     Audio(bool),
     Banner(crate::system::Banner, bool, [f64; 2]),
@@ -312,7 +314,11 @@ impl ShellState {
         }
         if !matches!(
             target,
-            Target::Audio { .. } | Target::Cover | Target::Banner(..) | Target::Power(_)
+            Target::Audio { .. }
+                | Target::Cover
+                | Target::Pad(_)
+                | Target::Banner(..)
+                | Target::Power(_)
         ) {
             self.opening = None;
         }
@@ -330,6 +336,10 @@ impl ShellState {
                 Contact::Audio(mute)
             }
             Target::Cover => Contact::Cover(p),
+            Target::Pad(key) => {
+                self.press_pad(key);
+                Contact::Pad
+            }
             Target::Power(row) => Contact::Power(row),
             Target::Banner(banner, close) => Contact::Banner(banner, close, p),
             Target::SideBar => Contact::SideBar(p),
@@ -413,6 +423,11 @@ impl ShellState {
         self.router.arena = Arena::for_contact(&contact);
         self.router.contact = Some(contact);
     }
+    fn press_pad(&mut self, key: crate::pin::Key) {
+        // The chip's pause does not follow the clock of a slowed motion.
+        self.pin.press(key, Instant::now());
+        self.requests.request(Reason::Shell);
+    }
     pub fn gesture(&self) -> Arena {
         self.wm.lift.arena().unwrap_or(self.router.arena)
     }
@@ -426,7 +441,9 @@ impl ShellState {
         }
         match self.router.contact {
             Some(Contact::Cover(start)) => {
-                self.pull = ((start[1] - p[1]) * self.height_dp).clamp(0., 150.);
+                if !self.pin.open() {
+                    self.pull = ((start[1] - p[1]) * self.height_dp).clamp(0., 150.);
+                }
             }
             Some(Contact::Audio(mute)) => {
                 if !mute {
@@ -434,7 +451,7 @@ impl ShellState {
                 }
                 return;
             }
-            Some(Contact::Banner(..) | Contact::Power(_)) => return,
+            Some(Contact::Banner(..) | Contact::Power(_) | Contact::Pad) => return,
             Some(Contact::Light { .. }) => {
                 self.light.slide(p[0]);
             }
@@ -543,6 +560,8 @@ impl ShellState {
         match finish.action {
             Action::None => {}
             Action::Uncover => self.uncover(),
+            Action::LeavePad => self.pin.close(),
+            Action::ReleaseKey => self.pin.release(),
             Action::Volume { mute } => {
                 if mute {
                     self.router.events.push(ShellEvent::Mute);
@@ -623,6 +642,18 @@ impl ShellState {
             Touch::Motion(id, [x, y]) => Touch::Motion(id, self.content(x, y)),
             other => other,
         };
+        // Two thumbs type faster than one lifts: the next key does not wait
+        // for the last one to be released.
+        if let Touch::Down(_, p) = sample
+            && matches!(self.router.contact, Some(Contact::Pad))
+        {
+            self.router.contact = None;
+            let next = self.press_target(p);
+            self.router.contact = Some(Contact::Pad);
+            if let Target::Pad(key) = next {
+                self.press_pad(key);
+            }
+        }
         // Only a first finger can choose a target. Locked touch goes straight
         // to the lock surface, with shell gesture recognition disabled.
         let target = match sample {

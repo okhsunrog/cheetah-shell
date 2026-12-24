@@ -652,7 +652,7 @@ fn describe_scene(f: &crate::layout::ShellFrame) -> serde_json::Value {
             crate::system::Layer::Banner(_,r) => Some(bounds(r)), _ => None
         }),
         "power":f.layers.power().map(|(_,cells)|cells.map(bounds)),
-        "cover":f.cover.map(bounds),"opening":f.opening.map(|v|bounds(v.card)),
+        "cover":f.cover.map(bounds),"pad":f.pad.map(|g|g.cells().map(bounds)),"opening":f.opening.map(|v|bounds(v.card)),
     })
 }
 

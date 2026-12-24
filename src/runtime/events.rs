@@ -33,6 +33,7 @@ impl Compositor {
             self.sleep
                 .timeout(now, self.session.power_requested.is_some()),
             self.shutdown.timeout(now),
+            self.shell.pin.timeout(now),
             self.shell
                 .motion_running()
                 .then(|| {
@@ -127,16 +128,69 @@ impl Compositor {
                 self.probes.timeline.as_ref().map(|t| &t.report),
             );
         }
-        if std::mem::take(&mut self.shell.lock_requested)
-            && self.locker.is_some()
-            && !self.server.lock.held()
-        {
+        let lock = std::mem::take(&mut self.shell.lock_requested);
+        let unlock = std::mem::take(&mut self.shell.unlock_requested);
+        if self.server.lock.held() {
+            // Only the locker opens what it has closed.
+        } else if !lock {
+            if unlock {
+                self.shell.open();
+                self.scheduler.request(Reason::Shell);
+            }
+        } else if self.locker.is_some() {
             self.server.seal();
             self.sync_lock(false);
+        } else {
+            self.shell.cover();
         }
+        self.update_pin();
         self.update_power();
         self.sync_layer_focus();
         self.route_events()
+    }
+    /// Whatever held a finger or the keyboard on the desktop lets go.
+    fn leave_desktop(&mut self) {
+        self.shell.overlays.volume_until = None;
+        self.shell.cancel(Instant::now());
+        self.shell.router.events.clear();
+        self.shell.router.reset_client();
+        self.shell.shade = Default::default();
+        self.shell.cards = Default::default();
+        self.server.clear_focus();
+    }
+    fn update_pin(&mut self) {
+        use crate::pin::{Known, Outcome};
+        let now = Instant::now();
+        if let Some(socket) = self.shell.pin.socket() {
+            let services = &self.services;
+            let outcome = self
+                .shell
+                .pin
+                .update(now, |request| crate::pin::ask(services, socket, request));
+            // The display may have gone dark while the chip was asked.
+            if outcome == Outcome::Open && !self.shell.dark() {
+                self.shell.open();
+            }
+        }
+        let prefs = self.bar.bar.global::<shell_ui::Preferences>();
+        let state = match (self.shell.pin.socket(), self.shell.pin.known()) {
+            (None, _) => shell_ui::PinState::Missing,
+            (_, Known::Off) => shell_ui::PinState::Off,
+            (_, Known::On) => shell_ui::PinState::On,
+            (_, Known::Unknown) => shell_ui::PinState::Unknown,
+        };
+        if prefs.get_pin() != state {
+            prefs.set_pin(state);
+            self.bar.invalidate_settings();
+            self.scheduler.request(Reason::Shell);
+        }
+        let view = self.shell.pin.view(now);
+        let shown = (view, (self.bar.atlas.pw, self.bar.atlas.ph));
+        if self.pin_shown != shown {
+            self.pin_shown = shown;
+            self.bar.show_pin(view);
+            self.scheduler.request(Reason::Shell);
+        }
     }
     fn update_power(&mut self) {
         use crate::power_menu::Choice;
@@ -193,13 +247,7 @@ impl Compositor {
         }
         if toggle {
             if !self.shell.dark() && !self.server.lock.held() {
-                self.shell.overlays.volume_until = None;
-                self.shell.cancel(Instant::now());
-                self.shell.router.events.clear();
-                self.shell.router.reset_client();
-                self.shell.shade = Default::default();
-                self.shell.cards = Default::default();
-                self.server.clear_focus();
+                self.leave_desktop();
             }
             if self.server.lock.held() {
                 self.shell.cancel(Instant::now());
@@ -222,6 +270,11 @@ impl Compositor {
             .confirm_shown(self.frames.borrow().shown_id());
         self.shell.repeat_volume(Instant::now());
         if self.bar.bar.global::<shell_ui::SystemUi>().get_covered() != self.shell.covered() {
+            // The power key has done this already. A cover that comes over
+            // the lit desktop, for a new PIN or a request of logind, has not.
+            if self.shell.covered() && !self.shell.dark() && !self.server.lock.held() {
+                self.leave_desktop();
+            }
             self.bar
                 .bar
                 .global::<shell_ui::SystemUi>()

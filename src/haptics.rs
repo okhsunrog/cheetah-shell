@@ -53,10 +53,18 @@ enum Pulse {
     Overview,
     Menu,
     Back,
+    Key,
+    Refusal,
 }
 
 impl Pulse {
-    const ALL: [Self; 3] = [Self::Overview, Self::Menu, Self::Back];
+    const ALL: [Self; 5] = [
+        Self::Overview,
+        Self::Menu,
+        Self::Back,
+        Self::Key,
+        Self::Refusal,
+    ];
 
     /// Percent of full scale. The device's gain comes on top: feedbackd sets
     /// 75% when it starts.
@@ -65,6 +73,8 @@ impl Pulse {
             Self::Overview => 90,
             Self::Menu => 100,
             Self::Back => 55,
+            Self::Key => 45,
+            Self::Refusal => 100,
         }
     }
 }
@@ -79,6 +89,7 @@ pub struct Haptics {
     paused: bool,
     menu: bool,
     back_pulses: u64,
+    pin: (u64, u64),
 }
 
 impl Haptics {
@@ -153,6 +164,7 @@ impl Haptics {
             paused: false,
             menu: false,
             back_pulses: 0,
+            pin: (0, 0),
         })
     }
 
@@ -176,7 +188,12 @@ impl Haptics {
             self.play(Pulse::Overview);
         } else if back != self.back_pulses && !input.dark() && !input.lock.held() {
             self.play(Pulse::Back);
+        } else if input.pin.refusals != self.pin.1 {
+            self.play(Pulse::Refusal);
+        } else if input.pin.keys != self.pin.0 {
+            self.play(Pulse::Key);
         }
+        self.pin = (input.pin.keys, input.pin.refusals);
         self.back_pulses = back;
         self.paused = paused;
         self.menu = menu;
