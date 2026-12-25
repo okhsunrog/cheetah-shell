@@ -35,6 +35,8 @@ pub(super) struct Binding {
 pub(super) struct Root {
     pub id: WindowId,
     pub peer: Option<ApplicationPeer>,
+    /// The package of an Android window.
+    pub package: Option<String>,
     pub reported: Option<AppKey>,
     pub binding: Option<Binding>,
     pub close: Option<Instant>,
@@ -46,6 +48,7 @@ impl Root {
         Self {
             id,
             peer,
+            package: None,
             reported,
             binding: None,
             close: None,
@@ -170,10 +173,11 @@ impl Windows {
 
     /// A token can arrive on just one window of a browser. Propagate it
     /// only on that exact live Wayland connection, never by PID or title.
+    /// All Android applications share one connection, so it tells nothing.
     pub fn link_siblings(&mut self) {
         let mut known = HashMap::new();
         for root in &self.roots {
-            if let (Some(peer), Some(b)) = (&root.peer, root.binding) {
+            if let (Some(peer), Some(b), None) = (&root.peer, root.binding, &root.package) {
                 known
                     .entry(peer.client.clone())
                     .and_modify(|id| {
@@ -186,6 +190,7 @@ impl Windows {
         }
         for root in &mut self.roots {
             if root.binding.is_none()
+                && root.package.is_none()
                 && let Some(peer) = &root.peer
                 && let Some(&Some(run)) = known.get(&peer.client)
             {

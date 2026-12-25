@@ -174,14 +174,16 @@ impl Server {
     pub fn dialogs(&self) -> &Dialogs {
         &self.windows.dialogs
     }
-    pub fn request_close(&self, surface: &WlSurface) {
-        if let Some(top) = self
+    pub fn request_close(&mut self, surface: &WlSurface, now: std::time::Instant) {
+        let top = self
             .xdg
             .toplevel_surfaces()
             .iter()
             .find(|t| t.wl_surface() == surface)
-        {
+            .cloned();
+        if let Some(top) = top {
             top.send_close();
+            self.ask_whether_alive(&top, now);
         }
     }
     pub(super) fn unmap(&mut self, surface: &WlSurface) {

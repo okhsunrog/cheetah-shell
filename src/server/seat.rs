@@ -11,12 +11,9 @@ use smithay::{
         wayland_server::{Resource, protocol::wl_surface::WlSurface},
     },
     utils::{Logical, SERIAL_COUNTER},
-    wayland::selection::{
-        SelectionHandler,
-        data_device::{
-            ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
-            set_data_device_focus,
-        },
+    wayland::selection::data_device::{
+        ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
+        set_data_device_focus,
     },
 };
 type InputPoint = smithay::utils::Point<f64, Logical>;
@@ -319,8 +316,17 @@ impl Server {
                     return;
                 }
                 use smithay::backend::input::KeyState::{Pressed, Released};
-                let alt_left = std::env::var("CHEETAH_BACK_KEY").as_deref() == Ok("Alt+Left");
-                let key: u32 = if alt_left { 113 } else { 9 };
+                // Android has a key for Back, evdev's KEY_BACK, and does nothing on Escape.
+                let android = self.focus.as_ref().is_some_and(super::android);
+                let alt_left =
+                    !android && std::env::var("CHEETAH_BACK_KEY").as_deref() == Ok("Alt+Left");
+                let key: u32 = if android {
+                    166
+                } else if alt_left {
+                    113
+                } else {
+                    9
+                };
                 if alt_left {
                     self.key(64u32.into(), Pressed, time);
                 }
@@ -448,9 +454,6 @@ impl Server {
         }
         revoke
     }
-}
-impl SelectionHandler for Server {
-    type SelectionUserData = ();
 }
 impl DataDeviceHandler for Server {
     fn data_device_state(&self) -> &DataDeviceState {

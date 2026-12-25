@@ -24,16 +24,20 @@ impl Compositor {
         }
         self.collect_requests();
         self.monitor.update(&mut self.shell);
+        self.rest_accelerometer();
         let timeout = self.next_timeout(now);
         self.events.dispatch(timeout, &mut self.shell)?;
         self.after_dispatch()
     }
-    fn next_timeout(&self, now: Instant) -> Option<Duration> {
+    fn next_timeout(&mut self, now: Instant) -> Option<Duration> {
         [
             self.sleep
                 .timeout(now, self.session.power_requested.is_some()),
+            self.idle_sleep.timeout(now),
             self.shutdown.timeout(now),
+            self.rest_timeout(now),
             self.shell.pin.timeout(now),
+            self.server.hung_timeout(now),
             self.shell
                 .motion_running()
                 .then(|| {
@@ -71,6 +75,11 @@ impl Compositor {
                 .then(slint::platform::duration_until_next_timer_update)
                 .flatten(),
             self.notices.timeout(),
+            self.media.timeout(now),
+            self.shell.light_up.then_some(Duration::ZERO),
+            self.shell
+                .glance_end(now)
+                .map(|t| t.saturating_duration_since(now)),
             self.shell
                 .router
                 .volume_key
@@ -84,7 +93,8 @@ impl Compositor {
                 .opening
                 .as_ref()
                 .filter(|o| o.waiting())
-                .map(|o| o.deadline().saturating_duration_since(now)),
+                .and_then(|o| self.shell.apps.deadline(o))
+                .map(|t| t.saturating_duration_since(now)),
             if self.shell.lock.held() {
                 None
             } else {
@@ -200,10 +210,16 @@ impl Compositor {
         }
     }
     fn update_power(&mut self) {
-        use crate::power_menu::Choice;
+        use crate::{power_menu::Choice, state::Switch};
         let now = Instant::now();
         self.shell.poll_power_key(now);
+        let rest = self.rest(now);
         let power = std::mem::take(&mut self.shell.router.power_toggle);
+        let stays = power && self.shell.stay();
+        if stays {
+            self.scheduler.request(Reason::Shell);
+        }
+        let power = power && !stays;
         // Only the phone's own session sleeps, restarts or powers off. A
         // nested shell closes the menu and leaves its host alone.
         let choice = self.session.power_requested.take();
@@ -215,7 +231,7 @@ impl Compositor {
         let toggle = self.sleep.step(
             now,
             choice == Some(Choice::Sleep),
-            power,
+            power || rest,
             self.shell.dark(),
             |op| op.request(&self.services),
         );
@@ -252,7 +268,23 @@ impl Compositor {
             self.bar.invalidate_sprites();
             self.scheduler.request(Reason::Shell);
         }
-        if toggle {
+        // A notification lights the cover, and then it goes dark again.
+        let lit = std::mem::take(&mut self.shell.light_up)
+            && self.shell.dark()
+            && !toggle
+            && !self.server.lock.held()
+            && self.sleep.idle();
+        let over = self.shell.glance_end(now).is_some_and(|t| now >= t);
+        let why = if rest {
+            Some(Switch::Timeout)
+        } else if toggle {
+            Some(Switch::Key)
+        } else if lit {
+            Some(Switch::Notice)
+        } else {
+            over.then_some(Switch::GlanceOver)
+        };
+        if let Some(why) = why {
             if !self.shell.dark() && !self.server.lock.held() {
                 self.leave_desktop();
             }
@@ -264,7 +296,7 @@ impl Compositor {
             self.server.layout.cancel_wait();
             self.backend.toggle_power();
             self.frames.borrow_mut().invalidate();
-            self.shell.toggle_screen_power();
+            self.shell.switch(why, now, crate::idle::boot_time());
             // The panel came back because sleep failed: show the reason
             // where it was asked for.
             if self.sleep.failed() && !self.shell.dark() && !self.server.lock.held() {
@@ -272,6 +304,7 @@ impl Compositor {
             }
             self.scheduler.invalidate();
         }
+        self.sleep_when_idle(now);
         self.server
             .lock
             .confirm_shown(self.frames.borrow().shown_id());
@@ -339,12 +372,25 @@ impl Compositor {
                 self.scheduler.request(Reason::Layout);
             }
         }
+        self.shell.plugged = self.bar.status().plugged;
+        self.low_battery.update(&self.bar);
         if let Some(memory) = updates.memory
             && self.shell.wm.lift.in_overview()
             && self.bar.refresh_memory(memory)
         {
             self.bar.invalidate_sprites();
             self.scheduler.request(Reason::Layout);
+        }
+        if let Some(apps) = updates.apps
+            && self.bar.set_installed(apps)
+        {
+            tracing::info!(
+                count = self.bar.apps.installed().count(),
+                "installed applications"
+            );
+            self.shell.apps.set_catalog(self.bar.apps.clone());
+            self.session.forget_installed();
+            self.scheduler.request(Reason::Shell);
         }
         if let Some(rules) = updates.rules
             && self.server.set_edge_apps(rules)
@@ -361,6 +407,18 @@ impl Compositor {
             self.shell.router.back.tick(now);
             self.shell.drawer.tick_on_output(now, self.bar.atlas.ph);
             self.shell.shade.tick_on_output(now, self.bar.atlas.ph);
+            if let Some(id) = self.shell.list.tick(now) {
+                let action = crate::notifications::Action::Dismiss(id);
+                self.shell
+                    .notice_actions
+                    .push(crate::notifications::Request::At(
+                        self.shell.notices.revision,
+                        action,
+                    ));
+            }
+        }
+        if !self.shell.drawer.engaged() {
+            self.bar.leave_drawer();
         }
         if self.shell.covered() {
             self.shell.router.events.retain(|e| {
@@ -374,15 +432,15 @@ impl Compositor {
             });
             self.bar.actions.borrow_mut().clear();
         }
-        if !self.server.lock.held()
-            && self.session.update(
-                &mut self.bar,
-                &mut self.shell,
-                &self.socket,
-                &mut self.server.activation,
-                &self.services,
-            )
-        {
+        if self.server.lock.held() {
+            self.session.bluetooth.hide();
+        } else if self.session.update(
+            &mut self.bar,
+            &mut self.shell,
+            &self.socket,
+            &mut self.server.activation,
+            &self.services,
+        ) {
             self.scheduler.request(Reason::Shell);
         }
         self.bar.show_fields(self.shell.field_page());
@@ -391,6 +449,8 @@ impl Compositor {
             self.server.editor_tapped();
         }
         self.notices
+            .update(&mut self.shell, &mut self.bar, &self.services);
+        self.media
             .update(&mut self.shell, &mut self.bar, &self.services);
         let now = Instant::now();
         self.shell.poll_handle(now);
@@ -413,7 +473,7 @@ impl Compositor {
             }
             Some(wm::Content::Window(window, surface)) => {
                 self.shell.apps.close_requested(window, Instant::now());
-                self.server.request_close(&surface);
+                self.server.request_close(&surface, Instant::now());
             }
             Some(wm::Content::Reopen(_)) => {
                 self.shell.apps.history_changed();
@@ -474,6 +534,8 @@ impl Compositor {
         if std::mem::take(&mut self.server.touch_revoked) {
             self.shell.router.forget_client_touch();
         }
+        self.server.end_hung(Instant::now());
+        self.server.keep_clipboard();
         let lost = self.server.reap_locker();
         self.sync_lock(lost);
         self.sync_layer_focus();

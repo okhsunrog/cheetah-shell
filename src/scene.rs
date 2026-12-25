@@ -484,6 +484,9 @@ impl Plan {
                 1.,
                 Clip::Output,
             );
+            for (src, dst, alpha) in f.notice_cards() {
+                self.sprite(src, dst, alpha, Clip::Output);
+            }
         }
         if shown > 0 || f.preview {
             self.light(
@@ -516,6 +519,17 @@ impl Plan {
                 strip(90, 0, 102, 32, p.indicators);
             }
             strip(0, 64, 32, 32, p.camera);
+            // Bluetooth, beside the other indicators.
+            let dp = |d: f64| (d * a.scale).round() as i32;
+            let (spot, side) = (p.indicators.loc, dp(16.));
+            let at = if p.side_status {
+                (spot.x + (p.indicators.size.w - side) / 2, spot.y - dp(22.))
+            } else {
+                (spot.x - dp(18.), spot.y + dp(8.))
+            };
+            strip(38, 68, 16, 16, rect(at.0, at.1, side, side));
+            let ([x, y, w, h], at) = p.marks();
+            strip(x, y, w, h, at);
         }
     }
     fn handle(&mut self, f: &ShellFrame, edge_to_edge: bool) {

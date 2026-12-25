@@ -1,5 +1,5 @@
 //! Translate libinput and winit events into one shell input path.
-use super::{ButtonState, KeyState, NamedKey, Reason, ShellEvent, ShellState, Touch};
+use super::{ButtonState, KeyState, Keycode, NamedKey, Reason, ShellEvent, ShellState, Touch};
 use crate::focus::KeyboardTarget;
 use smithay::{
     backend::{
@@ -72,6 +72,12 @@ impl ShellState {
             }
             _ => {}
         }
+        // A headset in a pocket says nothing about the display.
+        if let InputEvent::Keyboard { event } = &event
+            && self.media_key(event.key_code(), event.state())
+        {
+            return;
+        }
         self.router.activity = true;
         if let InputEvent::Keyboard { event } = event {
             let code = event.key_code().raw();
@@ -103,8 +109,22 @@ impl ShellState {
             self.touch_input(event);
         }
     }
+    /// The keys of a headset or a keyboard for the player. No window gets them,
+    /// and they work in the dark and at a locked display too.
+    pub fn media_key(&mut self, code: Keycode, state: KeyState) -> bool {
+        // xkb counts from 8.
+        let code = code.raw().checked_sub(8);
+        let Some(command) = code.and_then(crate::media::Command::from_key) else {
+            return false;
+        };
+        if state == KeyState::Pressed {
+            self.media_orders.push(crate::media::Order::Key(command));
+        }
+        true
+    }
     /// The hardware key, also driven by the test socket.
     pub fn power_key(&mut self, pressed: bool, at: Instant) {
+        self.router.activity = true;
         let at = self.motion_time(at);
         let action = if pressed {
             self.router.volume_key = None;
@@ -203,7 +223,9 @@ impl ShellState {
                 if !self.router.touching() && event.button_code() == 0x110 =>
             {
                 if event.state() == ButtonState::Pressed {
-                    self.down(self.router.pointer, event_instant(event.time()))
+                    if !std::mem::take(&mut self.dimmed) {
+                        self.down(self.router.pointer, event_instant(event.time()))
+                    }
                 } else {
                     self.up(event_instant(event.time()))
                 }
@@ -224,7 +246,8 @@ impl ShellState {
                 }
             }
             WinitEvent::Input(InputEvent::Keyboard { event }) => {
-                if event.state() == KeyState::Released
+                if self.media_key(event.key_code(), event.state()) {
+                } else if event.state() == KeyState::Released
                     || self.keyboard_target() != KeyboardTarget::Shell
                 {
                     self.forward_key(event.key_code(), event.state(), event.time_msec());

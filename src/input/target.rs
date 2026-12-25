@@ -2,6 +2,7 @@
 //! Both pointer and touch use this priority order. A stale hit must not fall
 //! through to an application underneath the old surface.
 use super::ShellState;
+use std::time::Instant;
 
 pub(super) enum CardBinding {
     Automatic,
@@ -17,6 +18,8 @@ pub(super) enum Target {
     },
     Cover,
     Pad(crate::pin::Key),
+    /// A button of the player on the cover.
+    Media(crate::media::Press),
     Banner(crate::system::Banner, bool),
     DismissOpening,
     SideBar,
@@ -27,7 +30,13 @@ pub(super) enum Target {
         keys: Option<crate::osk::Request>,
     },
     Light,
-    Shade(f64, crate::notifications::Revision),
+    /// The line of the player on the shade, and whose it is.
+    Seek(u64),
+    Shade(f64),
+    Notices(
+        Option<crate::notifications::list::Spot>,
+        crate::notifications::Revision,
+    ),
     Card {
         hit: Option<crate::recents::CardHit>,
         modal: bool,
@@ -60,12 +69,15 @@ impl Target {
             Self::Audio { mute: false } => "volume",
             Self::Cover => "cover",
             Self::Pad(_) => "pin-key",
+            Self::Media(_) => "media-key",
             Self::Banner(..) => "banner",
             Self::DismissOpening => "dismiss-opening",
             Self::SideBar => "side-bar",
             Self::HomeEdge { .. } => "home-edge",
             Self::Light => "brightness",
-            Self::Shade(..) => "shade",
+            Self::Seek(_) => "media-line",
+            Self::Shade(_) => "shade",
+            Self::Notices(..) => "notices",
             Self::Card { modal: true, .. } => "card-menu",
             Self::Card { .. } => "card",
             Self::Launcher { .. } => "launcher",
@@ -85,7 +97,10 @@ impl ShellState {
         let key = frame.and_then(|f| f.pad.as_ref()?.hit(f.pixel(p)));
         match key.filter(|_| self.pin.open()) {
             Some(key) => Target::Pad(key),
-            None => Target::Cover,
+            None => match self.media_hit(p, frame) {
+                Some(press) => Target::Media(press),
+                None => Target::Cover,
+            },
         }
     }
 
@@ -131,8 +146,29 @@ impl ShellState {
                         && (f.shade_position >= 0.99) == (self.shade.position >= 0.99)
                 })
         };
-        let shade_target =
-            || Target::Shade(shade, frame.map_or(self.notices.revision, |f| f.notices));
+        let line = || {
+            let media = frame.map_or(Some(self.media), |f| f.media_line)?;
+            let point = (p[0] * self.light.width, p[1] * self.height_dp);
+            (self.media.shown
+                && self.media.can.seek
+                && media.turn == self.media.turn
+                && self.shade.position >= 0.99
+                && media.line.contains(point))
+            .then_some(media.turn)
+        };
+        let shade_target = || {
+            let (x, y) = self.list.point(p);
+            if shade < 0.99 || !self.list.contains(x, y) {
+                return Target::Shade(shade);
+            }
+            match frame {
+                Some(f) => Target::Notices(f.list.hit(x, y), f.notices),
+                None => {
+                    let shown = self.list.sample(i32::MAX, Instant::now());
+                    Target::Notices(shown.hit(x, y), self.notices.revision)
+                }
+            }
+        };
         let navigation = || {
             let card = frame.and_then(|f| f.card_at(p));
             let index = card.and_then(|id| self.wm.index(id));
@@ -215,6 +251,8 @@ impl ShellState {
                     if shade > 0. {
                         return if light() {
                             Target::Light
+                        } else if let Some(turn) = line() {
+                            Target::Seek(turn)
                         } else {
                             shade_target()
                         };

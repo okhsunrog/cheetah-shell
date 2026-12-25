@@ -33,7 +33,7 @@ root's card. Each unmap ends a WindowId even if the same surface is reused.
 | `child` | The ordinary Wayland peer PID matches a running child and the connection is new enough | Navigation, history and possible recovery after an abnormal exit. Reclaim still requires an owned scope. |
 | `scope` | A worker found the peer in the pinned cgroup of a launch, including after a wrapper exited | Navigation and history. No authority to reclaim from the helper. |
 | `dbus` | A live pidfd pins the process that sent the activation reply | Navigation and history. Closing a service connection gives no exit status. |
-| `activation` | The client redeemed the current one-use launch token on a mapped root | Select that window and remember the launch. A different confirmed binding cannot be overwritten. |
+| `activation` | The client redeemed the current one-use launch token on a mapped root, or [Android named the window](0024-android-windows.md#launches-and-names) of the launch | Select that window and remember the launch. A different confirmed binding cannot be overwritten. |
 | `connection` | Another root in the same live Wayland connection has an unambiguous binding | Associate sibling windows without extending process privileges. |
 | `reported` | A client reports a matching desktop ID or an unambiguous alias | Label the card and allow an explicit tap to return to it. No control over history, launch completion or resources. |
 
@@ -89,7 +89,8 @@ the grant too. The server retires unused tokens before dispatch and
 rechecks an already-consumed token before it activates a window. The
 launcher and the [service runtime](0012-service-runtime.md) retain process
 ownership after the animation ends. A late first mapping can enter the deck
-without taking over Home. The tile times out after eight seconds. While
+without taking over Home. The tile times out after eight seconds, or later
+[while Android starts](0024-android-windows.md#launches-and-names). While
 the original child is still running and has yet to map its first window,
 another tap waits for it again. After a successful wrapper exit or D-Bus
 delivery, deduplication without a window lasts for the remainder of the
@@ -146,7 +147,8 @@ Blanking and a session lock withdraw visibility immediately. A lost
 keyboard focus alone does not make a visible card idle.
 
 - **Foreground** is the active application in the displayed scene.
-- **Visible** includes a live Overview card and a window entering the layout.
+- **Visible** includes a live Overview card, a window entering the layout and
+  the application in use while the shade or the drawer covers it.
 - **Background** begins when a task is absent from both views.
 - **Idle** means thirty continuous seconds in the background. Showing a
   card resets that interval. This is eligibility for resource reclaim,
@@ -154,7 +156,9 @@ keyboard focus alone does not make a visible card idle.
 
 [The Wayland adapter](../src/server/activity.rs) sets the
 [xdg_toplevel suspended hint](https://wayland.app/protocols/xdg-shell#xdg_toplevel:enum:state)
-for hidden roots and dialogs on protocol version 6 or newer. This advisory
+for hidden roots and dialogs on protocol version 6 or newer. droidloom
+[stops its applications by it](0024-android-windows.md#hidden-windows), so their
+cards wake only when they are chosen. This advisory
 configure adds no layout wait. Legacy clients retain normal frame callback
 pacing. No process is paused.
 
@@ -235,7 +239,7 @@ process becomes eligible for resource management can all differ.
 
 | Reference | Decision in the source | Consequence for Cheetah |
 | --- | --- | --- |
-| [Niri](https://github.com/niri-wm/niri/blob/87b894424e1e190517690de099542679a0eddb97/src/window/mapped.rs#L636-L700), [Mutter](https://github.com/GNOME/mutter/blob/main/src/core/window.c#L2298-L2347), [Phoc](https://gitlab.gnome.org/World/Phosh/phoc/-/blob/main/src/view.c#L629-660) | All defer suspension for a hidden window. Niri validates the mapping ID when the timer fires. Phoc cancels the timer on return. | Bind work to the mapping. A hidden window can resume immediately. Cheetah currently sends the advisory state at presentation and delays reclaim separately. Short visits to the shade can therefore send a pair of configures. |
+| [Niri](https://github.com/niri-wm/niri/blob/87b894424e1e190517690de099542679a0eddb97/src/window/mapped.rs#L636-L700), [Mutter](https://github.com/GNOME/mutter/blob/main/src/core/window.c#L2298-L2347), [Phoc](https://gitlab.gnome.org/World/Phosh/phoc/-/blob/main/src/view.c#L629-660) | All defer suspension for a hidden window. Niri validates the mapping ID when the timer fires. Phoc cancels the timer on return. | Bind work to the mapping. A hidden window can resume immediately. Cheetah currently sends the advisory state at presentation and delays reclaim separately. The shade and the drawer do not hide the application in use. |
 | [KWin](https://invent.kde.org/plasma/kwin/-/blob/1ffc9ecb3f31ad1a6a7aa8899c7459a3eaaaae24/src/scene/windowitem.cpp#L195-204), [COSMIC](https://github.com/pop-os/cosmic-comp/blob/5035d8af552ab11cf10c5366ef327a2f4256853c/src/shell/element/stack.rs#L1415-L1438) | KWin accounts for screen power and offscreen rendering. COSMIC chooses the active member inside each tab stack. | Compute visibility at the level that knows which content will be drawn. Two live cards can both be visible without keyboard focus. |
 | [Sway](https://github.com/swaywm/sway/blob/master/sway/desktop/transaction.c#L840-L862), [Weston](https://gitlab.freedesktop.org/wayland/weston/-/blob/98bca6c281526815dc76e6b6dc1dce3c06ea14a5/libweston/compositor.c#L4459-4490) | Sway counts visible configure recipients when waiting for a transaction. Weston excludes occluded paint nodes from the per-output frame callback list. | Layout can wake an incoming window while the displayed snapshot still owns callbacks. The suspension hint alone starts no layout wait. |
 | [Catacomb](https://git.sr.ht/~undeadleech/catacomb/tree/bc44730a2143f114ef5352363ca7ef5b8e78f8df/item/src/windows/mod.rs#L510-533) | The view selects which clients get frame callbacks. Overview requests background layers. | Cheetah renders live application previews, so the displayed card placements also participate. |

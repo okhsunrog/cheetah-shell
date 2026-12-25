@@ -67,12 +67,6 @@ msgstr "Выключить"
 msgid "Shutting down…"
 msgstr "Выключение…"
 
-msgid "Auto-rotate off"
-msgstr "Автоповорот выключен"
-
-msgid "Auto-rotate on"
-msgstr "Автоповорот включён"
-
 msgid "Notifications"
 msgstr "Уведомления"
 
@@ -250,12 +244,6 @@ msgstr "Wi-Fi подключён"
 msgid "Wi-Fi disconnected"
 msgstr "Wi-Fi отключён"
 
-msgid "Landscape bar · By camera"
-msgstr "Панель в альбомном режиме · У камеры"
-
-msgid "Landscape bar · Top"
-msgstr "Панель в альбомном режиме · Сверху"
-
 msgid "Charging · {}%"
 msgstr "Зарядка · {}%"
 
@@ -315,6 +303,174 @@ msgstr "Не удалось подключиться. Проверьте пар�
 
 msgid "Could not list networks"
 msgstr "Не удалось получить список сетей"
+
+msgid "{n} device"
+msgid_plural "{n} devices"
+msgstr[0] "{n} устройство"
+msgstr[1] "{n} устройства"
+msgstr[2] "{n} устройств"
+
+msgid "Turning on…"
+msgstr "Включается…"
+
+msgid "Turning off…"
+msgstr "Выключается…"
+
+msgid "Disconnecting…"
+msgstr "Отключаемся…"
+
+msgid "Pairing…"
+msgstr "Создаём пару…"
+
+msgid "Out of range"
+msgstr "Не видно рядом"
+
+msgid "Not connected"
+msgstr "Не подключено"
+
+msgid "Connected · battery {}%"
+msgstr "Подключено · заряд {}%"
+
+msgid "Bluetooth is blocked by the system (rfkill)."
+msgstr "Bluetooth заблокирован системой (rfkill)."
+
+msgid "Bluetooth is busy. Try again in a moment."
+msgstr "Bluetooth занят. Попробуйте чуть позже."
+
+msgid "Bluetooth is off."
+msgstr "Bluetooth выключен."
+
+msgid "{} no longer knows this phone. Forget it here and pair again."
+msgstr "{} больше не помнит этот телефон. Забудьте устройство здесь и создайте пару заново."
+
+msgid "{} offers nothing this phone can use."
+msgstr "{}: телефону здесь нечего использовать."
+
+msgid "Pairing with {} failed. Check the number and try again."
+msgstr "Не удалось создать пару с {}. Проверьте код и попробуйте ещё раз."
+
+msgid "Nobody confirmed the pairing with {} in time."
+msgstr "Пару с {} не успели подтвердить."
+
+msgid "{} broke off the pairing."
+msgstr "{}: создание пары прервано на той стороне."
+
+msgid "{} does not answer. Check that it is on, nearby and ready to pair."
+msgstr "{} не отвечает. Проверьте, что устройство включено, находится рядом и готово к созданию пары."
+
+msgid "{} refused to pair."
+msgstr "{}: отказ в создании пары."
+
+msgid "Could not pair with {}."
+msgstr "Не удалось создать пару с {}."
+
+msgid "{} does not answer. Check that it is on and nearby."
+msgstr "{} не отвечает. Проверьте, что устройство включено и находится рядом."
+
+msgid "{} refused the connection."
+msgstr "{}: отказ в подключении."
+
+msgid "Could not connect to {}."
+msgstr "Не удалось подключиться к {}."
+
+msgid "Does {} show the same number?"
+msgstr "{} показывает то же число?"
+
+msgid "{} wants to pair with this phone"
+msgstr "{} хочет создать пару с этим телефоном"
+
+msgid "{} wants to connect to this phone"
+msgstr "{} хочет подключиться к этому телефону"
+
+msgid "Enter the number that {} shows"
+msgstr "Введите число, которое показывает {}"
+
+msgid "Enter the PIN of {}"
+msgstr "Введите PIN устройства {}"
+
+msgid "Type this number on {}, then press Enter there"
+msgstr "Наберите это число на {} и нажмите там Enter"
+
+msgid "Typed: {}"
+msgstr "Набрано: {}"
+
+msgid "Number"
+msgstr "Число"
+
+msgid "It is in the manual of the device, often 0000 or 1234."
+msgstr "Он указан в инструкции к устройству, часто 0000 или 1234."
+
+msgid "Pair only if you know this device and expect it to ask."
+msgstr "Соглашайтесь, только если знаете это устройство и ждёте запроса."
+
+msgid "Cancel"
+msgstr "Отмена"
+
+msgid "Allow"
+msgstr "Разрешить"
+
+msgid "Pair"
+msgstr "Создать пару"
+
+msgid "Use Bluetooth"
+msgstr "Использовать Bluetooth"
+
+msgid "Your devices"
+msgstr "Ваши устройства"
+
+msgid "Settings of {}"
+msgstr "Настройки: {}"
+
+msgid "New devices · searching…"
+msgstr "Новые устройства · идёт поиск…"
+
+msgid "New devices"
+msgstr "Новые устройства"
+
+msgid "Tap to pair"
+msgstr "Нажмите, чтобы создать пару"
+
+msgid "Others see this phone as “{}” while this page is open."
+msgstr "Пока эта страница открыта, другие видят телефон под именем «{}»."
+
+msgid "Turn Bluetooth on to use headphones, keyboards and other devices."
+msgstr "Включите Bluetooth, чтобы пользоваться наушниками, клавиатурами и другими устройствами."
+
+msgid "No Bluetooth adapter, or its service does not run."
+msgstr "Нет адаптера Bluetooth, или его служба не запущена."
+
+msgid "Disconnect"
+msgstr "Отключить"
+
+msgid "Trusted"
+msgstr "Доверенное"
+
+msgid "May connect without asking"
+msgstr "Может подключаться без вопросов"
+
+msgid "Name"
+msgstr "Имя"
+
+msgid "The name it gives itself"
+msgstr "Имя, которое оно сообщает само"
+
+msgid "Rename"
+msgstr "Переименовать"
+
+msgid "Address"
+msgstr "Адрес"
+
+msgid "Pairing"
+msgstr "Пара"
+
+msgid "Forget device"
+msgstr "Забыть устройство"
+
+msgid "It has to pair again after that"
+msgstr "После этого пару придётся создавать заново"
+
+msgid "Forget"
+msgstr "Забыть"
 
 msgid "{} · {}%"
 msgstr "{} · {}%"
@@ -495,9 +651,6 @@ msgstr "Очистить"
 
 msgid "Do not disturb"
 msgstr "Не беспокоить"
-
-msgid "Show banners"
-msgstr "Показывать баннеры"
 
 msgid "Variable"
 msgstr "Переменное"
@@ -900,3 +1053,205 @@ msgstr "Сменить PIN"
 
 msgid "After five wrong PINs you have to wait, each time longer. A security chip does the counting, a restart does not end it."
 msgstr "После пяти неверных PIN придётся ждать, каждый раз дольше. Попытки считает чип безопасности, перезагрузка ожидание не прерывает."
+
+msgid "Critical only"
+msgstr "Только важные"
+
+msgid "Flashlight"
+msgstr "Фонарик"
+
+msgctxt "tile"
+msgid "On"
+msgstr "Вкл."
+
+msgctxt "tile"
+msgid "Off"
+msgstr "Выкл."
+
+msgid "Lock screen, do not disturb"
+msgstr "Экран блокировки, «Не беспокоить»"
+
+msgid "Only critical ones ring and show up"
+msgstr "Слышны и видны только важные"
+
+msgid "Lock screen"
+msgstr "Экран блокировки"
+
+msgid "Light up"
+msgstr "Включать экран"
+
+msgid "For a few seconds, not in a pocket"
+msgstr "На несколько секунд, но не в кармане"
+
+msgid "Application names"
+msgstr "Названия приложений"
+
+msgid "Without the text of a message"
+msgstr "Без текста сообщений"
+
+msgid "Only the number of notifications"
+msgstr "Только количество уведомлений"
+
+msgid "{} more"
+msgstr "Ещё {}"
+
+msgid "Show less"
+msgstr "Свернуть"
+
+msgid "Show more"
+msgstr "Показать полностью"
+
+msgid "Close"
+msgstr "Закрыть"
+
+msgid "Never"
+msgstr "Никогда"
+
+msgid "15 seconds"
+msgstr "15 секунд"
+
+msgid "30 seconds"
+msgstr "30 секунд"
+
+msgid "1 minute"
+msgstr "1 минута"
+
+msgid "2 minutes"
+msgstr "2 минуты"
+
+msgid "5 minutes"
+msgstr "5 минут"
+
+msgid "10 minutes"
+msgstr "10 минут"
+
+msgid "{} s"
+msgstr "{} с"
+
+msgid "Screen timeout"
+msgstr "Отключение экрана"
+
+msgid "The display dims a few seconds before. The first touch only lights it again. It stays on while a film plays, and the lock screen goes dark after 10 seconds."
+msgstr "За несколько секунд до этого экран темнеет, первое касание только возвращает яркость. Во время фильма экран не гаснет, а экран блокировки гаснет через 10 секунд."
+
+msgid "15 minutes"
+msgstr "15 минут"
+
+msgid "Sleep when idle"
+msgstr "Автоматический сон"
+
+msgid "Counts from the moment the display goes dark, on battery only. Messages do not arrive while the phone sleeps, and downloads stop. Press the power button to wake it."
+msgstr "Время идёт с момента, когда экран погас, и только при работе от батареи. Пока телефон спит, сообщения не приходят, а загрузки останавливаются. Разбудить его можно кнопкой питания."
+
+msgid "Sound, a charger, a login over SSH and applications that ask for it keep the phone awake."
+msgstr "Телефон не заснёт, пока играет звук, подключена зарядка, открыт вход по SSH или об этом просит приложение."
+
+msgid "Running"
+msgstr "Работает"
+
+msgid "Starting, half a minute"
+msgstr "Запускается, около полуминуты"
+
+msgid "Stopping"
+msgstr "Останавливается"
+
+msgid "Stopped by an error"
+msgstr "Остановлен из-за ошибки"
+
+msgid "Starts with its first application"
+msgstr "Запустится с первым приложением"
+
+msgid "Stop Android"
+msgstr "Остановить Android"
+
+msgid "Start Android"
+msgstr "Запустить Android"
+
+msgid "Start with the phone"
+msgstr "Запускать вместе с телефоном"
+
+msgid "Its applications open at once"
+msgstr "Приложения открываются сразу"
+
+msgid "The first application takes half a minute"
+msgstr "Первое приложение ждёт полминуты"
+
+msgid "While it runs Android takes about 800 MB of memory and some of the battery, also with the display off. Stopping it closes its applications."
+msgstr "Пока Android работает, он занимает около 800 МБ памяти и немного расходует батарею, даже с погасшим экраном. При остановке его приложения закроются."
+
+msgid "Previous track"
+msgstr "Предыдущий трек"
+
+msgid "Next track"
+msgstr "Следующий трек"
+
+msgid "Play"
+msgstr "Воспроизвести"
+
+msgid "Pause"
+msgstr "Пауза"
+msgid "{} min"
+msgstr "{} мин"
+
+msgid "{} h {} min"
+msgstr "{} ч {} мин"
+
+msgid "{} to {}%"
+msgstr "{} до {}%"
+
+msgid "{} left"
+msgstr "ещё {}"
+
+msgid "Battery almost empty"
+msgstr "Батарея почти разряжена"
+
+msgid "Battery low"
+msgstr "Низкий заряд батареи"
+
+msgid "{}% or less. Connect a charger."
+msgstr "{}% или меньше. Подключите зарядку."
+
+msgid "{}% · Plugged in"
+msgstr "{}% · Подключено"
+
+msgid "Plugged in · {}%"
+msgstr "Подключено · {}%"
+
+msgid "No internet"
+msgstr "Нет интернета"
+
+msgid "Wi-Fi connected, no internet"
+msgstr "Wi-Fi подключён, интернета нет"
+
+msgid "The password is wrong."
+msgstr "Пароль не подходит."
+
+msgid "The network does not let the phone in. The password may be wrong or the signal too weak."
+msgstr "Сеть не принимает телефон. Возможно, пароль неверный или сигнал слишком слабый."
+
+msgid "Connected, but the network gave no address. Restarting the router may help."
+msgstr "Сеть приняла телефон, но не выдала адрес. Может помочь перезапуск роутера."
+
+msgid "IP address"
+msgstr "IP-адрес"
+
+msgid "Link speed"
+msgstr "Скорость соединения"
+
+msgid "{} Mbit/s"
+msgstr "{} Мбит/с"
+
+msgid "Disconnect"
+msgstr "Отключиться"
+
+msgid "New password"
+msgstr "Новый пароль"
+
+msgid "If it has changed on the router"
+msgstr "Если его сменили на роутере"
+
+msgid "Forget network"
+msgstr "Забыть сеть"
+
+msgid "Deletes its password from the phone"
+msgstr "Пароль будет удалён с телефона"

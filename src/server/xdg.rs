@@ -241,6 +241,9 @@ impl XdgShellHandler for Server {
         // Initial configure is a reply to the first bufferless commit. Requests
         // before that (including fullscreen) only update pending state.
     }
+    fn client_pong(&mut self, client: smithay::wayland::shell::xdg::ShellClient) {
+        self.questions.answered(&client);
+    }
     fn maximize_request(&mut self, top: ToplevelSurface) {
         self.set_maximized(&top, true);
     }

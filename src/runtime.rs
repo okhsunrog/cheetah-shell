@@ -7,6 +7,7 @@ mod keyboard;
 mod locker;
 mod output;
 mod probes;
+mod rest;
 mod submit;
 
 use crate::{
@@ -47,7 +48,14 @@ pub struct Compositor {
     shell: ShellState,
     session: session::Session,
     notices: notifications::Hub,
+    media: crate::media::Media,
     sleep: sleep::ManualSleep,
+    idle_sleep: sleep::IdleSleep,
+    low_battery: crate::low_battery::LowBattery,
+    idle: crate::idle::Idle,
+    /// The display may go dark by itself.
+    resting: bool,
+    accelerometer: Option<tokio::sync::watch::Sender<bool>>,
     shutdown: crate::power_menu::Shutdown,
     /// What the cover shows of it, and the page size that was painted for.
     pin_shown: (crate::pin::View, (i32, i32)),
@@ -124,9 +132,9 @@ impl Compositor {
         } else {
             backend::Backend::nested(attributes, &handle)?
         };
-        if native && forced_rotation.is_none() {
-            sensor::listen(&handle, &services)?;
-        }
+        let accelerometer = (native && forced_rotation.is_none())
+            .then(|| sensor::listen(&handle, &services))
+            .transpose()?;
         let rotation_mode = crate::display::RotationMode::load();
         let output = OutputState::new(&backend, native, forced_rotation, rotation_mode);
         let beside_camera = settings::load_side_bar();
@@ -159,7 +167,11 @@ impl Compositor {
                 render::Composer::Gles(Box::new(render::Composition::new(gles)?))
             }
         };
-        let session = session::Session::new(beside_camera);
+        let mut session = session::Session::new(beside_camera);
+        // Another session leaves the Bluetooth of its computer alone.
+        if native || std::env::var_os("CHEETAH_BLUETOOTH").is_some() {
+            session.bluetooth.start(&services);
+        }
 
         bar.bar.set_beside_camera(beside_camera);
         #[cfg(feature = "phone")]
@@ -269,11 +281,16 @@ impl Compositor {
         bar.bar
             .global::<shell_ui::Preferences>()
             .set_wake_screen(wake_screen);
-        let notices = notifications::Hub::new(
-            &handle,
-            &services,
-            native || (!playground && std::env::var_os("CHEETAH_NOTIFICATIONS").is_some()),
-        )?;
+        let own_notices = native
+            || ((!playground || test_mode) && std::env::var_os("CHEETAH_NOTIFICATIONS").is_some());
+        let notices = notifications::Hub::new(&handle, &services, own_notices)?;
+        let low_battery = crate::low_battery::LowBattery::new(&services, own_notices);
+        // Another session leaves the players of its computer alone.
+        let media = if native || std::env::var_os("CHEETAH_MEDIA").is_some() {
+            crate::media::Media::start(&handle, &services)?
+        } else {
+            Default::default()
+        };
         #[cfg(feature = "phone")]
         let feedback = native
             .then(|| haptics::Haptics::connect(&services))
@@ -293,7 +310,13 @@ impl Compositor {
             shell,
             session,
             notices,
+            media,
             sleep: Default::default(),
+            idle_sleep: Default::default(),
+            low_battery,
+            idle: Default::default(),
+            resting: Self::rests(native),
+            accelerometer,
             shutdown: Default::default(),
             pin_shown: Default::default(),
             #[cfg(feature = "phone")]

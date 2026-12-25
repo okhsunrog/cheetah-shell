@@ -37,6 +37,9 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 
 #[derive(Default)]
 struct Client {
+    clipboard: clipboard::Clipboard,
+    /// xdg_wm_base pings, which this client leaves without an answer.
+    pings: Vec<u32>,
     globals: Vec<String>,
     presentation: Option<frames::Manager>,
     subcompositor: Option<wayland_client::protocol::wl_subcompositor::WlSubcompositor>,
@@ -57,6 +60,8 @@ struct Client {
     output_scale: i32,
     preferred: u32,
     scales: Option<resolution::Manager>,
+    outputs: Option<resolution::Outputs>,
+    logical: Option<(i32, i32)>,
     contexts: Option<access::Manager>,
     compositor: Option<wl_compositor::WlCompositor>,
     layers: Option<layer_shell::ZwlrLayerShellV1>,
@@ -87,7 +92,21 @@ delegate_noop!(Client: ignore wl_seat::WlSeat);
 delegate_noop!(Client: ignore wp_viewport::WpViewport);
 delegate_noop!(Client: ignore wp_viewporter::WpViewporter);
 delegate_noop!(Client: ignore spb::WpSinglePixelBufferManagerV1);
-delegate_noop!(Client: ignore xdg_wm_base::XdgWmBase);
+
+impl Dispatch<xdg_wm_base::XdgWmBase, ()> for Client {
+    fn event(
+        s: &mut Self,
+        _: &xdg_wm_base::XdgWmBase,
+        e: xdg_wm_base::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_wm_base::Event::Ping { serial } = e {
+            s.pings.push(serial);
+        }
+    }
+}
 
 impl Dispatch<wl_registry::WlRegistry, ()> for Client {
     fn event(
@@ -104,6 +123,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Client {
         {
             s.globals.push(interface.clone());
             match interface.as_str() {
+                "wl_data_device_manager" => s.clipboard.manager = Some(r.bind(name, 3, q, ())),
                 "wp_presentation" => s.presentation = Some(r.bind(name, 1, q, ())),
                 "wl_subcompositor" => s.subcompositor = Some(r.bind(name, 1, q, ())),
                 "xdg_wm_dialog_v1" => s.dialogs = Some(r.bind(name, 1, q, ())),
@@ -111,6 +131,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Client {
                 "ext_session_lock_manager_v1" => s.lock_manager = Some(r.bind(name, 1, q, ())),
                 "wl_output" => s.output = Some(r.bind(name, 2, q, ())),
                 "wp_fractional_scale_manager_v1" => s.scales = Some(r.bind(name, 1, q, ())),
+                "zxdg_output_manager_v1" => s.outputs = Some(r.bind(name, 1, q, ())),
                 "wp_security_context_manager_v1" => s.contexts = Some(r.bind(name, 1, q, ())),
                 "wl_compositor" => {
                     let compositor = r.bind::<wl_compositor::WlCompositor, _, _>(name, 1, q, ());
@@ -353,9 +374,13 @@ impl Fixture {
                 .layout_ready(&self.input, &mut Default::default(), self.start)
         );
         let active = self.input.wm.active().unwrap().surface().unwrap();
+        assert!(self.server.layout.fullscreen(active));
+        self.compose(true)
+    }
+
+    fn compose(&mut self, fullscreen: bool) -> FrameId {
         let plan = self.input.focus_plan(self.server.dialogs(), None);
         self.server.apply_focus(&plan, 0);
-        assert!(self.server.layout.fullscreen(active));
         let scene = SceneSnapshot::build(
             crate::layout::ShellFrame::new(
                 &self.input,
@@ -364,7 +389,7 @@ impl Fixture {
                 0,
                 0,
                 0,
-                true,
+                fullscreen,
             ),
             self.server.dialogs(),
             self.server.placed_layers(),
@@ -557,7 +582,7 @@ fn a_pending_or_rejected_banner_cannot_steal_touch() {
     f.map_fullscreen();
     let first = f.submit();
     assert!(f.server.frames.borrow_mut().complete(first));
-    f.input.notices.banner = Some(crate::notifications::NoticeId(42));
+    f.input.notices.banner = Some((crate::notifications::NoticeId(42), Default::default()));
     let pending = f.submit();
     let slot = Some(0).into();
     let point = [0.5, 0.10];
@@ -581,7 +606,7 @@ fn a_pending_or_rejected_banner_cannot_steal_touch() {
     ));
     f.input.router.events.clear();
     // Do not click either the replacement banner or the client behind it.
-    f.input.notices.banner = Some(crate::notifications::NoticeId(43));
+    f.input.notices.banner = Some((crate::notifications::NoticeId(43), Default::default()));
     let _next = f.submit();
     f.send(5, Touch::Down(slot, point));
     f.send(6, Touch::Up(slot));
@@ -747,6 +772,8 @@ mod keyboard;
 mod layers;
 mod popups;
 
+mod clipboard;
 mod frames;
+mod hung;
 
 mod resolution;

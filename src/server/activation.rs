@@ -1,9 +1,12 @@
 //! XDG activations are one-use requests. A client must have received the
 //! triggering input on this seat. The shell can issue its own launch token.
-use super::Server;
+use super::{
+    Server,
+    clients::{ClientState, Role},
+};
 use crate::{
     scheduler::Reason,
-    wm::{TaskId, WindowManager},
+    wm::{TaskId, WindowId, WindowManager},
 };
 use smithay::{
     input::Seat,
@@ -27,11 +30,30 @@ struct Press {
 struct Pending {
     surface: WlSurface,
     created: Instant,
-    external: Option<XdgActivationToken>,
+    grant: Grant,
+}
+
+/// Who stands behind a request.
+enum Grant {
+    /// The user, with a press on a window of the client.
+    Press,
+    Shell(XdgActivationToken),
+    Nobody,
+}
+
+/// On the token of an Android window that nobody asked for. Android names the
+/// window of every launch in this way, and has no press to show for one that
+/// began at a tile. It ends that launch and is good for nothing else.
+struct Unasked;
+
+fn unasked(data: &XdgActivationTokenData) -> bool {
+    data.user_data.get::<Unasked>().is_some()
 }
 
 pub enum Activation {
+    /// May come to the front.
     Client(TaskId),
+    /// May end the launch that waits for it.
     Launch(TaskId),
 }
 
@@ -66,13 +88,13 @@ impl Server {
     pub(super) fn revoke_activation(&mut self, all: bool) {
         self.policy.press = None;
         self.activation
-            .retain_tokens(|_, data| !all && data.client_id.is_none());
+            .retain_tokens(|_, data| !all && (data.client_id.is_none() || unasked(data)));
         if all
             || self
                 .policy
                 .pending
                 .as_ref()
-                .is_some_and(|p| p.external.is_none())
+                .is_some_and(|p| matches!(p.grant, Grant::Press))
         {
             self.policy.pending = None;
         }
@@ -101,14 +123,24 @@ impl Server {
             .retain_tokens(|token, data| data.client_id.is_some() || Some(token) == grant);
     }
 
+    /// The window that waits to come to the front. It gets there with the
+    /// next frame at the earliest, and should not be told that it is hidden
+    /// before.
+    pub fn asked(&self) -> Option<WindowId> {
+        let pending = self.policy.pending.as_ref()?;
+        self.windows
+            .root_id(&pending.surface)
+            .filter(|_| pending.created.elapsed() < LIFETIME)
+    }
+
     pub fn take_activation(
         &mut self,
         wm: &WindowManager<WlSurface>,
         grant: Option<&XdgActivationToken>,
     ) -> Option<Activation> {
         let request = self.policy.pending.take()?;
-        let external = request.external.is_some();
-        if request.external.as_ref().is_some_and(|t| Some(t) != grant)
+        let press = matches!(request.grant, Grant::Press);
+        if matches!(&request.grant, Grant::Shell(t) if Some(t) != grant)
             || self.lock.held()
             || !request.surface.is_alive()
             || request.created.elapsed() >= LIFETIME
@@ -127,31 +159,26 @@ impl Server {
             // recipient explicitly revokes this request, even on surface reuse.
             self.policy.pending = Some(request);
         }
-        task.map(if external {
-            Activation::Launch
-        } else {
+        task.map(if press {
             Activation::Client
+        } else {
+            Activation::Launch
         })
     }
-}
 
-impl XdgActivationHandler for Server {
-    fn activation_state(&mut self) -> &mut XdgActivationState {
-        &mut self.activation
-    }
-
-    fn token_created(&mut self, _: XdgActivationToken, data: XdgActivationTokenData) -> bool {
-        let (Some(client), Some((serial, seat))) = (data.client_id, data.serial) else {
+    /// One recent press gives one token, to the client that got it.
+    fn pressed(&mut self, data: &XdgActivationTokenData) -> bool {
+        let (Some(client), Some((serial, seat))) = (&data.client_id, &data.serial) else {
             return false;
         };
         let focused = self.seat_handle.get_keyboard().unwrap().current_focus();
         if self.lock.held()
-            || Seat::from_resource(&seat).as_ref() != Some(&self.seat_handle)
-            || !self.recent_press(serial, &client)
+            || Seat::from_resource(seat).as_ref() != Some(&self.seat_handle)
+            || !self.recent_press(*serial, client)
             || focused
                 .as_ref()
                 .and_then(Resource::client)
-                .is_none_or(|c| c.id() != client)
+                .is_none_or(|c| &c.id() != client)
             || data
                 .surface
                 .as_ref()
@@ -163,6 +190,24 @@ impl XdgActivationHandler for Server {
             return false;
         };
         !std::mem::replace(&mut press.issued, true)
+    }
+}
+
+impl XdgActivationHandler for Server {
+    fn activation_state(&mut self) -> &mut XdgActivationState {
+        &mut self.activation
+    }
+
+    fn token_created(&mut self, _: XdgActivationToken, data: XdgActivationTokenData) -> bool {
+        if self.pressed(&data) {
+            return true;
+        }
+        let android = data
+            .client_id
+            .and_then(|id| self.dh.backend_handle().get_client_data(id).ok())
+            .and_then(|state| Some(state.downcast_ref::<ClientState>()?.role))
+            == Some(Role::Android);
+        android && data.user_data.insert_if_missing(|| Unasked)
     }
 
     fn request_activation(
@@ -182,10 +227,21 @@ impl XdgActivationHandler for Server {
         {
             return;
         }
+        let grant = if data.client_id.is_none() {
+            Grant::Shell(token)
+        } else if !unasked(&data) {
+            Grant::Press
+        } else if let Some(p) = &self.policy.pending
+            && !matches!(p.grant, Grant::Nobody)
+        {
+            return;
+        } else {
+            Grant::Nobody
+        };
         self.policy.pending = Some(Pending {
             surface,
             created: data.timestamp,
-            external: data.client_id.is_none().then_some(token),
+            grant,
         });
         self.requests.request(Reason::Layout);
     }

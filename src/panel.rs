@@ -57,6 +57,20 @@ pub struct Panel {
 }
 
 impl Panel {
+    /// The bell, do not disturb and VPN follow the clock, or stand below it.
+    /// Returns their place in the texture in dp, and on the output.
+    pub fn marks(&self) -> ([i32; 4], Rect) {
+        let dp = |v: f64| (v * self.pixels_per_logical).round() as i32;
+        let at = self.clock.loc;
+        if self.side_status {
+            let x = at.x + (self.clock.size.w - dp(16.)) / 2;
+            let y = at.y + self.clock.size.h + dp(4.);
+            ([44, 0, 16, 60], rect(x, y, dp(16.), dp(60.)))
+        } else {
+            let (x, y) = (at.x + dp(52.), at.y + dp(8.));
+            ([0, 40, 60, 16], rect(x, y, dp(60.), dp(16.)))
+        }
+    }
     pub fn fullscreen(mut self) -> Self {
         self.app = Rectangle::from_size(self.output_size);
         self.navigation_height = 0;

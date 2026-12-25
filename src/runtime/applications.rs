@@ -49,7 +49,7 @@ impl Compositor {
 
     pub(super) fn sync_visibility(&mut self, topology: bool) {
         let now = self.shell.motion_time(Instant::now());
-        if self.shell.sample_visibility(now) || topology {
+        if self.shell.sample_visibility(self.server.asked(), now) || topology {
             self.server.publish_visibility(&self.shell.apps.visibility);
             self.shell.apps.presented(&self.shell.wm, &self.services);
         }

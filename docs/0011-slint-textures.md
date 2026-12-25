@@ -2,7 +2,7 @@
 
 The shell uses one Slint window, one renderer (Skia on the phone, FemtoVG
 elsewhere) and one logical
-[atlas](../src/shell_ui.rs). Physical storage is split into five
+[atlas](../src/shell_ui.rs). Physical storage is split into six
 [texture slots](../src/shell_ui/tiles.rs). The existing input, accessibility
 and scroll coordinates continue to use the logical atlas. Each draw
 translates its source rectangle into local bottom-origin texture pixels.
@@ -21,6 +21,7 @@ of these figures and each allocation about 56 % of them.
 | drawer | 1440 × 2976 | 16.35 | Suggestions and application list |
 | shade | 1440 × 2976 | 16.35 | Quick settings or the wake cover |
 | settings | 1440 × 4620 | 25.38 | Settings including scroll overscan |
+| notices | 1300 × up to 3147 | up to 15.61 | Cards of the shade's list, as many as there are |
 
 The status strip has a dedicated copy of the top-left region. A clock
 change above a stationary app rasterizes 228,144 target pixels instead of
@@ -28,7 +29,8 @@ the former 14,471,756-pixel chrome texture. This is a ratio of target areas.
 It does not predict speed, physical memory traffic or power savings.
 
 After Home has appeared, status, sprites and drawer total 39.09 MiB.
-Opening the shade brings this to 55.44 MiB. All five total 80.82 MiB.
+Opening the shade brings this to 55.44 MiB. All five total 80.82 MiB,
+and a long list of notifications 15.61 MiB more.
 The previous chrome and Settings textures together used 80.58 MiB.
 The first visit to a page can incur a texture allocation and a paint.
 

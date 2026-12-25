@@ -4,6 +4,8 @@ mod activation;
 mod activity;
 mod buffers;
 mod clients;
+mod clipboard;
+mod hung;
 mod keyboard;
 pub(crate) mod layers;
 mod lock;
@@ -17,8 +19,8 @@ use crate::panel::Panel;
 pub use activation::Activation;
 use buffers::Buffers;
 pub use buffers::Offer;
-pub use clients::ApplicationPeer;
 use clients::Role;
+pub use clients::{ApplicationPeer, android};
 pub use lock::{Lock, LockView};
 use smithay::{
     input::{Seat, SeatState, pointer::PointerHandle},
@@ -57,6 +59,8 @@ pub struct Server {
     keyboard: keyboard::Keyboard,
     pub layout: crate::layout_transaction::LayoutTransaction<WlSurface>,
     windows: windows::Windows,
+    questions: hung::Questions,
+    clipboard: clipboard::Clipboard,
     focus: Option<WlSurface>,
     popup_grab: Option<smithay::desktop::PopupGrab<Self>>,
     idle: smithay::wayland::idle_notify::IdleNotifierState<Self>,
@@ -93,6 +97,8 @@ impl Server {
         smithay::wayland::cursor_shape::CursorShapeManagerState::new::<Self>(dh);
         smithay::wayland::single_pixel_buffer::SinglePixelBufferState::new::<Self>(dh);
         smithay::wayland::idle_inhibit::IdleInhibitManagerState::new::<Self>(dh);
+        // The size in logical pixels tells the scale exactly. wl_output alone has 4 for 3.5.
+        smithay::wayland::output::OutputManagerState::new_with_xdg_output::<Self>(dh);
         let pointer = seat_handle.add_pointer();
         seat_handle.add_touch();
         seat_handle.add_keyboard(Default::default(), 400, 25)?;
@@ -129,6 +135,8 @@ impl Server {
             keyboard: Default::default(),
             layout: Default::default(),
             windows: Default::default(),
+            questions: Default::default(),
+            clipboard: Default::default(),
             focus: None,
             popup_grab: None,
             idle: smithay::wayland::idle_notify::IdleNotifierState::new(dh, timers),

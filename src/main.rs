@@ -1,6 +1,8 @@
 mod accessibility;
+mod android;
 mod backend;
 mod battery;
+mod bluetooth;
 mod burst;
 // Only the phone chooses its refresh rate.
 #[cfg_attr(not(feature = "phone"), allow(dead_code))]
@@ -15,8 +17,10 @@ mod focus;
 mod gesture;
 #[cfg(feature = "phone")]
 mod haptics;
+mod idle;
 #[cfg(feature = "phone")]
 mod kms;
+mod media;
 mod monitor;
 mod notifications;
 mod osk;
@@ -27,6 +31,7 @@ mod pin;
 mod policy;
 mod power_menu;
 mod presentation;
+mod pulse;
 mod recents;
 mod render;
 mod scene;
@@ -41,6 +46,7 @@ mod state;
 mod status;
 mod system;
 mod timeline;
+mod torch;
 #[cfg(feature = "phone")]
 mod transaction;
 
@@ -50,6 +56,7 @@ mod launcher;
 mod layout;
 mod layout_transaction;
 mod lifecycle;
+mod low_battery;
 mod runtime;
 mod session;
 mod settings;

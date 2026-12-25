@@ -368,6 +368,34 @@ fn changing_the_pin_covers_the_desktop_and_only_a_cancel_returns_to_it() {
 }
 
 #[test]
+fn a_pull_down_on_home_brings_the_shade_from_anywhere() {
+    let now = Instant::now();
+    let later = now + Duration::from_millis(400);
+    let pull = |to: [f64; 2]| {
+        let mut input = ShellState::new(false);
+        input.down([0.5, 0.4], now);
+        for step in 1..=4 {
+            let t = f64::from(step) / 4.;
+            let p = [0.5 + (to[0] - 0.5) * t, 0.4 + (to[1] - 0.4) * t];
+            input.router.pointer = p;
+            input.motion(p, now);
+        }
+        input
+    };
+    let mut input = pull([0.5, 0.95]);
+    assert!((input.shade.position - 0.55).abs() < 1e-9);
+    assert_eq!(input.drawer.position, 0.);
+    input.up(later);
+    input.shade.tick(later + Duration::from_secs(1));
+    assert_eq!(input.shade.position, 1.);
+    // Up is the drawer, as before, and sideways neither of them.
+    let input = pull([0.5, 0.1]);
+    assert!(input.drawer.position > 0. && input.shade.position == 0.);
+    let input = pull([0.9, 0.42]);
+    assert!(input.drawer.position == 0. && input.shade.position == 0.);
+}
+
+#[test]
 fn power_cannot_unlock_an_external_locker() {
     let mut input = ShellState::new(false);
     input.lock = crate::server::LockView::sealed();
@@ -706,4 +734,175 @@ fn a_tap_beside_the_handle_works_the_keyboard_but_a_swipe_goes_home() {
         let asked = input.keyboard_request.take() == Some(Request::Turn);
         assert_eq!(asked, !swipe);
     }
+}
+
+#[test]
+fn the_first_touch_of_a_dimmed_display_only_lights_it() {
+    let now = Instant::now();
+    let (first, second) = (Some(0).into(), Some(1).into());
+    let mut input = ShellState::new(false);
+    input.wm.lift.reconcile(1, 0.);
+    input.height_dp = 800.;
+    input.dimmed = true;
+    input.touch(Touch::Down(first, [0.5, 0.5]), 1000, now);
+    assert!(!input.dimmed && input.router.activity && input.router.held());
+    // The next finger does not wait for the first one, nor for a frame.
+    input.touch(Touch::Down(second, [0.4, 0.5]), 2000, now);
+    input.touch(Touch::Motion(first, [0.5, 0.2]), 3000, now);
+    input.touch(Touch::Up(first), 4000, now);
+    input.touch(Touch::Up(second), 5000, now);
+    assert!(matches!(
+        input.router.client_events.as_slice(),
+        [ClientEvent::TouchDown(a, _, 2), ClientEvent::TouchUp(b, 5)] if *a == second && *b == second
+    ));
+    assert!(!input.router.held());
+    // The same finger once more is an ordinary one.
+    input.router.client_events.clear();
+    input.touch(Touch::Down(first, [0.5, 0.5]), 6000, now);
+    assert!(matches!(
+        input.router.client_events.as_slice(),
+        [ClientEvent::TouchDown(..)]
+    ));
+}
+
+#[test]
+fn a_finger_that_lit_the_display_is_forgotten_when_it_goes_dark() {
+    let now = Instant::now();
+    let slot = Some(0).into();
+    let mut input = ShellState::new(false);
+    input.wm.lift.reconcile(1, 0.);
+    input.height_dp = 800.;
+    input.dimmed = true;
+    input.touch(Touch::Down(slot, [0.5, 0.5]), 1000, now);
+    input.cancel(now);
+    input.toggle_screen_power();
+    input.touch(Touch::Up(slot), 2000, now);
+    input.toggle_screen_power();
+    assert!(!input.router.held());
+    input.router.client_events.clear();
+    input.touch(Touch::Down(slot, [0.5, 0.5]), 3000, now);
+    input.touch(Touch::Up(slot), 4000, now);
+    assert_eq!(input.router.client_events.len(), 2);
+}
+
+#[test]
+fn whoever_comes_back_at_once_after_a_timeout_need_not_unlock() {
+    const S: fn(u64) -> Duration = Duration::from_secs;
+    let pin = || {
+        let mut input = ShellState::new(true);
+        input.pin = crate::pin::Pin::set_for_test();
+        input.open();
+        assert!(!input.covered());
+        input
+    };
+    let mut input = pin();
+    input.time_out(S(100));
+    assert!(input.dark() && !input.covered());
+    assert_eq!(input.return_timeout(S(102)), Some(S(3)));
+    input.close_late(S(104));
+    input.toggle_screen_power();
+    assert!(!input.dark() && !input.covered());
+    assert_eq!(input.return_timeout(S(104)), None);
+
+    // Late, with or without the event loop's timer.
+    let mut input = pin();
+    input.time_out(S(100));
+    input.close_late(S(105));
+    assert!(input.dark() && input.covered());
+    input.toggle_screen_power();
+    assert!(!input.dark() && input.covered());
+
+    // The power key closes at once.
+    let mut input = pin();
+    input.toggle_screen_power();
+    assert!(input.dark() && input.covered());
+
+    // A cover that times out stays one, and so does a session that logind
+    // closes in the dark.
+    let mut input = pin();
+    input.cover();
+    input.time_out(S(100));
+    input.toggle_screen_power();
+    assert!(input.covered());
+    let mut input = pin();
+    input.time_out(S(100));
+    input.cover();
+    input.toggle_screen_power();
+    assert!(input.covered());
+}
+
+#[test]
+fn media_keys_never_reach_a_window() {
+    for dark in [false, true] {
+        let mut input = ShellState::new(false);
+        input.wm.lift.reconcile(1, 0.);
+        if dark {
+            input.toggle_screen_power();
+        }
+        for state in [KeyState::Pressed, KeyState::Released] {
+            assert!(input.media_key(172u32.into(), state));
+            assert!(!input.media_key(36u32.into(), state));
+        }
+        use crate::media::{Command, Order};
+        assert_eq!(input.media_orders, [Order::Key(Command::Toggle)]);
+        assert!(input.router.client_events.is_empty());
+    }
+}
+
+#[test]
+fn the_line_of_a_player_goes_along_with_the_finger_or_lets_the_shade_go() {
+    use crate::media::{Can, Order};
+    let t = Instant::now();
+    let part = |x: f64| (x * 400. - 60.) / 280.;
+    for (to, order, open) in [
+        ([0.5, 0.5], Some(Order::Line(part(0.5))), true),
+        ([0.8, 0.51], Some(Order::Line(part(0.8))), true),
+        ([0.99, 0.6], Some(Order::Line(1.)), true),
+        ([0.52, 0.1], None, false),
+    ] {
+        let mut input = ShellState::new(false);
+        input.height_dp = 800.;
+        input.light.width = 400.;
+        input.router.back.extent = crate::gesture::back::Extent {
+            width: 400.,
+            height: 800.,
+        };
+        input.media.shown = true;
+        input.media.can = Can {
+            seek: true,
+            ..Default::default()
+        };
+        input.media.line = smithay::utils::Rectangle::new((60., 380.).into(), (280., 40.).into());
+        input.shade.open(t);
+        let t = t + Duration::from_secs(1);
+        input.shade.tick(t);
+        input.down([0.5, 0.5], t);
+        assert_eq!(input.media.held, None);
+        input.router.pointer = to;
+        input.motion(to, t + Duration::from_millis(300));
+        let slides = to[0] > 0.6;
+        assert_eq!(input.media.held.is_some(), slides);
+        input.up(t + Duration::from_millis(310));
+        assert_eq!(input.media.held, None);
+        assert_eq!(input.media_orders.first().copied(), order);
+        input.shade.tick(t + Duration::from_secs(2));
+        assert_eq!(input.shade.position == 1., open);
+    }
+}
+
+#[test]
+fn a_card_that_changes_takes_the_tap_below_it_away() {
+    let t = Instant::now();
+    let mut input = ShellState::new(false);
+    input.height_dp = 800.;
+    input.light.width = 400.;
+    input.shade.open(t);
+    let t = t + Duration::from_secs(1);
+    input.shade.tick(t);
+    input.router.pointer = [0.5, 0.7];
+    input.down(input.router.pointer, t);
+    input.media_changed(t);
+    input.up(t);
+    assert!(input.router.events.is_empty());
+    assert_eq!(input.shade.position, 1.);
 }

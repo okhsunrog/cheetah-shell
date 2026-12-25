@@ -1,7 +1,7 @@
 use super::*;
 use std::sync::mpsc::channel;
 
-fn with_pin(known: Known) -> Pin {
+pub(crate) fn with_pin(known: Known) -> Pin {
     Pin {
         socket: Some("/unused".into()),
         known,

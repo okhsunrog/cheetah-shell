@@ -120,6 +120,9 @@ pub struct ShellFrame {
     pub settings_active: bool,
     pub cover: Option<Rect>,
     pub pad: Option<crate::pin::Grid>,
+    pub media: Option<crate::media::Buttons>,
+    /// The line of the player on the open shade, and the model it belongs to.
+    pub media_line: Option<crate::media::Model>,
     pub opening: Option<Launch>,
     pub empty: bool,
     pub progress: f64,
@@ -136,6 +139,7 @@ pub struct ShellFrame {
     pub shade_light: i32,
     pub layers: crate::system::Stack,
     pub notices: crate::notifications::Revision,
+    pub list: crate::notifications::list::Shown,
     pub immersive: bool,
     pub keys: Option<Keys>,
 }
@@ -179,6 +183,9 @@ impl ShellFrame {
         let pad = cover
             .filter(|_| s.pin.open())
             .map(|dst| crate::pin::Grid::new(dst, (a.pw, a.ph), a.scale));
+        let media = cover
+            .filter(|_| !s.pin.open())
+            .and_then(|dst| crate::media::Buttons::new(&s.media, dst, (a.pw, a.ph), a.scale));
         let layers = crate::system::Stack::sample(s, app, work, a.scale);
         let mut settings = None;
         let mut placements = Vec::new();
@@ -223,6 +230,11 @@ impl ShellFrame {
                     * (1. + 0.16 * fade)) as f32,
             }
         });
+        let list = if shade.size.h > 0 && cover.is_none() {
+            s.list.sample(shade.size.h, s.motion_time(Instant::now()))
+        } else {
+            Default::default()
+        };
         Self {
             panel,
             work,
@@ -238,6 +250,8 @@ impl ShellFrame {
             settings_active: s.settings_active(),
             cover,
             pad,
+            media,
+            media_line: Some(s.media).filter(|m| m.shown && m.can.seek && shade_position == 1.),
             opening,
             empty: lift.is_empty(),
             progress: lift.progress,
@@ -258,9 +272,21 @@ impl ShellFrame {
             } else {
                 Default::default()
             },
+            list,
             immersive,
             keys,
         }
+    }
+
+    /// The cards of the open shade: where the atlas has them, and the output.
+    pub fn notice_cards(&self) -> impl Iterator<Item = (Rect, Rect, f32)> + '_ {
+        let strip = self.atlas.strip().loc;
+        self.list.sprites.iter().map(move |s| {
+            let (mut src, mut dst) = (s.source, s.dest);
+            src.loc += strip;
+            dst.loc += self.panel.app.loc;
+            (src, dst, s.alpha)
+        })
     }
 
     pub fn pixel(&self, p: [f64; 2]) -> smithay::utils::Point<f64, smithay::utils::Physical> {
