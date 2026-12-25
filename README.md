@@ -86,6 +86,8 @@ Open Settings from All Apps or the gear in the shade. It has a single card in re
 
 Wi-Fi lists nearby networks and saved connections through NetworkManager. Select a network and confirm to connect. New networks support open, WPA/WPA2 Personal and SAE connections. Sound controls mute, the volume of the default output and the default output selection. Display controls automatic rotation and landscape status bar placement. Device details are read-only. [Bluetooth](docs/0025-bluetooth.md) connects, pairs, renames and forgets devices through BlueZ. It searches, and lets others find the phone, only while its page is open. A pairing that another device starts has to be accepted on that page and is refused otherwise. [Battery](docs/battery.md) shows live power and health data, selects a power profile and controls charging on Cheetah. Rows marked “In development” are placeholders.
 
+Storage shows the disk as one bar: the system in `/nix/store`, the files of the home, Android's data if they may be read, the rest and what is free. Below it are the largest folders of the home. A thread of low priority counts the files when the page opens and the last count is older than an hour, and keeps the result in `$XDG_CACHE_HOME/cheetah-shell/storage.json`. The page deletes nothing.
+
 The rotation tile and the Display page share a single preference. Turning
 off auto-rotate locks the angle of the displayed frame. The choice
 survives restarts in `$XDG_CONFIG_HOME/cheetah-shell/rotation-mode`

@@ -43,6 +43,7 @@ mod sleep;
 mod snapshot;
 mod state;
 mod status;
+mod storage;
 mod system;
 mod timeline;
 mod torch;

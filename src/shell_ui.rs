@@ -177,6 +177,7 @@ pub enum Action {
     Toggle(Toggle),
     Close,
     Bluetooth(crate::bluetooth::Command),
+    CountStorage,
 }
 slint::include_modules!();
 
@@ -354,6 +355,9 @@ pub fn render_bar(
     setting!(on_set_volume(v) => Action::Toggle(Toggle::SetVolume(v.round() as u32)));
     setting!(on_output(key) => Action::Toggle(Toggle::Output(key.to_string())));
     crate::bluetooth::listen(&bar, &actions);
+    let queue = actions.clone();
+    bar.global::<StorageUi>()
+        .on_count(move || queue.borrow_mut().push(Action::CountStorage));
     let window: Rc<dyn WindowAdapter> = adapter.clone();
     let access = crate::accessibility::Accessibility::new(Rc::downgrade(&window), handle)?;
     let apps = Rc::new(Catalog::load());

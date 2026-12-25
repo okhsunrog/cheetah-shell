@@ -1,0 +1,25 @@
+// What takes the room on the disk. src/storage.rs writes it.
+export enum StorageKind { used, system, files, android, other, other-and-android, free }
+// `start` and `share` are fractions of the bar.
+export struct StoragePart { kind: StorageKind, size: string, start: float, share: float }
+export struct StorageFolder { name: string, size: string }
+export global StorageUi {
+    in property <string> free;
+    in property <string> total;
+    in property <[StoragePart]> parts;
+    in property <[StorageFolder]> folders;
+    in property <bool> counting;
+    // When, or nothing.
+    in property <string> counted;
+    callback count();
+    public pure function name(kind: StorageKind) -> string {
+        return kind == StorageKind.used ? @tr("Used") : kind == StorageKind.system ? @tr("System and applications") :
+            kind == StorageKind.files ? @tr("My files") : kind == StorageKind.android ? "Android" :
+            kind == StorageKind.other ? @tr("Other data") :
+            kind == StorageKind.other-and-android ? @tr("Android and other") : @tr("Free");
+    }
+    public pure function tint(kind: StorageKind) -> color {
+        return kind == StorageKind.system ? #8cdaff : kind == StorageKind.files ? #ffc294 : kind == StorageKind.android ? #9be7a8 :
+            kind == StorageKind.free ? #446562 : kind == StorageKind.used ? #9ce5d2 : #c3b4ff;
+    }
+}

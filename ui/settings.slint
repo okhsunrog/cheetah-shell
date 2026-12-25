@@ -1,6 +1,7 @@
 import { FilledButton, TonalButton, Slider, Switch, MaterialWindowAdapter } from "@material";
 import { SystemUi } from "system.slint";
 import { BluetoothUi, BluetoothDevice, BluetoothPower, BluetoothState, BluetoothAsk, BluetoothQuestion } from "bluetooth.slint";
+import { StorageUi } from "storage.slint";
 import { Palette } from "std-widgets.slint";
 
 export enum NetworkState { connected, saved, open, psk, sae, other }
@@ -12,7 +13,7 @@ export struct NetworkRow {
     key: string, name: string, state: NetworkState, strength: int, connected: bool, password: bool, supported: bool,
 }
 export struct OutputRow { key: string, name: string, active: bool, speakers: bool }
-export enum Section { main, wifi, password, sound, display, battery, charge, pd, cable, health, readings, about, language, colors, night, motion, security, timeout, sleep, android, bluetooth, bluetooth-device }
+export enum Section { main, wifi, password, sound, display, battery, charge, pd, cable, health, readings, about, language, colors, night, motion, security, timeout, sleep, android, bluetooth, bluetooth-device, storage }
 export struct ScreenPrefs {
     profile: int, kelvin: int, saturation: int, correction: int,
     night: int, start: int, end: int, warmth: int,
@@ -693,6 +694,38 @@ component BluetoothPanel inherits VerticalLayout {
     }
 }
 
+component StoragePanel inherits VerticalLayout {
+    spacing: 5px;
+    Rectangle {
+        border-radius: 20px; background: #193c3b;
+        VerticalLayout {
+            padding: 18px; spacing: 11px;
+            Text { text: @tr("{} of {} free", StorageUi.free, StorageUi.total); color: #eef7f1; font-size: 21px; font-weight: 600; wrap: word-wrap; }
+            bar := Rectangle {
+                height: 16px; border-radius: 8px; clip: true; background: #446562;
+                for part in StorageUi.parts : Rectangle {
+                    // A thin gap tells neighbours apart.
+                    x: bar.width * part.start; width: max(0px, bar.width * part.share - 1.5px); background: StorageUi.tint(part.kind);
+                }
+            }
+            for part in StorageUi.parts : HorizontalLayout {
+                spacing: 10px;
+                Rectangle { width: 12px; Rectangle { width: 12px; height: 12px; border-radius: 6px; background: StorageUi.tint(part.kind); } }
+                Text { text: StorageUi.name(part.kind); color: #c2d6d0; font-size: 15px; horizontal-stretch: 1; overflow: elide; }
+                Text { text: part.size; color: #eef7f1; font-size: 15px; font-weight: 550; horizontal-alignment: right; }
+            }
+        }
+    }
+    Row {
+        title: StorageUi.counting ? @tr("Counting…") : @tr("Count again"); arrow: false; interactive: !StorageUi.counting;
+        subtitle: StorageUi.counted == "" ? @tr("This takes a while") : @tr("Last time {}", StorageUi.counted);
+        clicked => { StorageUi.count(); }
+    }
+    if StorageUi.folders.length > 0 : Label { text: @tr("Largest folders of my files"); }
+    for folder in StorageUi.folders : Fact { title: folder.name; value: folder.size; }
+    Hint { text: @tr("Old versions of the system are a part of it. The Nix garbage collector removes them, not this page."); }
+}
+
 export component SettingsPage inherits Rectangle {
     in property <int> radio;
     in property <int> audible;
@@ -733,6 +766,7 @@ export component SettingsPage inherits Rectangle {
         root.page == Section.readings ? @tr("Readings") :
         root.page == Section.security ? @tr("Security") :
         root.page == Section.android ? "Android" :
+        root.page == Section.storage ? @tr("Storage") :
         root.page == Section.timeout ? @tr("Screen timeout") :
         root.page == Section.sleep ? @tr("Sleep when idle") :
         root.page == Section.bluetooth ? "Bluetooth" :
@@ -771,7 +805,8 @@ export component SettingsPage inherits Rectangle {
                 Row { title: @tr("Display"); subtitle: @tr("Auto-rotate, status bar"); glyph: @image-url("icons/material/device_brightness_medium.svg"); accent: #ffc294; clicked => {Preferences.section = Section.display;} }
                 Row { title: @tr("Battery"); subtitle: root.battery; glyph: @image-url("icons/material/device_battery_full.svg"); clicked => {Preferences.section = Section.battery;} }
                 Pending { title: @tr("Wallpaper & style"); glyph: @image-url("icons/material/image_palette.svg"); accent: #ffc294; }
-                Pending { title: @tr("Storage"); glyph: @image-url("icons/material/device_storage.svg"); }
+                Row { title: @tr("Storage"); subtitle: StorageUi.free == "" ? "" : @tr("{} free", StorageUi.free); accent: #a8b8c5;
+                    glyph: @image-url("icons/material/device_storage.svg"); clicked => {Preferences.section = Section.storage;} }
                 Label { text: @tr("System"); }
                 Row { title: @tr("Shell language"); subtitle: root.language-name; glyph: @image-url("icons/material/action_language.svg"); clicked => {Preferences.section = Section.language;} }
                 Pending { title: @tr("Apps"); glyph: @image-url("icons/material/navigation_apps.svg"); }
@@ -904,6 +939,7 @@ export component SettingsPage inherits Rectangle {
                 if Preferences.screen.hdr == 1 : Level { label: @tr("Intensity"); amount: Preferences.screen.intensity; apply(v) => { Preferences.screen.intensity = v; } }
                 Hint { text: @tr("Saved for HDR playback. The current session outputs SDR only."); }
             }
+            if root.page == Section.storage : StoragePanel {}
             if root.page == Section.android : VerticalLayout {
                 spacing: 5px;
                 Row {

@@ -118,6 +118,48 @@ msgstr "Автоповорот, строка состояния"
 msgid "Wallpaper & style"
 msgstr "Обои и стиль"
 
+msgid "Used"
+msgstr "Занято"
+
+msgid "System and applications"
+msgstr "Система и приложения"
+
+msgid "My files"
+msgstr "Мои файлы"
+
+msgid "Other data"
+msgstr "Другие данные"
+
+msgid "Android and other"
+msgstr "Android и другое"
+
+msgid "Free"
+msgstr "Свободно"
+
+msgid "{} free"
+msgstr "Свободно {}"
+
+msgid "{} of {} free"
+msgstr "Свободно {} из {}"
+
+msgid "Counting…"
+msgstr "Считаем…"
+
+msgid "Count again"
+msgstr "Посчитать заново"
+
+msgid "This takes a while"
+msgstr "Это займёт некоторое время"
+
+msgid "Last time {}"
+msgstr "Последний раз {}"
+
+msgid "Largest folders of my files"
+msgstr "Самые большие папки"
+
+msgid "Old versions of the system are a part of it. The Nix garbage collector removes them, not this page."
+msgstr "Старые версии системы входят в её размер. Их удаляет сборщик мусора Nix, а не эта страница."
+
 msgid "Storage"
 msgstr "Хранилище"
 
