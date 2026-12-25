@@ -21,8 +21,8 @@ use smithay::{
 
 pub struct Composition {
     history: damage::History,
-    /// The blurred wallpaper of one work area size.
-    backdrop: Option<((i32, i32), Texture)>,
+    /// The blurred wallpaper for one size of the work area, and which it is.
+    backdrop: Option<((i32, i32, u32), Texture)>,
     overlaid: bool,
 }
 
@@ -246,7 +246,7 @@ impl Composition {
         source: Rect,
     ) -> Result<()> {
         let area = plan.panel.app.size;
-        let key = (area.w, area.h);
+        let key = (area.w, area.h, plan.wallpaper);
         if self.backdrop.as_ref().is_some_and(|(k, _)| *k == key) {
             return Ok(());
         }

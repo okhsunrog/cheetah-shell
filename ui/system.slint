@@ -1,3 +1,4 @@
+import { CoverLandscape, WallpaperUi } from "wallpaper.slint";
 import {MediaUi, MediaCard} from "media.slint";
 export struct NoticeAction { key: string, label: string }
 export struct Notice {
@@ -95,28 +96,14 @@ export component Cover inherits Rectangle {
     in property <string> battery;
     property <bool> wide: self.width > self.height;
     property <bool> keys: SystemUi.pad.open;
-    // A path keeps its proportions: on a wide page it goes on below.
-    property <length> waves-height: max(root.height, (root.width + 24px) * 2);
-    property <length> waves-y: min(0px, root.height * 0.42 - root.waves-height * 0.39);
     // The clock makes room for the keys.
     property <length> clock-width: root.keys && root.wide ? root.width * 0.54 : root.width;
     property <length> clock-size: root.keys
         ? (root.wide ? min(root.clock-width * 0.24, root.height * 0.2) : min(root.width * 0.17, root.height * 0.1))
         : min(root.width * 0.31, root.height * 0.225);
-    background: @linear-gradient(155deg, #10232c 0%, #274d51 58%, #153b43 100%);
+    // Under a picture of the user's this page is transparent.
     clip: true;
-    Path {
-        x: -12px; width: parent.width + 24px; y: root.waves-y; height: root.waves-height;
-        viewbox-width: 400; viewbox-height: 800;
-        commands: "M -3 310 C 147 350 166 601 402 465 L 402 810 L -3 810 Z";
-        fill: @linear-gradient(160deg, #70b79d 0%, #27595b 60%, #224655 100%);
-    }
-    Path {
-        x: -12px; width: parent.width + 24px; y: root.waves-y; height: root.waves-height;
-        viewbox-width: 400; viewbox-height: 800;
-        commands: "M -3 691 C 123 685 176 414 402 497 L 402 810 L -3 810 Z";
-        fill: @linear-gradient(146deg, #416c75 0%, #122a38 90%);
-    }
+    if !WallpaperUi.photo : CoverLandscape { width: 100%; height: 100%; }
     Image { x: (root.clock-width - self.width)/2; y: root.wide ? 9px : 32px;
         width: 23px; height: self.width; source: @image-url("icons/material/action_lock.svg"); colorize: #bdeddf; }
     date-label := Text {

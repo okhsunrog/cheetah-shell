@@ -286,6 +286,7 @@ impl Session {
                     actions.extend(self.applications.act(command, ui, input, services));
                 }
                 Action::Layout(command) => self.layouts.act(command),
+                Action::Wallpaper(choice) => self.wallpaper.choose(&choice, services),
                 Action::TextSize(percent) => self.text_size.set(percent),
                 Action::CountStorage => self.storage.count(services),
                 Action::Bluetooth(command) => self.bluetooth.act(command),

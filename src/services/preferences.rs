@@ -38,6 +38,8 @@ pub enum Edit {
         installed: Arc<HashSet<String>>,
     },
     Inset(String),
+    /// A number or a path.
+    Wallpaper(String),
     /// A whole list of applications, by the name of its file.
     List(&'static str, BTreeSet<String>),
 }
@@ -155,6 +157,7 @@ fn save(dir: Option<&Path>, edit: Edit) -> Option<Saved> {
         Edit::Display(value) => scalar("display", &value),
         Edit::Notices(setting, value) => scalar(setting.file(), flag(value)),
         Edit::Inset(id) => prepare().and_then(|dir| toggle_inset(dir, &id)),
+        Edit::Wallpaper(choice) => scalar(crate::wallpaper::FILE, &choice),
         Edit::List(name, ids) => {
             let ids: Vec<_> = ids.into_iter().filter(|id| valid_id(id)).collect();
             scalar(name, &ids.join("\n"))

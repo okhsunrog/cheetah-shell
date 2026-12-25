@@ -15,16 +15,18 @@ pub(super) enum Tile {
     Shade,
     Settings,
     Notices,
+    Wallpaper,
 }
 
 impl Tile {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Status,
         Self::Sprites,
         Self::Drawer,
         Self::Shade,
         Self::Settings,
         Self::Notices,
+        Self::Wallpaper,
     ];
 
     fn name(self) -> &'static str {
@@ -35,6 +37,7 @@ impl Tile {
             Self::Shade => "shade",
             Self::Settings => "settings",
             Self::Notices => "notices",
+            Self::Wallpaper => "wallpaper",
         }
     }
 
@@ -48,11 +51,14 @@ impl Tile {
             Self::Shade => rect(a.shade_x, a.shade_y, a.pw, a.ph),
             Self::Settings => rect(a.settings_x, a.settings_y, a.pw, a.settings_height()),
             Self::Notices => a.strip(),
+            Self::Wallpaper => a.photo_place(),
         }
     }
 
     fn source(a: Atlas, src: Rect) -> Self {
-        if src.loc.y >= a.height && src.loc.x >= a.pw {
+        if src.loc.y >= a.height && src.loc.x >= 2 * a.pw {
+            Self::Wallpaper
+        } else if src.loc.y >= a.height && src.loc.x >= a.pw {
             Self::Notices
         } else if src.loc.y >= a.height {
             Self::Settings
@@ -95,7 +101,8 @@ impl Tiles {
             {
                 slot.picture = None;
             }
-            slot.dirty = true;
+            // Its pixels are gone. They come again for another size.
+            slot.dirty |= tile != Tile::Wallpaper;
         }
     }
     pub fn release(&mut self, tile: Tile) {
@@ -179,6 +186,7 @@ impl super::ShellUi {
         for tile in Tile::ALL {
             let slot = &mut self.tiles.0[tile as usize];
             if !keep[tile as usize]
+                && tile != Tile::Wallpaper
                 && let Some(picture) = slot.picture.take()
             {
                 let (w, h) = picture.size();
@@ -261,6 +269,11 @@ impl super::ShellUi {
             if tile == Tile::Settings {
                 self.painted_scroll = self.scroll_px();
             }
+            if tile == Tile::Wallpaper {
+                use slint::ComponentHandle;
+                let state = self.bar.global::<super::WallpaperUi>();
+                state.set_pixels(Default::default());
+            }
             let slot = &mut self.tiles.0[tile as usize];
             slot.paints += 1;
             slot.dirty = false;
@@ -325,6 +338,7 @@ mod tests {
                         rect(0, a.settings_y, a.pw, a.settings_height()),
                     ),
                     (Tile::Notices, a.strip()),
+                    (Tile::Wallpaper, a.photo_place()),
                 ] {
                     assert_eq!(Tile::source(a, src), tile);
                     assert!(tile.bounds(a).contains_rect(src));

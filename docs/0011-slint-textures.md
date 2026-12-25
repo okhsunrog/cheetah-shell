@@ -22,6 +22,7 @@ of these figures and each allocation about 56 % of them.
 | shade | 1440 × 2976 | 16.35 | Quick settings or the wake cover |
 | settings | 1440 × 4620 | 25.38 | Settings including scroll overscan |
 | notices | 1300 × up to 3147 | up to 15.61 | Cards of the shade's list, as many as there are |
+| wallpaper | 1440 × 2976 | 16.35 | A picture of the user's behind Home and the cover, if there is one |
 
 The status strip has a dedicated copy of the top-left region. A clock
 change above a stationary app rasterizes 228,144 target pixels instead of

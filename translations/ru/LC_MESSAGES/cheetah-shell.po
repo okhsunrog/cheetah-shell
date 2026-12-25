@@ -94,9 +94,6 @@ msgstr "Нет сети"
 msgid "Muted"
 msgstr "Без звука"
 
-msgid "In development"
-msgstr "В разработке"
-
 msgid "Display"
 msgstr "Экран"
 
@@ -114,9 +111,6 @@ msgstr "Устройство"
 
 msgid "Auto-rotate, status bar"
 msgstr "Автоповорот, строка состояния"
-
-msgid "Wallpaper & style"
-msgstr "Обои и стиль"
 
 msgid "Used"
 msgstr "Занято"
@@ -159,6 +153,27 @@ msgstr "Самые большие папки"
 
 msgid "Old versions of the system are a part of it. The Nix garbage collector removes them, not this page."
 msgstr "Старые версии системы входят в её размер. Их удаляет сборщик мусора Nix, а не эта страница."
+
+msgid "Wallpaper"
+msgstr "Обои"
+
+msgid "Home and the cover"
+msgstr "Домашний экран и экран блокировки"
+
+msgid "Drawing {}"
+msgstr "Рисунок {}"
+
+msgid "My pictures · loading…"
+msgstr "Мои картинки · загружаем…"
+
+msgid "My pictures"
+msgstr "Мои картинки"
+
+msgid "JPEG, PNG and WebP files from the folder Pictures show up here."
+msgstr "Здесь появятся файлы JPEG, PNG и WebP из папки Pictures."
+
+msgid "Picture {}"
+msgstr "Картинка {}"
 
 msgid "Storage"
 msgstr "Хранилище"

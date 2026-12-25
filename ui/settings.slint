@@ -4,6 +4,7 @@ import { BluetoothUi, BluetoothDevice, BluetoothPower, BluetoothState, Bluetooth
 import { StorageUi } from "storage.slint";
 import { AppsUi, ApplicationRow } from "applications.slint";
 import { KeyboardUi } from "keyboard.slint";
+import { WallpaperUi, Landscape } from "wallpaper.slint";
 import { Palette } from "std-widgets.slint";
 
 export enum NetworkState { connected, saved, open, psk, sae, other }
@@ -16,7 +17,7 @@ export struct NetworkRow {
     known: bool, secured: bool, address: string, speed: int,
 }
 export struct OutputRow { key: string, name: string, active: bool, speakers: bool }
-export enum Section { main, wifi, password, sound, display, battery, charge, pd, cable, health, readings, about, language, colors, night, motion, security, timeout, sleep, android, bluetooth, bluetooth-device, notices, storage, apps, app, keyboard, accessibility }
+export enum Section { main, wifi, password, sound, display, battery, charge, pd, cable, health, readings, about, language, colors, night, motion, security, timeout, sleep, android, bluetooth, bluetooth-device, notices, storage, apps, app, keyboard, accessibility, wallpaper }
 export struct ScreenPrefs {
     profile: int, kelvin: int, saturation: int, correction: int,
     night: int, start: int, end: int, warmth: int,
@@ -278,9 +279,6 @@ component Row inherits Rectangle {
 component Label inherits Text {
     color: #a9dcd3; font-size: 14px; font-weight: 550;
     height: 42px; vertical-alignment: center;
-}
-component Pending inherits Row {
-    interactive: false; subtitle: @tr("In development"); accent: #a8b8c5;
 }
 
 component Level inherits Rectangle {
@@ -765,6 +763,43 @@ component ApplicationPanel inherits VerticalLayout {
     Hint { text: root.app.android ? @tr("Android applications are removed in Android's own settings.") : @tr("It belongs to the configuration of the system, so it cannot be removed here."); }
 }
 
+component WallpaperTile inherits Rectangle {
+    in property <string> choice;
+    in property <string> label;
+    in property <int> index;
+    in property <length> across;
+    in property <length> tall;
+    private property <bool> chosen: WallpaperUi.chosen == root.choice;
+    x: mod(root.index, 3) * (root.across + 8px); y: floor(root.index / 3) * (root.tall + 8px);
+    width: root.across; height: root.tall; border-radius: 14px; clip: true;
+    accessible-role: button; accessible-label: root.label;
+    accessible-action-default => { WallpaperUi.choose(root.choice); }
+    @children
+    if root.chosen : Rectangle { border-width: 4px; border-color: #9ce5d2; border-radius: 14px; }
+    TouchArea { clicked => { WallpaperUi.choose(root.choice); } }
+}
+component WallpaperPanel inherits VerticalLayout {
+    private property <length> across: (root.width - 16px) / 3;
+    private property <length> tall: min(root.across * 1.6, 190px);
+    spacing: 5px;
+    Rectangle {
+        height: 2 * root.tall + 8px;
+        for i in WallpaperUi.palettes.length : WallpaperTile {
+            choice: i; index: i; across: root.across; tall: root.tall; label: @tr("Drawing {}", i + 1);
+            // Its lines keep their proportions, so it is cut and not stretched.
+            Landscape { width: max(root.across, root.tall); height: self.width; y: root.tall - self.height; drawn: i; }
+        }
+    }
+    Label { text: WallpaperUi.looking ? @tr("My pictures · loading…") : @tr("My pictures"); }
+    if WallpaperUi.none : Hint { text: @tr("JPEG, PNG and WebP files from the folder Pictures show up here."); }
+    Rectangle {
+        height: ceil(WallpaperUi.photos.length / 3) * (root.tall + 8px);
+        for photo[i] in WallpaperUi.photos : WallpaperTile {
+            choice: photo.path; index: i; across: root.across; tall: root.tall; label: @tr("Picture {}", i + 1);
+            Image { width: 100%; height: 100%; source: photo.preview; image-fit: cover; }
+        }
+    }
+}
 component KeyButton inherits Rectangle {
     in property <image> glyph;
     in property <string> label;
@@ -874,6 +909,7 @@ export component SettingsPage inherits Rectangle {
         root.page == Section.apps ? @tr("Apps") :
         root.page == Section.app ? AppsUi.selected.title :
         root.page == Section.keyboard ? @tr("Keyboard") :
+        root.page == Section.wallpaper ? @tr("Wallpaper") :
         root.page == Section.accessibility ? @tr("Accessibility") :
         root.page == Section.notices ? @tr("Notifications") :
         root.page == Section.timeout ? @tr("Screen timeout") :
@@ -923,7 +959,7 @@ export component SettingsPage inherits Rectangle {
                 Label { text: @tr("Device"); }
                 Row { title: @tr("Display"); subtitle: @tr("Auto-rotate, status bar"); glyph: @image-url("icons/material/device_brightness_medium.svg"); accent: #ffc294; clicked => {Preferences.section = Section.display;} }
                 Row { title: @tr("Battery"); subtitle: root.battery; glyph: @image-url("icons/material/device_battery_full.svg"); clicked => {Preferences.section = Section.battery;} }
-                Pending { title: @tr("Wallpaper & style"); glyph: @image-url("icons/material/image_palette.svg"); accent: #ffc294; }
+                Row { title: @tr("Wallpaper"); subtitle: @tr("Home and the cover"); glyph: @image-url("icons/material/image_palette.svg"); accent: #ffc294; clicked => {Preferences.section = Section.wallpaper;} }
                 Row { title: @tr("Storage"); subtitle: StorageUi.free == "" ? "" : @tr("{} free", StorageUi.free); accent: #a8b8c5;
                     glyph: @image-url("icons/material/device_storage.svg"); clicked => {Preferences.section = Section.storage;} }
                 Label { text: @tr("System"); }
@@ -1081,6 +1117,7 @@ export component SettingsPage inherits Rectangle {
             }
             if root.page == Section.app : ApplicationPanel {}
             if root.page == Section.keyboard : KeyboardPanel {}
+            if root.page == Section.wallpaper : WallpaperPanel {}
             if root.page == Section.accessibility : VerticalLayout {
                 spacing: 5px;
                 if Preferences.text-size > 0 : Level { label: @tr("Text size in apps"); low: 80; high: 160; step: 5; amount: Preferences.text-size; apply(v) => { Preferences.set-text-size(v); } }

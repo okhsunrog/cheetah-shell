@@ -18,7 +18,7 @@ pub(super) struct Effects {
     opening_program: GlesTexProgram,
     blur_program: GlesTexProgram,
     card_program: GlesTexProgram,
-    backdrop: Option<((i32, i32), GlesTexture)>,
+    backdrop: Option<((i32, i32, u32), GlesTexture)>,
     samples: GlesTexture,
 }
 
@@ -69,10 +69,11 @@ impl Effects {
         &mut self,
         renderer: &mut GlesRenderer,
         ui: &dyn Textures,
-        area: Rect,
+        plan: &crate::scene::Plan,
         src: Rect,
     ) -> Result<()> {
-        let key = (area.size.w, area.size.h);
+        let area = plan.panel.app;
+        let key = (area.size.w, area.size.h, plan.wallpaper);
         if self.backdrop.as_ref().is_some_and(|(k, _)| *k == key) {
             return Ok(());
         }
@@ -136,7 +137,7 @@ impl Effects {
         transform: Transform,
     ) -> Result<Option<Rect>> {
         if let Some(src) = plan.backdrop {
-            self.prepare_backdrop(renderer, textures, plan.panel.app, src)?;
+            self.prepare_backdrop(renderer, textures, plan, src)?;
         }
         let sample = plan
             .steps

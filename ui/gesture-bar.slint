@@ -9,6 +9,8 @@ export {KeyboardUi, KeyboardLayout} from "keyboard.slint";
 export {AppsUi, ApplicationRow} from "applications.slint";
 export {StorageUi, StoragePart, StorageFolder, StorageKind} from "storage.slint";
 import {BluetoothUi} from "bluetooth.slint";
+import {Landscape, WallpaperUi} from "wallpaper.slint";
+export {WallpaperUi, WallpaperPhoto} from "wallpaper.slint";
 export {BluetoothUi, BluetoothDevice, BluetoothPower, BluetoothKind, BluetoothState, BluetoothAsk, BluetoothFault, BluetoothQuestion} from "bluetooth.slint";
 import {MediaUi} from "media.slint";
 export {MediaUi, MediaView, MediaProgress, MediaPlace, MediaKey} from "media.slint";
@@ -234,24 +236,11 @@ export component GestureBar inherits Window {
     in property <length> shelf-height;
     callback expand();
     // Sprites for the home workspace; the wallpaper scales independently of text.
-    Rectangle {
-        x: max(root.page-w, 240px); y: 0; width: 286px; height: 292px; clip: true;
-        background: @linear-gradient(145deg, #19363a 0%, #38685a 67%, #538375 100%);
-        Path {
-            viewbox-width: 286; viewbox-height: 292;
-            commands: "M -3 83 C 75 110 67 178 168 189 S 246 176 289 158 L 289 295 L -3 295 Z";
-            fill: @linear-gradient(143deg, #88aa85 0%, #447d70 40%, #255251 100%);
-        }
-        Path {
-            viewbox-width: 286; viewbox-height: 292;
-            commands: "M -3 173 C 55 142 99 147 142 179 S 227 260 289 202 L 289 295 L -3 295 Z";
-            fill: @linear-gradient(122deg, #315c65 0%, #427573 48%, #487669 100%);
-        }
-        Path {
-            viewbox-width: 286; viewbox-height: 292;
-            commands: "M -3 226 C 60 244 117 242 174 207 S 242 166 289 173 L 289 295 L -3 295 Z";
-            fill: @linear-gradient(118deg, #162e3e 0%, #294e5b 63%, #355b61 100%);
-        }
+    Landscape { x: max(root.page-w, 240px); y: 0; width: 286px; height: 292px; drawn: WallpaperUi.drawn; }
+    // Alone in a texture of the size of the page, right of all others.
+    if WallpaperUi.pixels.width > 0 : Image {
+        x: 2 * root.page-w; y: WallpaperUi.pixels-y; width: root.page-w; height: root.page-h;
+        source: WallpaperUi.pixels; image-fit: fill;
     }
     Rectangle {
         x: 0; y: 96px; width: root.page-w; height: 112px;
