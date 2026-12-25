@@ -44,6 +44,11 @@ in {
       default = null;
       description = "Another operating system on the same phone, for a page in Settings.";
     };
+    fingerSocket = lib.mkOption {
+      type = lib.types.nullOr lib.types.path;
+      default = null;
+      description = "Socket of the service that looks for a finger on the lock screen (docs/0028-finger.md). Needs a PIN.";
+    };
     layerClients = lib.mkOption {
       type = lib.types.listOf lib.types.path;
       default = [];
@@ -80,6 +85,7 @@ in {
         CHEETAH_RESTORE_TASKS = if cfg.restoreTasks then "1" else "0";
         CHEETAH_LOCKER = lib.mkIf (cfg.locker != null) (toString cfg.locker);
         CHEETAH_PIN_SOCKET = lib.mkIf (cfg.pinSocket != null) (toString cfg.pinSocket);
+        CHEETAH_FINGER_SOCKET = lib.mkIf (cfg.fingerSocket != null) (toString cfg.fingerSocket);
         CHEETAH_OTHER_SYSTEM = lib.mkIf (cfg.otherSystem != null) "${cfg.otherSystem.service} ${cfg.otherSystem.name}";
         CHEETAH_LAYER_CLIENTS = lib.mkIf (cfg.layerClients != []) (lib.concatMapStringsSep ":" toString cfg.layerClients);
         XDG_SESSION_TYPE = "wayland";

@@ -157,6 +157,7 @@ impl Compositor {
             self.shell.cover();
         }
         self.update_pin();
+        self.update_finger();
         self.update_power();
         self.sync_layer_focus();
         let now = self.shell.motion_time(Instant::now());
@@ -176,7 +177,7 @@ impl Compositor {
         self.server.clear_focus();
     }
     fn update_pin(&mut self) {
-        use crate::pin::{Known, Outcome};
+        use crate::pin::{Change, Known, Outcome};
         let now = Instant::now();
         if let Some(socket) = self.shell.pin.socket() {
             let services = &self.services;
@@ -184,9 +185,19 @@ impl Compositor {
                 .shell
                 .pin
                 .update(now, |request| crate::pin::ask(services, socket, request));
-            // The display may have gone dark while the chip was asked.
-            if outcome == Outcome::Open && !self.shell.dark() {
-                self.shell.open();
+            match outcome {
+                Outcome::Nothing => {}
+                // The display may have gone dark while the chip was asked.
+                Outcome::Open if self.shell.dark() => {}
+                Outcome::Open => self.shell.open(),
+                Outcome::Proved(change) => {
+                    let pin = self.shell.pin.take_proof();
+                    match change {
+                        Change::AddFinger => self.shell.finger.add(pin),
+                        Change::ForgetFinger(id) => self.shell.finger.forget(id, pin),
+                        Change::Set | Change::Remove => {}
+                    }
+                }
             }
         }
         let prefs = self.bar.bar.global::<shell_ui::Preferences>();
@@ -206,6 +217,57 @@ impl Compositor {
         if self.pin_shown != shown {
             self.pin_shown = shown;
             self.bar.show_pin(view);
+            self.scheduler.request(Reason::Shell);
+        }
+    }
+    fn update_finger(&mut self) {
+        use crate::finger::{Known, start};
+        use shell_ui::{FingerState, Preferences, Section};
+        let Some(socket) = self.shell.finger.socket() else {
+            return;
+        };
+        let look = self.shell.looks_for_finger();
+        let services = &self.services;
+        let opened = self
+            .shell
+            .finger
+            .update(look, |request| start(services, socket, request));
+        if opened && look {
+            self.shell.open();
+        }
+        let prefs = self.bar.bar.global::<Preferences>();
+        let looking = self.shell.settings_active()
+            && matches!(prefs.get_section(), Section::Security | Section::Fingers);
+        if looking && !std::mem::replace(&mut self.session.fingers_asked, true) {
+            self.shell.finger.refresh();
+        } else if !looking {
+            self.session.fingers_asked = false;
+        }
+        let state = match self.shell.finger.known() {
+            Known::Missing => FingerState::Missing,
+            Known::Broken => FingerState::Broken,
+            Known::Ready => FingerState::Ready,
+        };
+        let ids = self.shell.finger.fingers();
+        let listed = prefs.get_fingers();
+        if prefs.get_finger_state() != state || !slint::Model::iter(&listed).eq(ids.iter().copied())
+        {
+            prefs.set_finger_state(state);
+            prefs.set_fingers(slint::ModelRc::new(slint::VecModel::from(ids.to_vec())));
+            self.bar.invalidate_settings();
+            self.scheduler.request(Reason::Shell);
+        }
+        // On the page of the cover, wherever the phone is turned.
+        let view = self.shell.finger.view();
+        let panel = self.output.panel(self.session.beside_camera);
+        let glass = crate::panel::Glass::new(panel.output_size, panel.rotation);
+        let [x, y, r] = view.at;
+        let mut at = glass.project(x - r, y - r, x + r, y + r);
+        at.loc -= panel.app.loc;
+        let shown = Some((view, at, panel.pixels_per_logical));
+        if self.finger_shown != shown {
+            self.finger_shown = shown;
+            self.bar.show_finger(view, at, panel.pixels_per_logical);
             self.scheduler.request(Reason::Shell);
         }
     }

@@ -60,6 +60,7 @@ pub struct Compositor {
     shutdown: crate::power_menu::Shutdown,
     /// What the cover shows of it, and the page size that was painted for.
     pin_shown: (crate::pin::View, (i32, i32)),
+    finger_shown: Option<(crate::finger::View, crate::panel::Rect, f64)>,
     locker: Option<locker::Locker>,
     #[cfg(feature = "phone")]
     feedback: Option<haptics::Haptics>,
@@ -256,6 +257,7 @@ impl Compositor {
         let mut shell = ShellState::new(wake_screen);
         if !playground || test_mode {
             shell.pin = crate::pin::Pin::load();
+            shell.finger = crate::finger::Finger::load();
             if shell.pin.required() {
                 shell.cover();
             }
@@ -322,6 +324,7 @@ impl Compositor {
             accelerometer,
             shutdown: Default::default(),
             pin_shown: Default::default(),
+            finger_shown: None,
             #[cfg(feature = "phone")]
             feedback,
             start,

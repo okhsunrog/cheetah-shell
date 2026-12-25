@@ -24,6 +24,8 @@ pub struct Session {
     power: crate::battery::Controller,
     android: crate::android::Controller,
     other_system: crate::other_system::Controller,
+    /// The service has been asked for its fingers since the page opened.
+    pub fingers_asked: bool,
     storage: crate::storage::Controller,
     pub applications: crate::applications::Controller,
     layouts: crate::layouts::Controller,

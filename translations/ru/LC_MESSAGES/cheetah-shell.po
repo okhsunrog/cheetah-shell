@@ -1428,3 +1428,63 @@ msgstr "Вернуться просто: следующая перезагруз
 
 msgid "The switch was refused. Nothing has changed."
 msgstr "Переключиться не удалось, всё осталось как было."
+
+msgid "New finger"
+msgstr "Новый палец"
+
+msgid "Starting the sensor…"
+msgstr "Включаю датчик…"
+
+msgid "Once more: flatter, and a little longer"
+msgstr "Ещё раз: ровнее и чуть дольше"
+
+msgid "Touch the mark and lift the finger, about twenty times. Move it a little each time."
+msgstr "Прикладывайте палец к метке и отпускайте, около двадцати раз. Каждый раз немного сдвигайте."
+
+msgid "Lift the finger and touch again"
+msgstr "Отпустите палец и приложите снова"
+
+msgid "Swipe up to cancel"
+msgstr "Проведите вверх, чтобы отменить"
+
+msgid "Fingerprint sensor"
+msgstr "Датчик отпечатка"
+
+msgid "Too many tries. Swipe up for the PIN"
+msgstr "Слишком много попыток. Проведите вверх и введите PIN"
+
+msgid "Time for the PIN again. Swipe up"
+msgstr "Пора ввести PIN. Проведите вверх"
+
+msgid "Fingerprints"
+msgstr "Отпечатки пальцев"
+
+msgid "The sensor does not work now"
+msgstr "Датчик сейчас не работает"
+
+msgid "Set a PIN first"
+msgstr "Сначала задайте PIN"
+
+msgid "None yet"
+msgstr "Пока ни одного"
+
+msgid "Known: {}"
+msgstr "Записано: {}"
+
+msgid "Finger {}"
+msgstr "Палец {}"
+
+msgid "Tap to delete it, with the PIN"
+msgstr "Нажмите, чтобы удалить. Понадобится PIN"
+
+msgid "Add a finger"
+msgstr "Добавить палец"
+
+msgid "With the PIN, then about twenty touches"
+msgstr "Понадобятся PIN и около двадцати касаний"
+
+msgid "A finger opens the lock screen. After a restart, after four wrong fingers and every three days the PIN comes first."
+msgstr "Палец снимает блокировку экрана. После перезагрузки, после четырёх чужих касаний и раз в три дня сначала нужен PIN."
+
+msgid "The pictures of your fingers stay in the secure part of the processor. The system only learns whether one was right."
+msgstr "Снимки пальцев не покидают защищённую часть процессора. Система узнаёт только, подошёл палец или нет."

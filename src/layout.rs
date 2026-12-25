@@ -186,7 +186,7 @@ impl ShellFrame {
             .filter(|_| s.pin.open())
             .map(|dst| crate::pin::Grid::new(dst, (a.pw, a.ph), a.scale));
         let media = cover
-            .filter(|_| !s.pin.open())
+            .filter(|_| !s.pin.open() && !s.finger.adding())
             .and_then(|dst| crate::media::Buttons::new(&s.media, dst, (a.pw, a.ph), a.scale));
         let layers = crate::system::Stack::sample(s, app, work, a.scale);
         let mut settings = None;

@@ -16,9 +16,10 @@ mod dqe;
 #[cfg(feature = "phone")]
 mod editor;
 mod file_url;
+#[cfg(feature = "phone")]
+mod finger;
 mod focus;
 mod gesture;
-#[cfg(feature = "phone")]
 mod haptics;
 mod idle;
 #[cfg(feature = "phone")]

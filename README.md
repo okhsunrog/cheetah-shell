@@ -5,6 +5,7 @@ A Smithay compositor for the Pixel 7 Pro. The native session drives the DSI pane
 [Scene policy and ownership](docs/0020-scene-policy.md) maps each decision to its writer, the displayed frame and the checks a new layer needs.
 [Application lifecycle](docs/0021-application-lifecycle.md) covers foreground and background windows, pressure handling and manual reopening.
 [Android windows](docs/0024-android-windows.md) says what the shell does for the applications of droidloom.
+[Fingerprints](docs/0028-finger.md) covers the finger on the lock screen and the service it needs.
 [Media](docs/0026-media.md) covers the card of the player, the keys of a headset and screenshots.
 [Architecture decision](docs/0005-shell-boundaries.md) — Smithay and the built-in Slint UI share one process. The compositor owns Overview, including card headers and menus. Blocking service calls run outside the frame loop.
 [Compositor rework and acceptance](docs/0014-compositor-completion.md) tracks the integration checks and the separate on-device checklist.

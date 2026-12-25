@@ -56,6 +56,58 @@ pub struct Panel {
     pub camera: Rect,
 }
 
+/// From the pixels of the upright panel, 1440 × 3120, to those of the output.
+pub struct Glass {
+    rotation: Rotation,
+    scale: f64,
+    origin: (f64, f64),
+}
+
+impl Glass {
+    pub fn new(size: Size<i32, Physical>, rotation: Rotation) -> Self {
+        let (w, h) = (f64::from(size.w), f64::from(size.h));
+        let (native_w, native_h) = match rotation {
+            Rotation::Right | Rotation::Left => (3120., 1440.),
+            Rotation::Upright | Rotation::Down => (1440., 3120.),
+        };
+        let scale = (w / native_w).min(h / native_h);
+        let (x, y) = (w - native_w * scale, h - native_h * scale);
+        let origin = match rotation {
+            Rotation::Upright => (x / 2., 0.),
+            Rotation::Right => (x, y / 2.),
+            Rotation::Down => (x / 2., y),
+            Rotation::Left => (0., y / 2.),
+        };
+        Self {
+            rotation,
+            scale,
+            origin,
+        }
+    }
+
+    /// Left, top, right and bottom of something on the glass. Rounds outwards,
+    /// so that fractional scaling cannot expose a glyph.
+    pub fn project(&self, x: i32, y: i32, r: i32, b: i32) -> Rect {
+        let (x, y, r, b) = match self.rotation {
+            Rotation::Upright => (x, y, r, b),
+            Rotation::Right => (3120 - b, x, 3120 - y, r),
+            Rotation::Down => (1440 - r, 3120 - b, 1440 - x, 3120 - y),
+            Rotation::Left => (y, 1440 - r, b, 1440 - x),
+        };
+        let place = |origin: f64, v: i32| origin + f64::from(v) * self.scale;
+        let (l, t) = (
+            place(self.origin.0, x).floor() as i32,
+            place(self.origin.1, y).floor() as i32,
+        );
+        rect(
+            l,
+            t,
+            place(self.origin.0, r).ceil() as i32 - l,
+            place(self.origin.1, b).ceil() as i32 - t,
+        )
+    }
+}
+
 impl Panel {
     /// The bell, do not disturb and VPN follow the clock, or stand below it.
     /// Returns their place in the texture in dp, and on the output.
@@ -143,43 +195,10 @@ impl Panel {
         beside_camera: bool,
         density: f64,
     ) -> Self {
-        let (w, h) = (size.w, size.h);
         let landscape = matches!(rotation, Rotation::Right | Rotation::Left);
-        let (native_w, native_h) = if landscape {
-            (3120., 1440.)
-        } else {
-            (1440., 3120.)
-        };
-        let (sx, sy) = (w as f64 / native_w, h as f64 / native_h);
-        let scale = sx.min(sy);
-        let extra_x = w as f64 - native_w * scale;
-        let extra_y = h as f64 - native_h * scale;
-        let (ox, oy) = match rotation {
-            Rotation::Upright => (extra_x / 2., 0.),
-            Rotation::Right => (extra_x, extra_y / 2.),
-            Rotation::Down => (extra_x / 2., extra_y),
-            Rotation::Left => (0., extra_y / 2.),
-        };
-        // Pixel 7 Pro stock framework overlay, measured in native panel pixels.
-        // Round exclusions outwards so fractional scaling cannot expose a glyph.
-        let project = |x: i32, y: i32, r: i32, b: i32| {
-            let (x, y, r, b) = match rotation {
-                Rotation::Upright => (x, y, r, b),
-                Rotation::Right => (3120 - b, x, 3120 - y, r),
-                Rotation::Down => (1440 - r, 3120 - b, 1440 - x, 3120 - y),
-                Rotation::Left => (y, 1440 - r, b, 1440 - x),
-            };
-            let (l, t) = (
-                (ox + x as f64 * scale).floor() as i32,
-                (oy + y as f64 * scale).floor() as i32,
-            );
-            rect(
-                l,
-                t,
-                (ox + r as f64 * scale).ceil() as i32 - l,
-                (oy + b as f64 * scale).ceil() as i32 - t,
-            )
-        };
+        let glass = Glass::new(size, rotation);
+        let (scale, h, w) = (glass.scale, size.h, size.w);
+        let project = |x, y, r, b| glass.project(x, y, r, b);
         let camera = project(677, 29, 763, 115);
         let safe = project(653, 0, 798, 144);
         let density = density * scale;

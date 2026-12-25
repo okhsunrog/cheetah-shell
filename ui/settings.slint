@@ -10,6 +10,7 @@ import { Palette } from "std-widgets.slint";
 export enum NetworkState { connected, saved, open, psk, sae, other }
 export enum WifiNotice { none, scanning, missing, connecting, failed, unavailable, password, refused, address, unchanged }
 // The other system on the phone: nothing asked, on the way there, refused.
+export enum FingerState { missing, broken, ready }
 export enum OtherStep { ready, restarting, failed }
 export enum AndroidState { missing, stopped, starting, running, stopping, failed }
 export enum PinState { missing, off, on, unknown }
@@ -19,7 +20,7 @@ export struct NetworkRow {
     known: bool, secured: bool, address: string, speed: int,
 }
 export struct OutputRow { key: string, name: string, active: bool, speakers: bool }
-export enum Section { main, wifi, password, sound, display, battery, charge, pd, cable, health, readings, about, language, colors, night, motion, security, timeout, sleep, android, bluetooth, bluetooth-device, notices, other-system, storage, apps, app, keyboard, accessibility, wallpaper }
+export enum Section { main, wifi, password, sound, display, battery, charge, pd, cable, health, readings, about, language, colors, night, motion, security, timeout, sleep, android, bluetooth, bluetooth-device, notices, other-system, fingers, storage, apps, app, keyboard, accessibility, wallpaper }
 export struct ScreenPrefs {
     profile: int, kelvin: int, saturation: int, correction: int,
     night: int, start: int, end: int, warmth: int,
@@ -138,6 +139,11 @@ export global Preferences {
     callback change-pin();
     callback remove-pin();
     in-out property <AndroidState> android;
+    in-out property <FingerState> finger-state;
+    // The sensor's own numbers
+    in-out property <[int]> fingers;
+    callback add-finger();
+    callback forget-finger(int);
     in-out property <string> other-system;
     in-out property <OtherStep> other-step;
     callback restart-other();
@@ -230,6 +236,8 @@ export global Preferences {
             self.section = Section.display;
         } else if self.section == Section.password {
             self.section = Section.wifi;
+        } else if self.section == Section.fingers {
+            self.section = Section.security;
         } else if self.section == Section.app {
             self.section = Section.apps;
         } else if self.section == Section.bluetooth-device {
@@ -911,6 +919,7 @@ export component SettingsPage inherits Rectangle {
         root.page == Section.security ? @tr("Security") :
         root.page == Section.android ? "Android" :
         root.page == Section.other-system ? @tr("Other system") :
+        root.page == Section.fingers ? @tr("Fingerprints") :
         root.page == Section.storage ? @tr("Storage") :
         root.page == Section.apps ? @tr("Apps") :
         root.page == Section.app ? AppsUi.selected.title :
@@ -1134,6 +1143,13 @@ export component SettingsPage inherits Rectangle {
                 Row { title: @tr("Color correction"); subtitle: Preferences.screen.correction == 0 ? @tr("Off") : @tr("On");
                     clicked => { Preferences.section = Section.colors; } }
             }
+            if root.page == Section.fingers : VerticalLayout {
+                spacing: 5px;
+                for id[i] in Preferences.fingers : Row { title: @tr("Finger {}", i + 1); subtitle: @tr("Tap to delete it, with the PIN"); arrow: false; clicked => { Preferences.forget-finger(id); } }
+                if Preferences.fingers.length < 5 : Row { title: @tr("Add a finger"); subtitle: @tr("With the PIN, then about twenty touches"); clicked => { Preferences.add-finger(); } }
+                Hint { text: @tr("A finger opens the lock screen. After a restart, after four wrong fingers and every three days the PIN comes first."); }
+                Hint { text: @tr("The pictures of your fingers stay in the secure part of the processor. The system only learns whether one was right."); }
+            }
             if root.page == Section.other-system : VerticalLayout {
                 spacing: 12px;
                 Hint { text: @tr("{} is installed on this phone beside this system. Running applications will close.", Preferences.other-system); }
@@ -1170,6 +1186,12 @@ export component SettingsPage inherits Rectangle {
                     clicked => { if Preferences.pin == PinState.on { Preferences.remove-pin(); } else { Preferences.change-pin(); } }
                 }
                 if Preferences.pin == PinState.on : Row { title: @tr("Change PIN"); clicked => { Preferences.change-pin(); } }
+                if Preferences.finger-state != FingerState.missing : Row {
+                    title: @tr("Fingerprints"); interactive: Preferences.pin == PinState.on && Preferences.finger-state == FingerState.ready;
+                    subtitle: Preferences.finger-state == FingerState.broken ? @tr("The sensor does not work now") : Preferences.pin != PinState.on ? @tr("Set a PIN first") :
+                        Preferences.fingers.length == 0 ? @tr("None yet") : @tr("Known: {}", Preferences.fingers.length);
+                    clicked => { Preferences.section = Section.fingers; }
+                }
                 if Preferences.pin != PinState.on : Row {
                     title: @tr("Swipe to unlock");
                     subtitle: Preferences.wake-screen ? @tr("On startup and wake") : @tr("Open session directly");

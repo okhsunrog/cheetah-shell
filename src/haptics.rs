@@ -99,6 +99,7 @@ pub struct Haptics {
     back_pulses: u64,
     keyboard_holds: u64,
     pin: (u64, u64),
+    finger: (u64, u64),
     /// Since when there is no charger.
     unplugged: Option<Instant>,
 }
@@ -177,6 +178,7 @@ impl Haptics {
             back_pulses: 0,
             keyboard_holds: 0,
             pin: (0, 0),
+            finger: (0, 0),
             unplugged: None,
         })
     }
@@ -204,15 +206,16 @@ impl Haptics {
             self.play(Pulse::Overview);
         } else if back != self.back_pulses && !input.dark() && !input.lock.held() {
             self.play(Pulse::Back);
-        } else if input.pin.refusals != self.pin.1 {
+        } else if input.pin.refusals != self.pin.1 || input.finger.refusals != self.finger.1 {
             self.play(Pulse::Refusal);
-        } else if input.pin.keys != self.pin.0 {
+        } else if input.pin.keys != self.pin.0 || input.finger.rights != self.finger.0 {
             self.play(Pulse::Key);
         } else if input.plugged && self.unplugged.is_some_and(|t| t.elapsed() > RECONNECT) {
             self.play(Pulse::Charger);
         }
         self.unplugged = (!input.plugged).then(|| self.unplugged.unwrap_or_else(Instant::now));
         self.pin = (input.pin.keys, input.pin.refusals);
+        self.finger = (input.finger.rights, input.finger.refusals);
         self.back_pulses = back;
         self.keyboard_holds = holds;
         self.paused = paused;

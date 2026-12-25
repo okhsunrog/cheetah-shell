@@ -417,6 +417,8 @@ pub fn render_bar(
     setting!(on_restart_other() => Action::OtherSystem);
     setting!(on_android_run(on) => Action::Android(crate::android::Request::Run(on)));
     setting!(on_android_start_with_phone(on) => Action::Android(crate::android::Request::AtStart(on)));
+    setting!(on_add_finger() => Action::ScreenLock(crate::pin::Change::AddFinger));
+    setting!(on_forget_finger(id) => Action::ScreenLock(crate::pin::Change::ForgetFinger(id)));
     setting!(on_remove_pin() => Action::ScreenLock(crate::pin::Change::Remove));
     setting!(on_show() => Action::Settings);
     setting!(on_leave() => Action::LeaveSettings);
@@ -855,6 +857,32 @@ impl ShellUi {
             time: format!("{}:{:02}", view.seconds / 60, view.seconds % 60).into(),
             typed: view.typed as i32,
             pressed: view.pressed.map_or(-1, |i| i as i32),
+        });
+        self.tiles.invalidate(&[Tile::Shade]);
+    }
+    /// The mark on the sensor, and the page of a new finger. `at` is the
+    /// sensor on the cover's page, in pixels.
+    pub fn show_finger(&mut self, view: crate::finger::View, at: crate::panel::Rect, scale: f64) {
+        use crate::finger::{Mark, Why};
+        let dp = |px: i32| (f64::from(px) / scale) as f32;
+        self.bar.global::<SystemUi>().set_finger(FingerView {
+            mark: match view.mark {
+                Mark::None => FingerMark::None,
+                Mark::Waits => FingerMark::Waits,
+                Mark::Sees => FingerMark::Sees,
+                Mark::Again => FingerMark::Again,
+                Mark::No => FingerMark::No,
+            },
+            left: dp(at.loc.x),
+            top: dp(at.loc.y),
+            size: dp(at.size.w),
+            adding: view.adding.is_some(),
+            done: view
+                .adding
+                .filter(|a| a.of > 0)
+                .map_or(0., |a| 1. - a.left as f32 / a.of as f32),
+            tired: view.why == Some(Why::Tired),
+            old: view.why == Some(Why::Old),
         });
         self.tiles.invalidate(&[Tile::Shade]);
     }

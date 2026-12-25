@@ -78,6 +78,7 @@ pub struct ShellState {
     pub lock_requested: bool,
     pub unlock_requested: bool,
     pub pin: crate::pin::Pin,
+    pub finger: crate::finger::Finger,
     pub wake_screen: bool,
     screen: Screen,
     /// The display went dark by itself, and until this boot time it comes
@@ -147,6 +148,7 @@ impl ShellState {
             lock_requested: false,
             unlock_requested: false,
             pin: Default::default(),
+            finger: Default::default(),
             wake_screen,
             screen: if wake_screen {
                 Screen::Cover
@@ -224,13 +226,13 @@ impl ShellState {
                     require_swipe: true
                 }
         ) || self.glance.is_some()
-            || (self.screen == Screen::Workspace && self.pin.changing())
+            || (self.screen == Screen::Workspace && (self.pin.changing() || self.finger.adding()))
     }
 
     /// Whether a card with the media player is on the screen: on the shade, or
     /// on the cover without the keys of the PIN.
     pub fn shows_media(&self) -> bool {
-        let covered = self.covered() && !self.pin.open();
+        let covered = self.covered() && !self.pin.open() && !self.finger.adding();
         let shade = self.policy().view().is_some() && self.shade.position > 0.;
         !self.dark() && !self.lock.held() && (covered || shade)
     }
@@ -238,12 +240,24 @@ impl ShellState {
     /// The swipe. With a PIN it only brings the keys.
     pub fn uncover(&mut self) {
         self.stay();
-        if self.screen != Screen::Cover || self.lock.held() {
+        if self.finger.adding() {
+            self.finger.close();
+        } else if self.screen != Screen::Cover || self.lock.held() {
         } else if self.pin.required() {
             self.pin.show();
         } else {
             self.screen = Screen::Workspace;
         }
+    }
+
+    /// Whether a finger could open what is on the display now.
+    pub fn looks_for_finger(&self) -> bool {
+        (self.screen == Screen::Cover || self.glancing())
+            && !self.dark()
+            && !self.lock.held()
+            && !self.pin.open()
+            && self.pin.known() == crate::pin::Known::On
+            && self.overlays.power.is_none()
     }
 
     /// The PIN was right, or whoever may open the session asks for it.
@@ -265,6 +279,7 @@ impl ShellState {
     /// a PIN or a wake screen there is nothing to close it with.
     pub fn cover(&mut self) {
         if self.wake_screen || self.pin.required() {
+            self.finger.close();
             self.pin.close();
             self.returns_until = None;
             self.screen = match self.screen {
@@ -338,6 +353,7 @@ impl ShellState {
         }
         self.returns_until = None;
         self.dimmed = false;
+        self.finger.close();
         self.pin.close();
         self.pin.refresh();
         self.screen = match self.screen {
@@ -579,6 +595,27 @@ mod tests {
         assert!(s.dark() && s.covered() && s.overlays.power.is_none());
     }
 
+    #[test]
+    fn a_finger_is_looked_for_on_a_lit_cover_without_keys() {
+        let now = Instant::now();
+        let mut s = working();
+        assert!(!s.looks_for_finger());
+        s.switch(Switch::Key, now, Duration::ZERO);
+        assert!(s.dark() && !s.looks_for_finger());
+        s.switch(Switch::Key, now, Duration::ZERO);
+        assert!(s.at_cover() && s.looks_for_finger());
+        // The 8 lies on the sensor.
+        s.uncover();
+        assert!(s.pin.open() && !s.looks_for_finger());
+        s.pin.close();
+        s.show_power_menu(now);
+        assert!(!s.looks_for_finger());
+        s.close_power_menu();
+        assert!(s.looks_for_finger());
+        s.pin = crate::pin::tests::with_pin(crate::pin::Known::Unknown);
+        assert!(!s.looks_for_finger());
+    }
+
     #[derive(Clone, Copy, Debug)]
     enum Op {
         Wait(u64),
@@ -626,6 +663,7 @@ mod tests {
                     Op::Key => key = true,
                     Op::Swipe => s.uncover(),
                 }
+                proptest::prop_assert!(!s.looks_for_finger() || (lit && s.covered()));
                 s.close_late(boot);
                 if allowed.is_some_and(|until| boot >= until) {
                     allowed = None;

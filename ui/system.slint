@@ -21,7 +21,14 @@ export struct PadView {
 }
 // An application on the cover and how many notifications it has.
 export struct CoverApp { name: string, icon: image, has-icon: bool, count: int }
+// The fingerprint sensor under the panel. Its place is in dp of the cover's page.
+export enum FingerMark { none, waits, sees, again, no }
+export struct FingerView {
+    mark: FingerMark, left: float, top: float, size: float,
+    adding: bool, done: float, tired: bool, old: bool,
+}
 export global SystemUi {
+    in property <FingerView> finger;
     in property <PadView> pad;
     in property <bool> covered;
     in property <bool> quiet;
@@ -90,6 +97,34 @@ component Pad inherits Rectangle {
     }
 }
 
+// A new finger: how far it is, above the sensor.
+component FingerPage inherits Rectangle {
+    property <FingerView> f: SystemUi.finger;
+    property <bool> wide: self.width > self.height;
+    property <length> middle: root.wide ? root.width / 2 : root.width / 2;
+    background: #101e23;
+    Text { x: 0; width: root.width; y: root.height * (root.wide ? 0.07 : 0.13); height: 36px; horizontal-alignment: center;
+        text: @tr("New finger"); font-size: 26px; font-weight: 550; color: #edf8f5; }
+    Text { x: 24px; width: root.width - 48px; y: root.height * (root.wide ? 0.07 : 0.13) + 44px; horizontal-alignment: center; wrap: word-wrap;
+        font-size: 16px; color: root.f.mark == FingerMark.again ? #ffc4ba : #b7c9c9;
+        text: root.f.mark == FingerMark.none ? @tr("Starting the sensor…") :
+            root.f.mark == FingerMark.again ? @tr("Once more: flatter, and a little longer") :
+            root.f.done == 0 ? @tr("Touch the mark and lift the finger, about twenty times. Move it a little each time.") : @tr("Lift the finger and touch again"); }
+    Rectangle { width: min(root.width - 80px, 280px); height: 8px; y: root.height * (root.wide ? 0.07 : 0.13) + 112px; border-radius: 4px; background: #324d54;
+        Rectangle { x: 0; width: parent.width * root.f.done; height: parent.height; border-radius: 4px; background: #9ce5d2; } }
+    Text { y: root.height - 48px; height: 22px; horizontal-alignment: center; text: @tr("Swipe up to cancel"); color: #bcd6d5; font-size: 13px; }
+}
+component FingerSpot inherits Rectangle {
+    property <FingerView> f: SystemUi.finger;
+    x: root.f.left * 1px; y: root.f.top * 1px; width: root.f.size * 1px; height: self.width;
+    border-radius: self.width / 2; border-width: 1.5px;
+    background: root.f.mark == FingerMark.no ? #5a2f31b0 : #102b3090;
+    border-color: root.f.mark == FingerMark.no ? #ffb4a9 : root.f.mark == FingerMark.again ? #ffd9a0 : #b7ebd8a0;
+    accessible-role: image; accessible-label: @tr("Fingerprint sensor");
+    Image { width: parent.width * 0.56; height: self.width; source: @image-url("icons/material/action_fingerprint.svg");
+        colorize: root.f.mark == FingerMark.no ? #ffb4a9 : root.f.mark == FingerMark.again ? #ffd9a0 : #b7ebd8; }
+}
+
 export component Cover inherits Rectangle {
     in property <string> clock;
     in property <string> date;
@@ -155,10 +190,14 @@ export component Cover inherits Rectangle {
     }
     if !root.keys : Path { y: root.height - 89px; x: (root.width - 18px)/2; width: 18px; height: 9px;
         commands: "M 1 8 L 9 1 L 17 8"; stroke: #b7ebd8; stroke-width: 2px; }
-    if !root.keys : Text { y: parent.height - 76px; height: 24px; text: @tr("Swipe up to unlock"); horizontal-alignment: center; color: #edf8f4; font-size: 16px; }
+    if !root.keys && SystemUi.finger.mark != FingerMark.none : FingerSpot {}
+    if !root.keys : Text { y: parent.height - 76px; height: 24px;
+        text: SystemUi.finger.tired ? @tr("Too many tries. Swipe up for the PIN") : SystemUi.finger.old ? @tr("Time for the PIN again. Swipe up") : @tr("Swipe up to unlock"); horizontal-alignment: center; color: #edf8f4; font-size: 16px; }
     if !root.keys || !root.wide : Text { y: parent.height - 48px; height: 22px; text: root.battery; horizontal-alignment: center; color: #bcd6d5; font-size: 13px; }
     Rectangle { width: min(parent.width * 0.32, 132px); height: 4px; y: parent.height - 12px; background: #e2fff0; border-radius: 2px; }
     if root.keys : Pad { width: 100%; height: 100%; }
+    if SystemUi.finger.adding : FingerPage { width: 100%; height: 100%; }
+    if SystemUi.finger.adding && SystemUi.finger.mark != FingerMark.none : FingerSpot {}
 }
 
 export component VolumePanel inherits Rectangle {

@@ -19,7 +19,7 @@ pub const DIGITS: usize = 6;
 const PATIENCE: Duration = Duration::from_secs(10);
 const RETRY: Duration = Duration::from_secs(2);
 
-type Digits = Zeroizing<String>;
+pub type Digits = Zeroizing<String>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
@@ -133,6 +133,15 @@ impl Grid {
 pub enum Change {
     Set,
     Remove,
+    /// The PIN is asked for, and stays.
+    AddFinger,
+    ForgetFinger(i32),
+}
+
+impl Change {
+    fn of_pin(self) -> bool {
+        matches!(self, Self::Set | Self::Remove)
+    }
 }
 
 enum Step {
@@ -218,6 +227,8 @@ pub enum Outcome {
     Nothing,
     /// The PIN was right, or there is none any more.
     Open,
+    /// It was right for something else. `take_proof` has it.
+    Proved(Change),
 }
 
 #[derive(Default)]
@@ -232,6 +243,7 @@ pub struct Pin {
     outbox: Option<(Request, Asked)>,
     asked: Option<(Asked, Reply)>,
     retry: Option<Instant>,
+    proof: Option<Digits>,
     /// Keys pressed and PINs refused so far, for the vibration motor.
     pub keys: u64,
     pub refusals: u64,
@@ -281,6 +293,11 @@ impl Pin {
         !matches!(self.step, None | Some(Step::Unlock))
     }
 
+    /// The PIN of `Outcome::Proved`, once.
+    pub fn take_proof(&mut self) -> Digits {
+        self.proof.take().unwrap_or_default()
+    }
+
     pub fn show(&mut self) {
         self.close();
         self.step = Some(Step::Unlock);
@@ -306,6 +323,7 @@ impl Pin {
         self.pressed = None;
         self.outbox = None;
         self.asked = None;
+        self.proof = None;
     }
 
     /// Somebody else may have set or removed the PIN.
@@ -374,8 +392,8 @@ impl Pin {
             Some(Step::Old(change)) => {
                 self.step = Some(Step::Old(change));
                 let request = match change {
-                    Change::Set => Request::Check { pin: typed.clone() },
                     Change::Remove => Request::Remove { old: typed.clone() },
+                    _ => Request::Check { pin: typed.clone() },
                 };
                 self.ask(request, Asked::Old(change, typed));
             }
@@ -468,6 +486,11 @@ impl Pin {
                 self.clear();
             }
             Asked::Old(Change::Remove, _) | Asked::Change(_) if answer.ok => self.close(),
+            Asked::Old(change, pin) if answer.ok => {
+                self.close();
+                self.proof = Some(pin);
+                return Outcome::Proved(change);
+            }
             Asked::Change(old) => {
                 self.step = Some(Step::New { old });
                 self.refuse(if answer.weak {
@@ -508,8 +531,8 @@ impl Pin {
         View {
             open: true,
             title: match step {
-                Step::Unlock => Title::Enter,
-                Step::Old(_) => Title::Old,
+                Step::Old(change) if change.of_pin() => Title::Old,
+                Step::Unlock | Step::Old(_) => Title::Enter,
                 Step::New { .. } => Title::New,
                 Step::Repeat { .. } => Title::Repeat,
             },
