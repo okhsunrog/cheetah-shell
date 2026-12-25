@@ -497,10 +497,13 @@ impl Media {
         self.next = None;
         let mut progress = Progress::default();
         if let Some(player) = &self.player {
-            progress = Progress::new(player, input.media.held, now);
-            if input.media.held.is_none() && player.track.length.is_some() {
-                let wait = player.position.next_second(now, player.track.length);
-                self.next = wait.map(|t| now + t);
+            // The cover has no line.
+            if !input.covered() {
+                progress = Progress::new(player, input.media.held, now);
+                if input.media.held.is_none() && player.track.length.is_some() {
+                    let wait = player.position.next_second(now, player.track.length);
+                    self.next = wait.map(|t| now + t);
+                }
             }
             // Its icon may have been loaded since.
             fresh |= ui.lacks_player_icon(player);
