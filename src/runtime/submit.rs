@@ -8,9 +8,7 @@ use crate::{
     render,
     scheduler::{FramePath, Reason},
 };
-#[cfg(feature = "phone")]
-use anyhow::Context as _;
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use cheetah_shell::timing::{Event, Path};
 use smithay::{
     backend::{
@@ -29,8 +27,17 @@ enum Submission {
         mapping: Option<GlesMapping>,
         rendered: Instant,
         repair_px: u64,
+        /// The user wants to keep this frame.
+        picture: Option<Result<Copied>>,
     },
 }
+
+enum Copied {
+    Gles(GlesMapping),
+    #[cfg(feature = "phone")]
+    Vulkan(crate::vulkan::Readback),
+}
+
 impl Compositor {
     pub(super) fn submit(&mut self, frame: PreparedFrame) -> Result<()> {
         let snapshot = frame.snapshot();
@@ -117,7 +124,10 @@ impl Compositor {
         }
         if locked {
             self.server.lock.submitted(id);
-        } else if let Submission::Composed { mapping, .. } = submission {
+        } else if let Submission::Composed {
+            mapping, picture, ..
+        } = submission
+        {
             if self.probes.trace {
                 tracing::info!(
                     submit_us = started.elapsed().as_micros() as u64,
@@ -125,19 +135,62 @@ impl Compositor {
                 );
             }
             self.after_composition(&frame, mapping)?;
+            if let Some(picture) = picture
+                && let Err(e) = self.save_screenshot(picture)
+            {
+                tracing::warn!(e = %format_args!("{e:#}"), "no screenshot");
+            }
         }
         snapshot.send_callbacks(self.start.elapsed());
         Ok(())
+    }
+
+    /// From the frame to a file, on other threads from here on.
+    fn save_screenshot(&mut self, picture: Result<Copied>) -> Result<()> {
+        use crate::screenshot::{Pixels, Shot};
+        let pixels = match picture? {
+            Copied::Gles(mapping) => {
+                let renderer = self.backend.renderer().context("no GLES renderer")?;
+                Pixels::Here(renderer.map_texture(&mapping)?.to_vec())
+            }
+            #[cfg(feature = "phone")]
+            Copied::Vulkan(readback) => Pixels::Gpu(readback),
+        };
+        let shot = Shot {
+            pixels,
+            size: self.backend.size(),
+            transform: self.drawn_transform(),
+        };
+        let words = self.bar.screenshot_words();
+        self.screenshots.save(shot, words, &self.services);
+        let now = self.shell.motion_time(Instant::now());
+        self.shell.flash.start(now);
+        self.scheduler.request(Reason::Animation);
+        Ok(())
+    }
+
+    /// From the output as the user holds it to its buffers.
+    fn drawn_transform(&self) -> smithay::utils::Transform {
+        if self.output.native {
+            self.output.transform().invert()
+        } else {
+            self.backend.transform()
+        }
     }
 
     fn submit_pixels(&mut self, frame: &PreparedFrame, id: FrameId) -> Result<Submission> {
         let snapshot = frame.snapshot();
         let output = &self.output.wayland;
         let touch = self.shell.router.touch_time_us.take();
+        // A buffer of a client on the plane is not a picture of the screen, so
+        // this one frame is composed.
+        let picture = std::mem::take(&mut self.shell.screenshot)
+            && snapshot.shell.as_ref().is_some_and(|s| s.cover.is_none());
         #[cfg(feature = "phone")]
         if self.output.rotation == Rotation::Upright
             && !self.probes.bench
             && self.probes.capture.is_none()
+            && !picture
             && let (Some(root), Backend::Phone(phone)) = (frame.direct(), &mut self.backend)
             && phone.try_scanout(id, root, || snapshot.feedback(output, &[]), touch)
         {
@@ -147,11 +200,9 @@ impl Compositor {
         let locked = frame.paint().is_none();
         let mode = self.backend.size();
         let full = Rectangle::from_size(mode);
-        let transform = if self.output.native {
-            self.output.transform().invert()
-        } else {
-            self.backend.transform()
-        };
+        let transform = self.drawn_transform();
+        #[cfg_attr(not(feature = "phone"), allow(unused_mut))]
+        let mut copied = None;
         let mut request = render::Request {
             snapshot,
             plan: frame.paint(),
@@ -182,6 +233,11 @@ impl Compositor {
                     if let Err(e) = shots.take(renderer, screen, &painted.sync) {
                         tracing::warn!(e = %format_args!("{e:#}"), "no picture of the screen");
                     }
+                }
+                if picture {
+                    let (renderer, screen) = phone.composed().context("no bound buffer")?;
+                    let readback = crate::vulkan::Readback::start(renderer, screen);
+                    copied = Some(readback.map(Copied::Vulkan));
                 }
                 (painted, None)
             }
@@ -215,6 +271,11 @@ impl Compositor {
         } else {
             None
         };
+        if picture && let Some((renderer, target)) = &mut target {
+            let all = Rectangle::from_size((mode.w, mode.h).into());
+            let mapping = renderer.copy_framebuffer(target, all, Fourcc::Abgr8888);
+            copied = Some(mapping.map(Copied::Gles).map_err(Into::into));
+        }
         drop(target);
         let feedback = || snapshot.feedback(output, &omitted);
         let damage = if locked || (self.output.native && self.output.rotation != Rotation::Upright)
@@ -233,6 +294,7 @@ impl Compositor {
             mapping,
             rendered,
             repair_px,
+            picture: copied,
         })
     }
 }

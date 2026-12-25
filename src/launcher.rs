@@ -259,6 +259,42 @@ impl Exec {
         })
     }
 }
+/// The applications that open files of a type, those of the user first.
+pub fn default_apps(mime: &str) -> Vec<String> {
+    let folder = |name: &str| std::env::var_os(name).map(PathBuf::from);
+    let config = folder("XDG_CONFIG_HOME")
+        .filter(|p| p.is_absolute())
+        .or_else(|| Some(folder("HOME")?.join(".config")));
+    let system = std::env::var_os("XDG_CONFIG_DIRS").unwrap_or_else(|| "/etc/xdg".into());
+    let mut apps = Vec::new();
+    for folder in config
+        .into_iter()
+        .chain(std::env::split_paths(&system))
+        .chain(desktop::default_paths())
+    {
+        let list = std::fs::read_to_string(folder.join("mimeapps.list")).unwrap_or_default();
+        for app in listed(&list, mime) {
+            if !apps.iter().any(|a| a == app) {
+                apps.push(app.to_owned());
+            }
+        }
+    }
+    apps
+}
+fn listed<'a>(list: &'a str, mime: &'a str) -> impl Iterator<Item = &'a str> {
+    let mut defaults = false;
+    list.lines()
+        .filter_map(move |line| {
+            if line.starts_with('[') {
+                defaults = line.trim() == "[Default Applications]";
+            }
+            let (key, apps) = line.split_once('=')?;
+            (defaults && key.trim() == mime).then_some(apps)
+        })
+        .flat_map(|apps| apps.split(';'))
+        .map(str::trim)
+        .filter(|app| !app.is_empty())
+}
 fn executable(name: &str) -> bool {
     let check = |p: &Path| {
         p.metadata()
@@ -384,9 +420,11 @@ impl App {
         self.new_window.is_some()
     }
 
+    /// `file` is what it shall open.
     pub fn launch(
         &self,
         intent: Intent,
+        file: Option<PathBuf>,
         services: &crate::services::Services,
         socket: &OsStr,
         token: &str,
@@ -395,14 +433,15 @@ impl App {
         let app = self.clone();
         let socket = socket.to_owned();
         let token = token.to_owned();
-        let result =
-            services.request(|_| async move { app.spawn(intent, &socket, &token, launcher).await });
+        let result = services
+            .request(|_| async move { app.spawn(intent, file, &socket, &token, launcher).await });
         Start { result }
     }
 
     async fn spawn(
         &self,
         intent: Intent,
+        file: Option<PathBuf>,
         socket: &OsStr,
         token: &str,
         launcher: Launcher,
@@ -419,7 +458,8 @@ impl App {
             Method::Exec(exec) => exec,
             Method::Activate { target, fallback } => {
                 if launcher.use_bus
-                    && let bus::Delivery::Accepted(peer) = target.activate(intent, token).await?
+                    && let bus::Delivery::Accepted(peer) =
+                        target.activate(intent, file.as_deref(), token).await?
                 {
                     return Ok(Started::Activated(peer));
                 }
@@ -462,6 +502,7 @@ impl App {
             }
         }
         cmd.args(&exec.args)
+            .args(file)
             .env("WAYLAND_DISPLAY", socket)
             .env("XDG_ACTIVATION_TOKEN", token)
             .env_remove("WAYLAND_SOCKET")
@@ -504,6 +545,16 @@ mod tests {
     }
 
     #[test]
+    fn the_application_for_a_type_is_the_one_in_the_lists() {
+        let list = "[Added Associations]\nimage/png=no.desktop\n\n[Default Applications]\n\
+                    text/plain=edit.desktop\nimage/png = one.desktop;two.desktop;\n\
+                    [Other]\nimage/png=no.desktop\n";
+        let apps: Vec<_> = listed(list, "image/png").collect();
+        assert_eq!(apps, ["one.desktop", "two.desktop"]);
+        assert_eq!(listed(list, "image/jpeg").count(), 0);
+    }
+
+    #[test]
     fn process_launch_and_errors_arrive_as_service_events() {
         let mut events = EventLoop::try_new().unwrap();
         let services = Services::new(&events.handle()).unwrap();
@@ -526,6 +577,7 @@ mod tests {
             };
             let start = app.launch(
                 Intent::Activate,
+                None,
                 &services,
                 "private-test".as_ref(),
                 "test-token",

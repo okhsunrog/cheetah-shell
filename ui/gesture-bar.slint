@@ -147,6 +147,12 @@ export component GestureBar inherits Window {
     in-out property <string> query;
     out property <string> settings-title: @tr("Settings");
     out property <string> window-title: @tr("Window");
+    // For the notification about a screenshot.
+    out property <string> shot-app: @tr("Screenshot");
+    out property <string> shot-saved: @tr("Screenshot saved");
+    out property <string> shot-failed: @tr("The screenshot could not be saved");
+    out property <string> shot-open: @tr("action" => "Open");
+    out property <string> shot-delete: @tr("Delete");
     in property <LaunchNotice> launch-notice;
     in property <string> failed-app;
     private property <string> launch-message:

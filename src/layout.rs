@@ -62,6 +62,8 @@ pub struct ShellFrame {
     pub layers: crate::system::Stack,
     pub notices: crate::notifications::Revision,
     pub immersive: bool,
+    /// White over everything, of a picture that was taken.
+    pub flash: f32,
 }
 
 impl ShellFrame {
@@ -186,6 +188,7 @@ impl ShellFrame {
                 Default::default()
             },
             immersive,
+            flash: s.flash.white(),
         }
     }
 

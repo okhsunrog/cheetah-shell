@@ -209,6 +209,7 @@ impl Plan {
             && layout.layers.is_empty()
             && layout.opening.is_none()
             && layout.shade_position == 0.
+            && layout.flash == 0.
         {
             if !layout.settings_active
                 && matches!(layout.policy.view(), Some(View::Application(_)))
@@ -281,6 +282,10 @@ impl Plan {
                 }
                 Plane::System => plan.overlays(layout),
             }
+        }
+        if layout.flash > 0. {
+            let output = Rectangle::from_size(p.output_size);
+            plan.steps.push(Paint::Solid(output, [layout.flash; 4]));
         }
         plan
     }
@@ -676,6 +681,27 @@ mod tests {
         );
         assert!(plan.backdrop.is_none());
         assert!(matches!(plan.reuse, Reuse::None));
+    }
+
+    #[test]
+    fn a_flash_lies_over_everything_and_leaves_nothing_behind() {
+        let p = Panel::new((1440, 3120).into(), Rotation::Upright, false);
+        let a = Atlas::new(&p);
+        let mut shell = ShellState::new(false);
+        shell.configure_geometry(&p, a);
+        shell.wm.lift.reconcile(1, 0.);
+        let plan = |shell: &ShellState| {
+            let f = ShellFrame::new(shell, p, a, 0, 0, 0, true);
+            Plan::desktop::<()>(&f, &[], false)
+        };
+        assert!(plan(&shell).client_only());
+        let now = std::time::Instant::now();
+        shell.flash.start(now);
+        let lit = plan(&shell);
+        assert!(!lit.client_only() && matches!(lit.reuse, Reuse::None));
+        assert!(matches!(lit.steps.last(), Some(Paint::Solid(r, _)) if r.size == p.output_size));
+        shell.flash.tick(now + std::time::Duration::from_secs(1));
+        assert!(plan(&shell).client_only());
     }
 
     #[test]

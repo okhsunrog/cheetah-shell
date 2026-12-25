@@ -1,11 +1,14 @@
 //! The power key and the menu a hold opens: sleep, restart and power off.
 //! A short press still toggles the display, on release once a hold can
-//! follow. The menu is modal below the volume panel.
+//! follow. The menu is modal below the volume panel. Together with volume
+//! down it takes a picture of the screen instead.
 use crate::panel::{Rect, rect};
 use std::time::{Duration, Instant};
 
 /// A shorter press toggles the display.
 pub const HOLD: Duration = Duration::from_millis(500);
+/// How long volume down waits for the power key before it changes the volume.
+pub const CHORD: Duration = Duration::from_millis(150);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Choice {
@@ -42,26 +45,59 @@ pub enum KeyAction {
     None,
     Toggle,
     Menu,
+    /// Volume down was meant alone, and may still be held.
+    VolumeDown {
+        held: bool,
+    },
+    Screenshot,
 }
 
-/// The deadline of a press which can still become a hold.
+/// Two keys that mean something else together. One waits at a time.
 #[derive(Default)]
-pub struct Key(Option<Instant>);
+pub struct Key {
+    /// When a press of the power key becomes a hold.
+    hold: Option<Instant>,
+    /// Until when volume down waits for the power key.
+    volume: Option<Instant>,
+}
 
 impl Key {
-    /// A dark or locked display has no menu: act on the press itself.
+    /// A dark or locked display has no menu: act on the press itself. Ask
+    /// `poll` first for a volume step that is due.
     pub fn press(&mut self, at: Instant, immediate: bool) -> KeyAction {
+        self.hold = None;
         if immediate {
-            self.0 = None;
             return KeyAction::Toggle;
         }
-        self.0 = Some(at + HOLD);
+        if self.volume.take().is_some() {
+            return KeyAction::Screenshot;
+        }
+        self.hold = Some(at + HOLD);
         KeyAction::None
+    }
+
+    /// Nor are there pictures of a dark or locked display.
+    pub fn press_volume_down(&mut self, at: Instant, immediate: bool) -> KeyAction {
+        if immediate {
+            return KeyAction::VolumeDown { held: true };
+        }
+        if self.hold.take().is_some() {
+            return KeyAction::Screenshot;
+        }
+        self.volume = Some(at + CHORD);
+        KeyAction::None
+    }
+
+    pub fn release_volume_down(&mut self) -> KeyAction {
+        match self.volume.take() {
+            Some(_) => KeyAction::VolumeDown { held: false },
+            None => KeyAction::None,
+        }
     }
 
     /// The event loop can deliver a long press and its release together.
     pub fn release(&mut self, at: Instant) -> KeyAction {
-        match self.0.take() {
+        match self.hold.take() {
             Some(due) if at >= due => KeyAction::Menu,
             Some(_) => KeyAction::Toggle,
             None => KeyAction::None,
@@ -71,16 +107,20 @@ impl Key {
     /// Open the menu while the key is still down. Also ends a press whose
     /// device disappeared without a release.
     pub fn poll(&mut self, now: Instant) -> KeyAction {
-        if self.0.is_some_and(|due| now >= due) {
-            self.0 = None;
+        if self.hold.is_some_and(|due| now >= due) {
+            self.hold = None;
             KeyAction::Menu
+        } else if self.volume.is_some_and(|due| now >= due) {
+            self.volume = None;
+            KeyAction::VolumeDown { held: true }
         } else {
             KeyAction::None
         }
     }
 
     pub fn timeout(&self, now: Instant) -> Option<Duration> {
-        self.0.map(|due| due.saturating_duration_since(now))
+        let due = [self.hold, self.volume].into_iter().flatten().min()?;
+        Some(due.saturating_duration_since(now))
     }
 }
 
@@ -266,6 +306,47 @@ mod tests {
         key.press(t, false);
         assert_eq!(key.release(t + HOLD), KeyAction::Menu);
         assert_eq!(key.poll(t + HOLD), KeyAction::None);
+    }
+
+    #[test]
+    fn both_keys_take_one_picture_in_either_order_and_nothing_else() {
+        let t = Instant::now();
+        let ms = Duration::from_millis;
+        let mut key = Key::default();
+        assert_eq!(key.press(t, false), KeyAction::None);
+        // The menu is not open yet.
+        let late = t + HOLD - ms(1);
+        assert_eq!(key.press_volume_down(late, false), KeyAction::Screenshot);
+        for _ in 0..2 {
+            assert_eq!(key.timeout(late), None);
+            assert_eq!(key.poll(t + 4 * HOLD), KeyAction::None);
+            assert_eq!(key.release(t + 4 * HOLD), KeyAction::None);
+            assert_eq!(key.release_volume_down(), KeyAction::None);
+            // The other key first.
+            assert_eq!(key.press_volume_down(t, false), KeyAction::None);
+            assert_eq!(key.timeout(t), Some(CHORD));
+            assert_eq!(key.press(t + ms(100), false), KeyAction::Screenshot);
+        }
+    }
+
+    #[test]
+    fn volume_down_alone_only_starts_a_little_later() {
+        let t = Instant::now();
+        let mut key = Key::default();
+        assert_eq!(key.press_volume_down(t, false), KeyAction::None);
+        assert_eq!(key.poll(t + CHORD / 2), KeyAction::None);
+        let once = KeyAction::VolumeDown { held: false };
+        assert_eq!(key.release_volume_down(), once);
+        assert_eq!(key.press_volume_down(t, false), KeyAction::None);
+        let held = KeyAction::VolumeDown { held: true };
+        assert_eq!(key.poll(t + CHORD), held);
+        assert_eq!(key.release_volume_down(), KeyAction::None);
+        // A power key long after that is one of its own.
+        assert_eq!(key.press(t + 2 * CHORD, false), KeyAction::None);
+        assert_eq!(key.release(t + 3 * CHORD), KeyAction::Toggle);
+        // In the dark there is nothing to wait for.
+        assert_eq!(key.press_volume_down(t, true), held);
+        assert_eq!(key.press(t, true), KeyAction::Toggle);
     }
 
     #[test]

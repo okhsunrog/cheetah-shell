@@ -11,6 +11,7 @@ mod display;
 mod dqe;
 #[cfg(feature = "phone")]
 mod editor;
+mod file_url;
 mod focus;
 mod gesture;
 #[cfg(feature = "phone")]
@@ -31,6 +32,7 @@ mod recents;
 mod render;
 mod scene;
 mod scheduler;
+mod screenshot;
 mod sensor;
 mod server;
 mod services;

@@ -600,3 +600,49 @@ fn a_card_that_changes_takes_the_tap_below_it_away() {
     assert!(input.router.events.is_empty());
     assert_eq!(input.shade.position, 1.);
 }
+
+#[test]
+fn power_and_volume_down_ask_for_a_picture_and_leave_the_rest_alone() {
+    let t = Instant::now();
+    let ms = Duration::from_millis;
+    let volume = |input: &mut ShellState| {
+        let events = input.router.events.drain(..);
+        events
+            .filter(|e| matches!(e, ShellEvent::Volume(-1)))
+            .count()
+    };
+    for volume_first in [false, true] {
+        for covered in [false, true] {
+            let mut input = ShellState::new(covered);
+            if volume_first {
+                input.volume_key(-1, true, t);
+                input.power_key(true, t + ms(90));
+            } else {
+                input.power_key(true, t);
+                input.volume_key(-1, true, t + ms(90));
+            }
+            input.poll_power_key(t + ms(700));
+            input.volume_key(-1, false, t + ms(800));
+            input.power_key(false, t + ms(820));
+            assert_eq!(input.screenshot, !covered);
+            assert!(!input.router.power_toggle && input.overlays.power.is_none());
+            assert!(input.router.volume_key.is_none());
+            assert_eq!(volume(&mut input), 0);
+        }
+    }
+    // Volume down is held, and the power key means itself.
+    let mut input = ShellState::new(false);
+    input.volume_key(-1, true, t);
+    input.power_key(true, t + ms(400));
+    assert_eq!(volume(&mut input), 1);
+    input.volume_key(-1, false, t + ms(420));
+    input.power_key(false, t + ms(450));
+    assert!(input.router.power_toggle && !input.screenshot);
+    // In the dark both do what they always do, at once.
+    let mut input = ShellState::new(false);
+    input.toggle_screen_power();
+    input.volume_key(-1, true, t);
+    assert_eq!(volume(&mut input), 1);
+    input.power_key(true, t + ms(50));
+    assert!(input.router.power_toggle && !input.screenshot);
+}

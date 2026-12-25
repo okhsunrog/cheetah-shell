@@ -914,3 +914,19 @@ msgstr "Воспроизвести"
 
 msgid "Pause"
 msgstr "Пауза"
+
+msgid "Screenshot"
+msgstr "Снимок экрана"
+
+msgid "Screenshot saved"
+msgstr "Снимок экрана сохранён"
+
+msgid "The screenshot could not be saved"
+msgstr "Не удалось сохранить снимок экрана"
+
+msgctxt "action"
+msgid "Open"
+msgstr "Открыть"
+
+msgid "Delete"
+msgstr "Удалить"

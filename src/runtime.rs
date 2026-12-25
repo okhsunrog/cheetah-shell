@@ -46,6 +46,7 @@ pub struct Compositor {
     session: session::Session,
     notices: notifications::Hub,
     media: crate::media::Media,
+    screenshots: crate::screenshot::Screenshots,
     sleep: sleep::ManualSleep,
     shutdown: crate::power_menu::Shutdown,
     /// What the cover shows of it, and the page size that was painted for.
@@ -273,11 +274,9 @@ impl Compositor {
         bar.bar
             .global::<shell_ui::Preferences>()
             .set_wake_screen(wake_screen);
-        let notices = notifications::Hub::new(
-            &handle,
-            &services,
-            native || (!playground && std::env::var_os("CHEETAH_NOTIFICATIONS").is_some()),
-        )?;
+        let notify = native || std::env::var_os("CHEETAH_NOTIFICATIONS").is_some();
+        let notices = notifications::Hub::new(&handle, &services, notify)?;
+        let screenshots = crate::screenshot::Screenshots::new(&services, notify);
         // Another session leaves the players of its computer alone.
         let media = if native || std::env::var_os("CHEETAH_MEDIA").is_some() {
             crate::media::Media::start(&handle, &services)?
@@ -303,6 +302,7 @@ impl Compositor {
             session,
             notices,
             media,
+            screenshots,
             sleep: Default::default(),
             shutdown: Default::default(),
             pin_shown: Default::default(),

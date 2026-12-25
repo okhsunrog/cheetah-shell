@@ -26,7 +26,7 @@ const HELP: &str = "cheetahctl (live commands require cheetah-shell --test-mode)
   touch down|move SLOT X Y | touch up SLOT | cancel
   pointer move X Y | pointer down|up | pointer scroll DY
   key EVDEV_CODE                  press and release
-  volume up|down                  simulate a volume key without changing the host
+  volume up|down [press|release]  simulate a volume key without changing the host
   power press|release             the power key, held 500 ms for its menu
   record start | record stop FILE.json | replay FILE.json
   timeline FILE.html [--log SESSION.log | --json TIMELINE.json]

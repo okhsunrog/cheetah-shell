@@ -319,10 +319,12 @@ impl Applications {
         Selection::Start
     }
 
+    /// With a file the application has to come with a window for it.
     pub fn start(
         &mut self,
         key: AppKey,
         intent: Intent,
+        file: Option<std::path::PathBuf>,
         services: &Services,
         socket: &OsStr,
         token: &str,
@@ -340,9 +342,17 @@ impl Applications {
             package: app.package.clone(),
             started: now,
             due: now,
-            goal: Goal::new(intent, &self.windows),
+            goal: Goal::new(
+                if file.is_some() {
+                    Intent::NewWindow
+                } else {
+                    intent
+                },
+                &self.windows,
+            ),
             process: Process::Starting(app.launch(
                 intent,
+                file,
                 services,
                 socket,
                 token,

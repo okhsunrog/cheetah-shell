@@ -86,6 +86,11 @@ impl Services {
         self.bus.clone()
     }
 
+    /// For a task that has more than one thing to tell the interface.
+    pub fn waker(&self) -> Ping {
+        self.wake.clone()
+    }
+
     pub fn save(&self, edit: preferences::Edit) {
         if let Some(tx) = &self.preferences
             && tx.send(edit).is_err()

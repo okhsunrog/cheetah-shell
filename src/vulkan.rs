@@ -5,6 +5,7 @@ mod composition;
 mod device;
 mod image;
 mod pipeline;
+mod readback;
 mod renderer;
 mod shot;
 mod skia;
@@ -12,6 +13,7 @@ mod sync;
 
 pub use composition::Composition;
 pub use device::Device;
+pub use readback::Readback;
 pub use renderer::VulkanRenderer;
 pub use shot::Shots;
 pub use {
