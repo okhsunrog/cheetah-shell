@@ -497,7 +497,10 @@ buttons in place. Power actions still take a single tap.
 
 The shell owns `org.freedesktop.Notifications` on the session bus in DRM
 mode. Pull a banner down to see the list. Swipe it sideways to dismiss it
-or up to hide just the banner. Tap it for the default action. Use the
+or up to hide just the banner. It then stays away when the application
+replaces the notification, unless that becomes critical. The progress of a
+download does not hold its banner either: a new version is news after ten
+seconds without one. Tap it for the default action. Use the
 arrows in the shade to page through notifications. The Notifications
 switch in Settings controls banners independently of the list. Low
 urgency messages skip the banner. The last 64 entries live in memory

@@ -8,7 +8,7 @@ use smithay::reexports::calloop::{
     ping::{self, Ping},
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -18,6 +18,9 @@ use zbus::{connection::Builder, message::Header, zvariant::OwnedValue};
 const BUS: &str = "org.freedesktop.Notifications";
 const PATH: &str = "/org/freedesktop/Notifications";
 const LIMIT: usize = 64;
+/// A new version of a notification is news if the last one is older than this.
+/// Progress of a download is not.
+const PAUSE: Duration = Duration::from_secs(10);
 
 /// Incremented under the inbox lock, including replacements with the same
 /// public D-Bus id. The displayed list is a capability for this revision only.
@@ -68,6 +71,7 @@ enum Effect {
     Close,
 }
 
+#[derive(Clone)]
 struct Entry {
     id: u32,
     owner: String,
@@ -79,8 +83,20 @@ struct Entry {
     resident: bool,
     transient: bool,
     expires: Option<Instant>,
+    /// Of this version.
+    arrived: Instant,
+    /// The user has put its banner away. It has been seen.
+    seen: bool,
 }
 impl Entry {
+    /// Whether it asks for attention after `old`, which it replaces.
+    fn alerts_after(&self, old: &Self) -> bool {
+        if self.urgent && !old.urgent {
+            return true;
+        }
+        let changed = (&self.title, &self.body) != (&old.title, &old.body);
+        !old.seen && changed && self.arrived.duration_since(old.arrived) >= PAUSE
+    }
     fn row(&self) -> Notice {
         let mut labels = self
             .actions
@@ -110,6 +126,8 @@ struct Inbox {
     revision: Revision,
     next: u32,
     entries: Vec<Entry>,
+    /// An application that did not notice goes on replacing them.
+    dismissed: VecDeque<Entry>,
     banner: Option<(u32, Instant)>,
     dirty: bool,
     out: mpsc::UnboundedSender<Signal>,
@@ -126,20 +144,33 @@ impl Inbox {
             let _ = self.out.send(Signal::Closed(id, reason));
         }
     }
+    fn dismiss(&mut self, id: u32) {
+        if let Some(entry) = self.entries.iter().find(|e| e.id == id) {
+            let entry = Entry {
+                seen: true,
+                ..entry.clone()
+            };
+            self.dismissed.truncate(LIMIT - 1);
+            self.dismissed.push_front(entry);
+        }
+        self.remove(id, 2);
+    }
     fn put(&mut self, mut entry: Entry, replace: u32, popup: bool) -> u32 {
-        if let Some(i) = self
-            .entries
-            .iter()
-            .position(|e| e.id == replace && e.owner == entry.owner)
-        {
-            entry.id = self.entries.remove(i).id;
-            if self.banner.is_some_and(|(b, _)| b == replace) {
-                self.banner = None;
-            }
+        let same = |e: &Entry| e.id == replace && e.owner == entry.owner;
+        let old = if let Some(i) = self.entries.iter().position(same) {
+            Some(self.entries.remove(i))
         } else {
-            if self.entries.len() >= LIMIT {
-                self.remove(self.entries.last().unwrap().id, 4);
-            }
+            let i = self.dismissed.iter().position(same);
+            i.and_then(|i| self.dismissed.remove(i))
+        };
+        let alert = old.as_ref().is_none_or(|old| entry.alerts_after(old));
+        if self.entries.len() >= LIMIT {
+            self.remove(self.entries.last().unwrap().id, 4);
+        }
+        if let Some(old) = old {
+            entry.id = old.id;
+            entry.seen = old.seen && !alert;
+        } else {
             loop {
                 self.next = self.next % (i32::MAX as u32) + 1;
                 if !self.entries.iter().any(|e| e.id == self.next) {
@@ -149,10 +180,10 @@ impl Inbox {
             entry.id = self.next;
         }
         let id = entry.id;
-        if popup {
+        if popup && alert {
             self.banner = Some((
                 id,
-                Instant::now() + Duration::from_secs(if entry.urgent { 8 } else { 5 }),
+                entry.arrived + Duration::from_secs(if entry.urgent { 8 } else { 5 }),
             ));
         }
         self.revision = self.revision.next();
@@ -182,19 +213,22 @@ impl Inbox {
         let id = match &action {
             Action::Clear => {
                 while let Some(e) = self.entries.last() {
-                    self.remove(e.id, 2);
+                    self.dismiss(e.id);
                 }
                 return Effect::Stay;
             }
             Action::Dismiss(id) => {
-                self.remove(id.0, 2);
+                self.dismiss(id.0);
                 return Effect::Stay;
             }
             Action::Expand(id) | Action::Hide(id) | Action::Invoke(id, _) => id.0,
         };
-        let Some(e) = self.entries.iter().find(|e| e.id == id) else {
+        let Some(e) = self.entries.iter_mut().find(|e| e.id == id) else {
             return Effect::Ignore;
         };
+        if matches!(action, Action::Hide(_)) {
+            e.seen = true;
+        }
         if self.banner.is_some_and(|(b, _)| b == id) {
             self.banner = None;
             self.dirty = true;
@@ -258,6 +292,7 @@ impl Service {
             .and_then(|v| u8::try_from(v).ok())
             .unwrap_or(1);
         let transient = hint("transient");
+        let arrived = Instant::now();
         let ttl = match expire_timeout {
             n if n > 0 => Some(Duration::from_millis(n as u64)),
             _ if transient => Some(Duration::from_secs(5)),
@@ -280,7 +315,9 @@ impl Service {
                 .collect(),
             resident: hint("resident"),
             transient,
-            expires: ttl.map(|t| Instant::now() + t),
+            expires: ttl.map(|t| arrived + t),
+            arrived,
+            seen: false,
         };
         let id = self.0.lock().unwrap().put(entry, replaces_id, urgency != 0);
         self.1.ping();
@@ -327,6 +364,7 @@ impl Hub {
             revision: Revision::default(),
             next: 0,
             entries: vec![],
+            dismissed: Default::default(),
             banner: None,
             dirty: true,
             out,
@@ -471,6 +509,7 @@ mod tests {
                 revision: Revision::default(),
                 next: 0,
                 entries: vec![],
+                dismissed: Default::default(),
                 banner: None,
                 dirty: false,
                 out,
@@ -493,6 +532,8 @@ mod tests {
             resident: false,
             transient: false,
             expires: None,
+            arrived: Instant::now(),
+            seen: false,
         }
     }
     #[test]
@@ -506,6 +547,60 @@ mod tests {
         assert!(matches!(rx.try_recv().unwrap(),Signal::Action(n,key) if n==id && key=="reply"));
         assert!(matches!(rx.try_recv().unwrap(),Signal::Closed(n,2) if n==id));
         assert!(i.banner.is_none());
+    }
+    /// A download replaces its notification several times a second.
+    #[test]
+    fn a_banner_put_away_does_not_come_back_with_the_next_version() {
+        let start = Instant::now();
+        let at = |ms: u64, body: &str| Entry {
+            arrived: start + Duration::from_millis(ms),
+            body: body.into(),
+            ..entry("a")
+        };
+        for away in [Action::Hide, Action::Dismiss] {
+            let (mut i, _rx) = inbox();
+            let id = i.put(at(0, "1 %"), 0, true);
+            i.act(i.revision, away(NoticeId(id)));
+            assert!(i.banner.is_none());
+            for (ms, body) in [(200, "2 %"), (400, "3 %"), (90_000, "Done")] {
+                assert_eq!(i.put(at(ms, body), id, true), id);
+                assert_eq!((i.entries.len(), i.banner), (1, None), "{body}");
+            }
+            let failed = Entry {
+                urgent: true,
+                ..at(90_200, "Failed")
+            };
+            assert_eq!(i.put(failed, id, true), id);
+            assert_eq!(i.banner.map(|(b, _)| b), Some(id));
+            // A stranger cannot take the number over.
+            assert_ne!(i.put(entry("b"), id, true), id);
+        }
+    }
+    #[test]
+    fn progress_does_not_hold_the_banner_and_a_later_message_shows_it_again() {
+        let (mut i, _rx) = inbox();
+        let start = Instant::now();
+        let at = |ms: u64, body: &str| Entry {
+            arrived: start + Duration::from_millis(ms),
+            body: body.into(),
+            ..entry("a")
+        };
+        let id = i.put(at(0, "1 %"), 0, true);
+        for step in 1..30 {
+            i.put(at(step * 200, &format!("{step} %")), id, true);
+            assert_eq!(
+                i.banner,
+                Some((id, start + Duration::from_secs(5))),
+                "{step}"
+            );
+        }
+        i.expire(start + Duration::from_secs(5));
+        i.put(at(6_000, "30 %"), id, true);
+        assert_eq!(i.banner, None);
+        i.put(at(60_000, "30 %"), id, true);
+        assert_eq!(i.banner, None, "the same words are no news");
+        i.put(at(120_000, "Are you there?"), id, true);
+        assert_eq!(i.banner.map(|(b, _)| b), Some(id));
     }
     #[test]
     fn expiry_and_resident_action() {
