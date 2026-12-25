@@ -57,11 +57,11 @@ impl Hints {
             .and_then(|v| <&str>::try_from(v).ok())
             .unwrap_or_default()
     }
+    pub fn answer(&self, key: &str) -> Option<bool> {
+        self.values.get(key).and_then(|v| bool::try_from(v).ok())
+    }
     pub fn flag(&self, key: &str) -> bool {
-        self.values
-            .get(key)
-            .and_then(|v| bool::try_from(v).ok())
-            .unwrap_or(false)
+        self.answer(key).unwrap_or(false)
     }
 }
 

@@ -662,6 +662,17 @@ impl ShellUi {
         true
     }
 
+    /// As with a tap on its tile, but it comes from the middle of the screen.
+    pub fn open(&mut self, app: crate::wm::AppKey) {
+        let tile = self.tile(app.0);
+        let origin = crate::launcher::Origin::Card([0.5, 0.5]);
+        self.actions.borrow_mut().push(Action::Launch(
+            tile,
+            origin,
+            crate::launcher::Intent::Activate,
+        ));
+    }
+
     pub fn tile(&mut self, i: usize) -> AppTile {
         let app = &self.apps[i];
         let settings = self.bar.get_settings_title();

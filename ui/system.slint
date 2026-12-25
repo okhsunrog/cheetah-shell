@@ -3,6 +3,8 @@ export struct NoticeAction { key: string, label: string }
 export struct Notice {
     id: int, app: string, title: string, body: string, time: string, urgent: bool,
     icon: image, has-icon: bool, picture: image, has-picture: bool, actions: [NoticeAction],
+    // Whether the user may take it away.
+    clearable: bool,
     // In dp: the place in the strip of cards and the heights of the texts.
     top: float, height: float, title-height: float, body-height: float,
     expandable: bool, open: bool, first: bool, last: bool,
@@ -285,7 +287,7 @@ export component NoticeCard inherits Rectangle {
             source: root.item.open ? @image-url("icons/material/navigation_expand_less.svg") : @image-url("icons/material/navigation_expand_more.svg"); }
     }
     // A finger swipes a card away. The cross of the banner is for a mouse, and this for a screen reader.
-    Rectangle {
+    if root.floating || root.item.clearable : Rectangle {
         x: parent.width - self.width; y: root.floating ? 0 : parent.height - self.height;
         width: root.floating ? 44px : 24px; height: self.width;
         accessible-role: button; accessible-label: @tr("Dismiss");

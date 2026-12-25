@@ -37,8 +37,17 @@ struct Pending {
 enum Grant {
     /// The user, with a press on a window of the client.
     Press,
+    /// The user, with an answer to a notification.
+    Answer,
     Shell(XdgActivationToken),
     Nobody,
+}
+
+/// On the token that goes out with such an answer.
+struct Answer;
+
+fn answers(data: &XdgActivationTokenData) -> bool {
+    data.user_data.get::<Answer>().is_some()
 }
 
 /// On the token of an Android window that nobody asked for. Android names the
@@ -64,7 +73,21 @@ pub(super) struct Policy {
 }
 
 impl Server {
+    /// For the application of a notification that the user answers. It is good
+    /// until the user does something in another one.
+    pub fn notice_token(&mut self) -> String {
+        let (token, data) = self.activation.create_external_token(None);
+        data.user_data.insert_if_missing(|| Answer);
+        token.to_string()
+    }
+
     pub(super) fn note_press(&mut self, serial: Serial, target: Option<&WlSurface>) {
+        if target.is_some() {
+            self.activation.retain_tokens(|_, data| !answers(data));
+            self.policy
+                .pending
+                .take_if(|p| matches!(p.grant, Grant::Answer));
+        }
         self.policy.press = target
             .filter(|_| !self.lock.held())
             .and_then(Resource::client)
@@ -119,8 +142,9 @@ impl Server {
     /// Keep the protocol registry in step with the launch that is still
     /// waiting for a window. Regular client tokens follow seat policy.
     pub fn sync_launch_grant(&mut self, grant: Option<&XdgActivationToken>) {
-        self.activation
-            .retain_tokens(|token, data| data.client_id.is_some() || Some(token) == grant);
+        self.activation.retain_tokens(|token, data| {
+            data.client_id.is_some() || answers(data) || Some(token) == grant
+        });
     }
 
     /// The window that waits to come to the front. It gets there with the
@@ -139,7 +163,7 @@ impl Server {
         grant: Option<&XdgActivationToken>,
     ) -> Option<Activation> {
         let request = self.policy.pending.take()?;
-        let press = matches!(request.grant, Grant::Press);
+        let user = matches!(request.grant, Grant::Press | Grant::Answer);
         if matches!(&request.grant, Grant::Shell(t) if Some(t) != grant)
             || self.lock.held()
             || !request.surface.is_alive()
@@ -159,7 +183,7 @@ impl Server {
             // recipient explicitly revokes this request, even on surface reuse.
             self.policy.pending = Some(request);
         }
-        task.map(if press {
+        task.map(if user {
             Activation::Client
         } else {
             Activation::Launch
@@ -227,7 +251,9 @@ impl XdgActivationHandler for Server {
         {
             return;
         }
-        let grant = if data.client_id.is_none() {
+        let grant = if answers(&data) {
+            Grant::Answer
+        } else if data.client_id.is_none() {
             Grant::Shell(token)
         } else if !unasked(&data) {
             Grant::Press

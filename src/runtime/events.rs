@@ -446,7 +446,9 @@ impl Compositor {
             self.server.editor_tapped();
         }
         self.notices
-            .update(&mut self.shell, &mut self.bar, &self.services);
+            .update(&mut self.shell, &mut self.bar, &self.services, || {
+                self.server.notice_token()
+            });
         self.media
             .update(&mut self.shell, &mut self.bar, &self.services);
         let now = Instant::now();
