@@ -36,6 +36,7 @@ impl Arena {
             SettingsEdge { .. } => Self::new(&[Kind::Tap, Kind::Back, Kind::Settings]),
             SideBar(_) => Self::new(&[Kind::Tap, Kind::Back]),
             Shade { .. } => Self::new(&[Kind::Tap, Kind::Shade]),
+            Notices { .. } => Self::new(&[Kind::Tap, Kind::Page, Kind::Dismiss, Kind::Shade]),
             HomeEdge { .. } => Self::new(&[Kind::Tap, Kind::HomeEdge]),
             Launcher { .. } => Self::new(&[Kind::Tap, Kind::Drawer, Kind::Page]),
             // The deck supplies its own candidates when it accepted the
@@ -49,6 +50,27 @@ impl Arena {
             return;
         }
         use Contact::*;
+        if let Notices {
+            start, spot, reach, ..
+        } = contact
+        {
+            let (dx, dy) = (
+                (p[0] - start[0]) * extent.width,
+                (p[1] - start[1]) * extent.height,
+            );
+            if dx.abs().max(dy.abs()) > 8. {
+                let aside = dx.abs() > dy.abs();
+                // At its end the list lets the shade go.
+                self.claim(if aside && spot.is_some() {
+                    Kind::Dismiss
+                } else if !aside && dy < 0. && !reach.0 {
+                    Kind::Shade
+                } else {
+                    Kind::Page
+                });
+            }
+            return;
+        }
         let start = match *contact {
             Card { start, .. }
             | Navigation {

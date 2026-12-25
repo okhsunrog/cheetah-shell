@@ -2,6 +2,7 @@
 //! Both pointer and touch use this priority order. A stale hit must not fall
 //! through to an application underneath the old surface.
 use super::ShellState;
+use std::time::Instant;
 
 pub(super) enum CardBinding {
     Automatic,
@@ -25,7 +26,11 @@ pub(super) enum Target {
         position: f64,
     },
     Light,
-    Shade(f64, Option<crate::notifications::Revision>),
+    Shade(f64),
+    Notices(
+        Option<crate::notifications::list::Spot>,
+        crate::notifications::Revision,
+    ),
     Card {
         hit: Option<crate::recents::CardHit>,
         modal: bool,
@@ -60,7 +65,8 @@ impl Target {
             Self::SideBar => "side-bar",
             Self::HomeEdge { .. } => "home-edge",
             Self::Light => "brightness",
-            Self::Shade(..) => "shade",
+            Self::Shade(_) => "shade",
+            Self::Notices(..) => "notices",
             Self::Card { modal: true, .. } => "card-menu",
             Self::Card { .. } => "card",
             Self::Launcher { .. } => "launcher",
@@ -123,8 +129,17 @@ impl ShellState {
                 })
         };
         let shade_target = || {
-            let revision = frame.map_or(self.notices.revision, |f| f.notices);
-            Target::Shade(shade, self.on_notices(p).then_some(revision))
+            let (x, y) = self.list.point(p);
+            if shade < 0.99 || !self.list.contains(x, y) {
+                return Target::Shade(shade);
+            }
+            match frame {
+                Some(f) => Target::Notices(f.list.hit(x, y), f.notices),
+                None => {
+                    let shown = self.list.sample(i32::MAX, Instant::now());
+                    Target::Notices(shown.hit(x, y), self.notices.revision)
+                }
+            }
         };
         let navigation = || {
             let card = frame.and_then(|f| f.card_at(p));

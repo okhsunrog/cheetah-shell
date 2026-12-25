@@ -220,6 +220,7 @@ impl Session {
                 Action::ToggleNotices(setting) => input
                     .notice_actions
                     .push(crate::notifications::Request::Toggle(setting)),
+                Action::ToggleNotice(spot) => input.list.toggle(&spot),
                 Action::Rotate => {
                     let Some(shown) = input.shown() else { continue };
                     let Some(frame) = shown.shell.as_ref() else {

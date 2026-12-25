@@ -11,7 +11,8 @@ use std::{
 type Pixels = SharedPixelBuffer<Rgba8Pixel>;
 type Batch = Vec<(String, Pixels)>;
 
-fn decode(name: &str) -> Option<Pixels> {
+/// Of an icon theme or a file, at most 192 pixels on its longer side.
+pub fn decode(name: &str) -> Option<Pixels> {
     let path = if Path::new(name).is_absolute() {
         name.into()
     } else {

@@ -48,12 +48,13 @@ are still valid. A touch that only dismissed a popup has no such route.
 Cancelling never resumes the old client stream. The arrow retracts on
 the motion clock, using static atlas samples throughout.
 
-A press on the notification list freezes its revision. A mutation before
-release invalidates that tap. The rest of the shade stays in place and does
-not care. The inbox checks again under its mutex
-before issuing a command. Replacing a notification while preserving its
-D-Bus ID still changes the revision. Buttons carry action keys rather
-than positions in the provider's action list.
+A press on the notification list resolves the card and the button under it
+in the displayed frame. Until release it keeps the notification's number,
+the action's key and the revision of that frame. The inbox checks under its
+mutex that the notification had the same title and actions then. A new
+notification that moves the card, or the next percent of a download, does
+not take the tap away. [Notifications](0027-notifications.md) has the
+rules.
 
 ## Release and execution
 
@@ -102,6 +103,7 @@ point so a preceding flick cannot act as a horizontal fling.
 | Bottom beside handle | Defer a possible app tap while navigation considers lift or switch. |
 | Overview card | An upward drag can dismiss the pressed card. A horizontal drag claims the carousel. Removing the card revokes its pending tap. |
 | Launcher | Vertical movement opens the drawer. Horizontal movement competes with a tap before paging. |
+| Notification list | Sideways on a card takes the card along. Up and down scrolls, and up from the end of the list drags the shade. A press on a moving list only stops it. |
 | Settings edge | A vertical scroll replays the original press and time to the list. An inward horizontal motion claims Back. |
 | Brightness and volume | Capture immediately. Crossing a sheet or app never transfers that drag. |
 

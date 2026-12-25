@@ -14,15 +14,17 @@ pub(super) enum Tile {
     Drawer,
     Shade,
     Settings,
+    Notices,
 }
 
 impl Tile {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Status,
         Self::Sprites,
         Self::Drawer,
         Self::Shade,
         Self::Settings,
+        Self::Notices,
     ];
 
     fn name(self) -> &'static str {
@@ -32,6 +34,7 @@ impl Tile {
             Self::Drawer => "drawer",
             Self::Shade => "shade",
             Self::Settings => "settings",
+            Self::Notices => "notices",
         }
     }
 
@@ -44,11 +47,14 @@ impl Tile {
             Self::Drawer => rect(0, a.top, a.pw, a.ph),
             Self::Shade => rect(a.shade_x, a.shade_y, a.pw, a.ph),
             Self::Settings => rect(a.settings_x, a.settings_y, a.pw, a.settings_height()),
+            Self::Notices => a.strip(),
         }
     }
 
     fn source(a: Atlas, src: Rect) -> Self {
-        if src.loc.y >= a.height {
+        if src.loc.y >= a.height && src.loc.x >= a.pw {
+            Self::Notices
+        } else if src.loc.y >= a.height {
             Self::Settings
         } else if src.loc.y >= a.shade_y && src.loc.x >= a.shade_x {
             Self::Shade
@@ -70,7 +76,7 @@ struct Slot {
 }
 
 #[derive(Default)]
-pub(super) struct Tiles([Slot; 5]);
+pub(super) struct Tiles([Slot; Tile::ALL.len()]);
 
 impl Tiles {
     pub fn invalidate(&mut self, tiles: &[Tile]) {
@@ -92,10 +98,10 @@ impl Tiles {
             slot.dirty = true;
         }
     }
-    pub fn release_settings(&mut self) {
-        self.0[Tile::Settings as usize].picture = None;
+    pub fn release(&mut self, tile: Tile) {
+        self.0[tile as usize].picture = None;
     }
-    fn needs_paint(&self, tile: Tile, required: &[bool; 5]) -> bool {
+    fn needs_paint(&self, tile: Tile, required: &[bool; Tile::ALL.len()]) -> bool {
         let slot = &self.0[tile as usize];
         required[tile as usize] && (slot.picture.is_none() || slot.dirty)
     }
@@ -301,7 +307,8 @@ mod tests {
         ] {
             for density in [3., 3.5, 4.] {
                 let p = Panel::scaled(size.into(), rotation, true, density);
-                let a = Atlas::new(&p).with_settings(true);
+                let mut a = Atlas::new(&p).with_settings(true);
+                a.cards = (a.pw / 2, a.ph);
                 let px = |dp: f64| (dp * a.scale).round() as i32;
                 for (tile, src) in [
                     (Tile::Status, rect(0, px(64.), px(32.), px(96.) - px(64.))),
@@ -313,6 +320,7 @@ mod tests {
                         Tile::Settings,
                         rect(0, a.settings_y, a.pw, a.settings_height()),
                     ),
+                    (Tile::Notices, a.strip()),
                 ] {
                     assert_eq!(Tile::source(a, src), tile);
                     assert!(tile.bounds(a).contains_rect(src));

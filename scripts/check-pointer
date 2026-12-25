@@ -352,27 +352,25 @@ if [[ ${2:-} == system ]]; then
     notify "New photo"
     await_frame banner notice 170,63
     printf '%s\n' '160 81' press '160 300' release >&3
-    await_frame inbox notice 134,431
+    await_frame inbox notice 250,464
     snapshot inbox
-    # Press Share on id 2, insert id 3 into its slot, then release. Neither
-    # action may fire. A fresh tap on the replacement must still work.
-    printf '%s\n' '102 513' press >&3
+    # Press Share on id 2 and let id 3 take its place before the release.
+    # The press belongs to the notification that was under the finger.
+    printf '%s\n' '102 549' press >&3
     snapshot pressed
     notify "Arrived during touch"
     snapshot replaced
-    echo release >&3
-    snapshot released
-    await_frame unchanged notice 134,431
     if grep -q 'member=ActionInvoked' "$artifacts/signals.log"; then exit 1; fi
-    printf '%s\n' '102 513' press release >&3
+    echo release >&3
     await_frame after-action blue 14,96
-    grep -A2 'member=ActionInvoked' "$artifacts/signals.log" | grep 'uint32 3'
+    grep -A2 'member=ActionInvoked' "$artifacts/signals.log" | grep 'uint32 2'
     grep -A2 'member=ActionInvoked' "$artifacts/signals.log" | grep 'string "share"'
+    if grep -A2 'member=ActionInvoked' "$artifacts/signals.log" | grep 'uint32 3'; then exit 1; fi
     printf '%s\n' '160 12' press '160 755' release >&3
-    await_frame remaining notice 134,431
+    await_frame remaining notice 250,464
     snapshot remaining
-    printf '%s\n' '351 393' press release >&3
-    await_frame cleared shade 134,431
+    printf '%s\n' '351 438' press release >&3
+    await_frame cleared shade 250,464
     echo 'Cover, desktop notifications, banner, action and clear verified.'
     exit 0
 fi

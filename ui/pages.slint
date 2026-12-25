@@ -1,4 +1,4 @@
-import {SystemUi, NoticeCard} from "system.slint";
+import {SystemUi} from "system.slint";
 import {Preferences} from "settings.slint";
 import {Theme} from "../look/theme.slint";
 export struct AppTile { app-index: int, title: string, icon: image, has-icon: bool, initial: string }
@@ -144,43 +144,34 @@ export component ShadePage inherits Rectangle {
             detail: root.torch < 0 ? @tr("Unavailable") : root.torch == 1 ? @tr("tile" => "On") : @tr("tile" => "Off");
             glyph: @image-url("icons/material/device_flashlight_on.svg"); toggle => {root.toggle-torch();} }
     }
-    property <int> page-index;
     property <bool> split: self.width >= 600px && self.height < 600px;
-    // Where the notifications are. The compositor treats their taps differently.
+    // Where the list of notifications is. src/notifications/list.rs places the cards there and
+    // takes the touches.
     out property <length> notices-x: notice-area.x;
     out property <length> notices-y: notice-area.y;
     out property <length> notices-width: notice-area.width;
-    out property <length> notices-height: notice-area.height;
     notice-area := Rectangle {
         x: root.split ? parent.width / 2 + 8px : root.pad;
         // The brightness rail spans both columns. Its whole row owns input.
         y: root.split ? tiles.y : tiles.y + tiles.height + 8px;
         width: parent.width - self.x - root.pad;
-        // Leave room for a complete card and its actions on short displays.
-        height: max(root.split ? min(176px, parent.height - self.y) : 0px,
-                    parent.height - self.y - 36px);
-        clip: true;
-        property <int> per-page: max(1, floor((self.height - 44px) / 140px));
-        property <int> last: max(0,ceil(SystemUi.notices.length / self.per-page) - 1);
-        property <int> page: min(self.last, root.page-index);
-        Text { x: 0; y: 0; height: 40px; text: @tr("Notifications"); color: #e4efe9; font-size: 17px; font-weight: 600; }
-        if SystemUi.notices.length > 0 : Rectangle {
-            x: parent.width - 92px; y: 0; width: 92px; height: 40px;
-            Text { text: @tr("Clear all"); color: #acebd6; horizontal-alignment: right; font-size: 14px; }
-            TouchArea { clicked => {SystemUi.clear-notices();} }
+        height: max(0px, parent.height - self.y);
+        Text { x: 0; y: 0; height: 40px; text: @tr("Notifications"); vertical-alignment: center; color: #e4efe9; font-size: 17px; font-weight: 600; }
+        if SystemUi.notice-count > 0 : Rectangle {
+            x: parent.width - 110px; y: 0; width: 110px; height: 40px;
+            accessible-role: button; accessible-label: @tr("Clear all"); accessible-action-default => {SystemUi.clear-notices();}
+            Text { width: parent.width; text: @tr("Clear all"); color: #acebd6; horizontal-alignment: right; font-size: 14px; }
         }
-        if notice-area.last > 0 : HorizontalLayout {
-            x: (parent.width - self.width)/2 + 18px; y: 0; height: 40px; width: min(112px, parent.width - 200px);
-            Rectangle { Text { text: "‹"; color: white; font-size: 23px; } TouchArea { clicked => {root.page-index = max(0,notice-area.page - 1);} } }
-            Text { text: "\{notice-area.page+1}/\{notice-area.last+1}"; color: #abc2bd; font-size: 12px; vertical-alignment: center; }
-            Rectangle { Text { text: "›"; color: white; font-size: 23px; } TouchArea { clicked => {root.page-index = min(notice-area.last,notice-area.page + 1);} } }
-        }
-        if SystemUi.notices.length == 0 : Text { x: 0; y: 44px; text: root.message == "" ? @tr("No notifications") : root.message; color: #a3bab9; font-size: 14px; }
-        for item[i] in SystemUi.notices : Rectangle {
-            x: 0; y: 42px + (i - notice-area.page * notice-area.per-page) * 140px;
-            width: parent.width; height: 134px;
-            if floor(i / notice-area.per-page) == notice-area.page : NoticeCard { item: item; }
-        }
+        if SystemUi.notice-count == 0 : Text { x: 0; y: 44px; text: root.message == "" ? @tr("No notifications") : root.message; color: #a3bab9; font-size: 14px; }
     }
-    TouchArea { x: (parent.width - 100px)/2; y: parent.height - 50px; width: 100px; height: 50px; clicked => { root.close(); } }
+    // What the compositor draws and moves, for a screen reader.
+    Rectangle {
+        x: 14px; y: root.compact ? 77px : 111px; width: parent.width - 28px; height: 60px;
+        accessible-role: slider; accessible-label: @tr("Brightness"); accessible-value: "\{Preferences.screen.brightness}%";
+        accessible-action-increment => { Preferences.screen.brightness = min(100, Preferences.screen.brightness + 5); }
+        accessible-action-decrement => { Preferences.screen.brightness = max(1, Preferences.screen.brightness - 5); }
+    }
+    TouchArea { x: (parent.width - 100px)/2; y: parent.height - 50px; width: 100px; height: 50px;
+        accessible-role: button; accessible-label: @tr("Close"); accessible-action-default => { root.close(); }
+        clicked => { root.close(); } }
 }

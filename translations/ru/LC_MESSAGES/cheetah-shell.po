@@ -926,3 +926,12 @@ msgstr "Только количество уведомлений"
 
 msgid "{} more"
 msgstr "Ещё {}"
+
+msgid "Show less"
+msgstr "Свернуть"
+
+msgid "Show more"
+msgstr "Показать полностью"
+
+msgid "Close"
+msgstr "Закрыть"

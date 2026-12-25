@@ -376,6 +376,15 @@ impl Compositor {
             self.shell.router.back.tick(now);
             self.shell.drawer.tick_on_output(now, self.bar.atlas.ph);
             self.shell.shade.tick_on_output(now, self.bar.atlas.ph);
+            if let Some(id) = self.shell.list.tick(now) {
+                let action = crate::notifications::Action::Dismiss(id);
+                self.shell
+                    .notice_actions
+                    .push(crate::notifications::Request::At(
+                        self.shell.notices.revision,
+                        action,
+                    ));
+            }
         }
         if self.shell.covered() {
             self.shell.router.events.retain(|e| {

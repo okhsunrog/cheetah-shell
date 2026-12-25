@@ -14,6 +14,7 @@ A Smithay compositor for the Pixel 7 Pro. The native session drives the DSI pane
 [Layout transactions](docs/0009-layout-transactions.md) coordinate fullscreen, rotation and keyboard insets across client commits.
 [Frame snapshots](docs/0006-frame-snapshots.md) describe how rendering and client input share geometry across display submissions.
 [Gesture ownership](docs/0013-input-routing.md) describes press targets, touch routing and cancellation.
+[Notifications](docs/0027-notifications.md) covers what rings, lights the cover and shows a banner, and the list in the shade.
 [Frame inspection](docs/0018-frame-inspection.md) shows hit regions, surface trees and damage.
 [Gesture replay](docs/0017-gesture-replay.md) records timed input from a test session or the nested playground.
 [Wayland access](docs/0015-wayland-access.md) lists connection roles and how to configure trusted layer clients.
@@ -500,17 +501,23 @@ mode. Pull a banner down to see the list. Swipe it sideways to dismiss it
 or up to hide just the banner. It then stays away when the application
 replaces the notification, unless that becomes critical. The progress of a
 download does not hold its banner either: a new version is news after ten
-seconds without one. Tap it for the default action. Use the
-arrows in the shade to page through notifications. A new one rings and
-vibrates through feedbackd and lights the cover of a dark display for six
-seconds, unless the proximity sensor says that the phone is in a pocket.
-The cover shows which applications have how many, never a text, and nothing
-on it can be tapped. Do not disturb, in the shade or in Settings →
-Notifications, leaves only critical ones. Low
-urgency messages only wait in the list. The last 64 entries live in memory
-until dismissal, explicit expiry, eviction or session exit. Transient
-messages skip the list. Cards render plain text and up to two extra
-actions. Inline replies and custom icons are not implemented.
+seconds without one. Tap it for the default action.
+
+The list in the shade scrolls. Swipe a card sideways to dismiss it, tap the
+mark in its corner for the whole text. An application with three or more
+notifications shows the newest one and a line that opens the rest. From the
+end of the list a swipe up closes the shade.
+
+A new notification rings and vibrates through feedbackd and lights the
+cover of a dark display for six seconds, unless the proximity sensor says
+that the phone is in a pocket. The cover shows which applications have how
+many, never a text, and nothing on it can be tapped. Do not disturb, in the
+shade or in Settings → Notifications, leaves only critical ones. Low urgency
+messages only wait in the list. The last 64 entries live in memory until
+dismissal, explicit expiry, eviction or session exit. Transient messages
+skip the list. Inline replies are not implemented. See
+[Notifications](docs/0027-notifications.md) for the rules, the hints and
+how the list moves.
 
 Use `nix develop -c env LIBGL_ALWAYS_SOFTWARE=1 scripts/check-pointer
 "$PWD/target/system-check" system` for the private nested test. It starts

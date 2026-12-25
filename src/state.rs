@@ -63,8 +63,7 @@ pub struct ShellState {
     /// Until when the cover of a blank display is lit for a notification. The
     /// session stays as closed as the dark display has left it.
     glance: Option<Instant>,
-    /// Where the shade has them, in dp of the page.
-    pub notice_area: smithay::utils::Rectangle<f64, smithay::utils::Logical>,
+    pub list: crate::notifications::list::List,
     pub notice_actions: Vec<crate::notifications::Request>,
     pub orientation: crate::panel::Rotation,
     pub rotation_mode: crate::display::RotationMode,
@@ -114,7 +113,7 @@ impl ShellState {
             notices: Default::default(),
             light_up: false,
             glance: None,
-            notice_area: Default::default(),
+            list: Default::default(),
             notice_actions: vec![],
             orientation: crate::panel::Rotation::Upright,
             rotation_mode: Default::default(),
@@ -278,7 +277,8 @@ impl ShellState {
                 && (self.router.back.animating()
                     || self.wm.lift.animating()
                     || self.drawer.animating()
-                    || self.shade.animating()))
+                    || self.shade.animating()
+                    || self.list.animating()))
                 || (self.settings_active() && ui.animating())
                 || self
                     .opening

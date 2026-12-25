@@ -2,6 +2,7 @@
 //! Convert device events at the boundary, arbitrate, then apply effects.
 use crate::focus::KeyboardTarget;
 use crate::gesture::arena::{Arena, Kind};
+use crate::notifications::list::Spot;
 use crate::scheduler::Reason;
 use crate::state::ShellState;
 use smithay::backend::input::{ButtonState, KeyState, Keycode, TouchSlot};
@@ -105,8 +106,15 @@ enum Contact {
     Shade {
         start: [f64; 2],
         open: bool,
-        /// Of the list, for a press on it.
-        revision: Option<crate::notifications::Revision>,
+    },
+    /// The list of notifications on the open shade.
+    Notices {
+        start: [f64; 2],
+        spot: Option<Spot>,
+        /// Of the list on the display.
+        revision: crate::notifications::Revision,
+        /// Whether the list scrolls with a finger that goes up, or down.
+        reach: (bool, bool),
     },
 }
 /// Locations are normalized to the whole, unrotated output, as in libinput.
@@ -269,9 +277,42 @@ impl ShellState {
             && !self.drawer.engaged()
             && hit.iter().all(|v| (0. ..=1.).contains(v))
     }
-    fn on_notices(&self, p: [f64; 2]) -> bool {
-        self.notice_area
-            .contains((p[0] * self.light.width, p[1] * self.height_dp))
+    /// How far a finger takes the banner along, in dp.
+    pub fn banner_pull(&self) -> [f64; 2] {
+        let Some(Contact::Banner(_, false, start)) = &self.router.contact else {
+            return [0., 0.];
+        };
+        let p = self.router.pointer;
+        let dx = (p[0] - start[0]) * self.light.width;
+        let dy = (p[1] - start[1]) * self.height_dp;
+        if dx.abs() > dy.abs() {
+            [dx, 0.]
+        } else {
+            // Down opens the shade. The banner only says that it has understood.
+            [0., dy.min(24.)]
+        }
+    }
+    /// Follows a finger on the list once it is clear what the finger does.
+    fn move_notices(&mut self, p: [f64; 2], now: Instant) {
+        let at = self.list.point(p);
+        match self.router.arena.winner() {
+            Some(Kind::Page) => self.list.drag(at.1, now),
+            Some(Kind::Dismiss) => {
+                if let Some(Contact::Notices {
+                    spot: Some(spot), ..
+                }) = &self.router.contact
+                {
+                    self.list.swipe(spot, at.0, now);
+                }
+            }
+            Some(Kind::Shade) => {
+                if !self.shade.held() {
+                    self.shade.begin(p[1], now);
+                }
+                self.shade.motion(p[1]);
+            }
+            _ => {}
+        }
     }
     fn on_handle(&self, p: [f64; 2]) -> bool {
         p[1] >= self.handle_top && (self.handle_x[0]..=self.handle_x[1]).contains(&p[0])
@@ -366,14 +407,24 @@ impl ShellState {
                     preview: self.shade.position >= 0.99,
                 }
             }
-            Target::Shade(position, revision) => {
+            Target::Notices(spot, revision) => {
+                self.router.client_events.push(ClientEvent::Leave);
+                // A finger that stops the list means nothing else.
+                let spot = spot.filter(|_| !self.list.stop());
+                Contact::Notices {
+                    start: p,
+                    spot,
+                    revision,
+                    reach: self.list.reach(),
+                }
+            }
+            Target::Shade(position) => {
                 self.shade.position = position;
                 self.router.client_events.push(ClientEvent::Leave);
                 self.shade.begin(p[1], now);
                 Contact::Shade {
                     start: p,
                     open: position >= 0.99,
-                    revision,
                 }
             }
             Target::Card { hit, modal, index } => {
@@ -456,7 +507,8 @@ impl ShellState {
                 }
                 return;
             }
-            Some(Contact::Banner(..) | Contact::Power(_) | Contact::Pad) => return,
+            Some(Contact::Power(_) | Contact::Pad) => return,
+            Some(Contact::Banner(..)) => {}
             Some(Contact::Light { .. }) => {
                 self.light.slide(p[0]);
             }
@@ -496,6 +548,7 @@ impl ShellState {
             Some(Contact::Shade { .. }) => {
                 self.shade.motion(p[1]);
             }
+            Some(Contact::Notices { .. }) => self.move_notices(p, now),
             Some(Contact::Launcher { .. }) => {
                 if self.router.arena.winner() == Some(Kind::Drawer) {
                     self.drawer
@@ -560,6 +613,11 @@ impl ShellState {
             Motion::FinishDrawer(y) => self.drawer.end(y, now),
             Motion::CancelShade => self.shade.cancel(now),
             Motion::FinishShade(y) => self.shade.end(y, now),
+            Motion::CancelNotices => {
+                self.list.cancel(now);
+                self.shade.cancel(now);
+            }
+            Motion::FinishNotices => self.list.release(now),
         }
         let p = self.router.pointer;
         match finish.action {
@@ -585,6 +643,7 @@ impl ShellState {
             Action::ClosePowerMenu => self.close_power_menu(),
             Action::CloseShade => self.shade.close(now),
             Action::OpenShade => self.shade.open(now),
+            Action::ToggleNotices(spot) => self.list.toggle(&spot),
             Action::Shell(event) => self.router.events.push(event),
             Action::SettingsTap(start, down) => self.router.events.extend([
                 ShellEvent::SettingsTouch(start, TouchPhase::Started, down),

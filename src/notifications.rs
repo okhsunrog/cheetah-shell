@@ -1,15 +1,17 @@
 use crate::{
-    shell_ui::{Notice, ShellUi, SystemUi},
+    shell_ui::{ShellUi, SystemUi},
     state::ShellState,
 };
 use bell::{Bell, Ring};
+use chrono::{DateTime, Local};
+use picture::{Hints, Pixels};
 use slint::ComponentHandle;
 use smithay::reexports::calloop::{
     LoopHandle,
     ping::{self, Ping},
 };
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::VecDeque,
     sync::{
         Arc, Mutex,
         mpsc::{Receiver, TryRecvError},
@@ -17,40 +19,45 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::mpsc;
-use zbus::{connection::Builder, message::Header, zvariant::OwnedValue};
+use zbus::{connection::Builder, message::Header};
 
 mod bell;
+pub mod list;
+mod picture;
 
 const BUS: &str = "org.freedesktop.Notifications";
 const PATH: &str = "/org/freedesktop/Notifications";
 const LIMIT: usize = 64;
+/// A card has room for this many.
+const BUTTONS: usize = 3;
 /// A new version of a notification is news if the last one is older than this.
 /// Progress of a download is not.
 const PAUSE: Duration = Duration::from_secs(10);
 
 /// Incremented under the inbox lock, including replacements with the same
-/// public D-Bus id. The displayed list is a capability for this revision only.
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+/// public D-Bus id. The displayed list is a capability for what it had then.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Revision(u64);
 
 impl Revision {
     pub fn next(self) -> Self {
-        Self(self.0.wrapping_add(1))
+        Self(self.0 + 1)
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct NoticeId(pub u32);
 
 #[derive(Clone, Copy, Default)]
 pub struct Model {
     pub revision: Revision,
-    pub banner: Option<NoticeId>,
+    /// With the revision that gave it its title and its actions.
+    pub banner: Option<(NoticeId, Revision)>,
 }
 
 impl Model {
     pub fn contains(self, banner: crate::system::Banner) -> bool {
-        self.banner == Some(banner.id) && self.revision == banner.revision
+        self.banner == Some((banner.id, banner.revision))
     }
 }
 
@@ -129,6 +136,25 @@ enum Effect {
     Close,
 }
 
+/// A notification as the shell shows it.
+#[derive(Clone)]
+pub struct Row {
+    pub id: NoticeId,
+    /// Notifications of one application belong together.
+    pub group: String,
+    pub app: String,
+    /// The desktop entry, or nothing.
+    pub desktop: String,
+    pub icon: String,
+    pub title: String,
+    pub body: String,
+    pub time: DateTime<Local>,
+    pub urgent: bool,
+    /// Keys and labels.
+    pub actions: Vec<(String, String)>,
+    pub picture: Option<Pixels>,
+}
+
 #[derive(Clone)]
 struct Entry {
     id: u32,
@@ -152,6 +178,16 @@ struct Entry {
     arrived: Instant,
     /// The user has put its banner away. It has been seen.
     seen: bool,
+    /// The revision that brought its title and its actions. Somebody who saw
+    /// an older list does not know what a tap would do.
+    since: Revision,
+    /// When it asked for attention the last time.
+    time: DateTime<Local>,
+    /// The name of an icon.
+    icon: String,
+    /// A file or an icon for the picture, if the message has no pixels.
+    file: Option<String>,
+    picture: Option<Pixels>,
 }
 impl Entry {
     fn ring(&self) -> Ring {
@@ -169,24 +205,28 @@ impl Entry {
         let changed = (&self.title, &self.body) != (&old.title, &old.body);
         !old.seen && changed && self.arrived.duration_since(old.arrived) >= PAUSE
     }
-    fn row(&self) -> Notice {
-        let mut labels = self
-            .actions
-            .iter()
-            .filter(|(k, _)| k != "default")
-            .map(|(key, label)| (key.as_str(), label.as_str()));
-        let (primary_key, primary) = labels.next().unwrap_or_default();
-        let (secondary_key, secondary) = labels.next().unwrap_or_default();
-        Notice {
-            id: self.id as i32,
-            app: self.app.as_str().into(),
-            title: self.title.as_str().into(),
-            body: self.body.as_str().into(),
+    fn row(&self) -> Row {
+        let desktop = self.desktop.clone().unwrap_or_default();
+        let group = [&desktop, &self.app, &self.owner];
+        let group = group.into_iter().find(|s| !s.is_empty()).cloned();
+        Row {
+            id: NoticeId(self.id),
+            group: group.unwrap_or_default(),
+            app: self.app.clone(),
+            desktop,
+            icon: self.icon.clone(),
+            title: self.title.clone(),
+            body: self.body.clone(),
+            time: self.time,
             urgent: self.urgent,
-            primary: primary.into(),
-            primary_key: primary_key.into(),
-            secondary: secondary.into(),
-            secondary_key: secondary_key.into(),
+            actions: self
+                .actions
+                .iter()
+                .filter(|(key, _)| key != "default")
+                .take(BUTTONS)
+                .cloned()
+                .collect(),
+            picture: self.picture.clone(),
         }
     }
 }
@@ -198,8 +238,9 @@ struct Inbox {
     revision: Revision,
     next: u32,
     entries: Vec<Entry>,
-    /// An application that did not notice goes on replacing them.
-    dismissed: VecDeque<Entry>,
+    /// Those that the user has dealt with. Their application may go on
+    /// replacing them.
+    gone: VecDeque<Entry>,
     banner: Option<(u32, Instant)>,
     /// Those that ask for attention since the last update of the shell.
     news: Vec<u32>,
@@ -218,24 +259,30 @@ impl Inbox {
             let _ = self.out.send(Signal::Closed(id, reason));
         }
     }
-    fn dismiss(&mut self, id: u32) {
+    /// The user has dealt with it. `seen` also makes later versions quiet.
+    fn put_away(&mut self, id: u32, seen: bool) {
         if let Some(entry) = self.entries.iter().find(|e| e.id == id) {
             let entry = Entry {
-                seen: true,
+                seen,
+                picture: None,
                 ..entry.clone()
             };
-            self.dismissed.truncate(LIMIT - 1);
-            self.dismissed.push_front(entry);
+            self.gone.truncate(LIMIT - 1);
+            self.gone.push_front(entry);
         }
         self.remove(id, 2);
     }
     fn put(&mut self, mut entry: Entry, replace: u32) -> u32 {
+        self.revision = self.revision.next();
+        entry.since = self.revision;
         let same = |e: &Entry| e.id == replace && e.owner == entry.owner;
+        let mut place = 0;
         let old = if let Some(i) = self.entries.iter().position(same) {
+            place = i;
             Some(self.entries.remove(i))
         } else {
-            let i = self.dismissed.iter().position(same);
-            i.and_then(|i| self.dismissed.remove(i))
+            let i = self.gone.iter().position(same);
+            i.and_then(|i| self.gone.remove(i))
         };
         let alert = old.as_ref().is_none_or(|old| entry.alerts_after(old));
         if self.entries.len() >= LIMIT {
@@ -244,6 +291,17 @@ impl Inbox {
         if let Some(old) = old {
             entry.id = old.id;
             entry.seen = old.seen && !alert;
+            if (&entry.title, &entry.actions) == (&old.title, &old.actions) {
+                entry.since = old.since;
+            }
+            if entry.file == old.file && entry.picture.is_none() {
+                entry.picture = old.picture;
+            }
+            if alert {
+                place = 0;
+            } else {
+                entry.time = old.time;
+            }
         } else {
             loop {
                 self.next = self.next % (i32::MAX as u32) + 1;
@@ -261,10 +319,19 @@ impl Inbox {
                 entry.arrived + Duration::from_secs(if entry.urgent { 8 } else { 5 }),
             ));
         }
-        self.revision = self.revision.next();
-        self.entries.insert(0, entry);
+        self.entries.insert(place.min(self.entries.len()), entry);
         self.dirty = true;
         id
+    }
+    /// The picture has been read. The notification may have another one now.
+    fn illustrate(&mut self, id: u32, file: &str, picture: Pixels) {
+        if let Some(e) = self.entries.iter_mut().find(|e| e.id == id)
+            && e.file.as_deref() == Some(file)
+        {
+            e.picture = Some(picture);
+            self.revision = self.revision.next();
+            self.dirty = true;
+        }
     }
     fn expire(&mut self, now: Instant) {
         if self.banner.is_some_and(|(_, t)| now >= t) {
@@ -281,26 +348,31 @@ impl Inbox {
     }
     fn act(&mut self, revision: Revision, action: Action) -> Effect {
         // A D-Bus message may already have changed the inbox even though
-        // the Slint model has not been refreshed by the event loop yet.
-        if revision != self.revision {
-            return Effect::Ignore;
-        }
+        // the display has not been refreshed yet. What came later, or means
+        // something else now, is not what the user has seen.
         let id = match &action {
             Action::Clear => {
-                while let Some(e) = self.entries.last() {
-                    self.dismiss(e.id);
+                let known = self.entries.iter().filter(|e| e.since <= revision);
+                for id in known.map(|e| e.id).collect::<Vec<_>>() {
+                    self.put_away(id, true);
                 }
                 return Effect::Stay;
             }
-            Action::Dismiss(id) => {
-                self.dismiss(id.0);
-                return Effect::Stay;
+            Action::Dismiss(id) | Action::Expand(id) | Action::Hide(id) | Action::Invoke(id, _) => {
+                id.0
             }
-            Action::Expand(id) | Action::Hide(id) | Action::Invoke(id, _) => id.0,
         };
-        let Some(e) = self.entries.iter_mut().find(|e| e.id == id) else {
+        let Some(e) = self
+            .entries
+            .iter_mut()
+            .find(|e| e.id == id && e.since <= revision)
+        else {
             return Effect::Ignore;
         };
+        if matches!(action, Action::Dismiss(_)) {
+            self.put_away(id, true);
+            return Effect::Stay;
+        }
         if matches!(action, Action::Hide(_)) {
             e.seen = true;
         }
@@ -314,7 +386,7 @@ impl Inbox {
             Action::Invoke(_, key) if e.actions.iter().any(|(k, _)| *k == key) => {
                 let _ = self.out.send(Signal::Action(id, key));
                 if !e.resident {
-                    self.remove(id, 2);
+                    self.put_away(id, false);
                 }
                 Effect::Close
             }
@@ -331,13 +403,19 @@ fn text(s: &str, limit: usize) -> String {
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect()
 }
+/// The whole text, with its paragraphs. A card shows two lines of it until it
+/// is asked for more.
+fn lines(s: &str) -> String {
+    let lines: Vec<_> = s.trim().lines().map(|l| text(l, 4000)).collect();
+    lines.join("\n").chars().take(4000).collect()
+}
 fn sender(h: &Header<'_>) -> String {
     h.sender().map(ToString::to_string).unwrap_or_default()
 }
 #[zbus::interface(name = "org.freedesktop.Notifications")]
 impl Service {
     fn get_capabilities(&self) -> Vec<&str> {
-        vec!["body", "actions", "persistence"]
+        vec!["body", "actions", "icon-static", "persistence"]
     }
     #[zbus(out_args("name", "vendor", "version", "spec_version"))]
     fn get_server_information(&self) -> (&str, &str, &str, &str) {
@@ -348,31 +426,27 @@ impl Service {
         &self,
         app_name: &str,
         replaces_id: u32,
-        _app_icon: &str,
+        app_icon: &str,
         summary: &str,
         body: &str,
         actions: Vec<String>,
-        hints: HashMap<String, OwnedValue>,
+        hints: Hints,
         expire_timeout: i32,
         #[zbus(header)] header: Header<'_>,
     ) -> u32 {
-        let hint = |k: &str| {
-            hints
-                .get(k)
-                .and_then(|v| bool::try_from(v).ok())
-                .unwrap_or(false)
-        };
-        let word = |k: &str| {
-            hints
-                .get(k)
-                .and_then(|v| <&str>::try_from(v).ok())
-                .unwrap_or_default()
-        };
         let urgency = hints
+            .values
             .get("urgency")
             .and_then(|v| u8::try_from(v).ok())
             .unwrap_or(1);
-        let transient = hint("transient");
+        // An icon given as a file is most often a picture for this message.
+        let icon = picture::source(app_icon).unwrap_or_default();
+        let file = ["image-path", "image_path"]
+            .into_iter()
+            .find_map(|key| picture::source(hints.text(key)))
+            .or_else(|| icon.starts_with('/').then(|| icon.clone()))
+            .filter(|_| hints.picture.is_none());
+        let transient = hints.flag("transient");
         let arrived = Instant::now();
         let ttl = match expire_timeout {
             n if n > 0 => Some(Duration::from_millis(n as u64)),
@@ -383,12 +457,12 @@ impl Service {
             id: 0,
             owner: sender(&header),
             app: text(app_name, 80),
-            desktop: Some(text(word("desktop-entry"), 200)).filter(|id| !id.is_empty()),
-            ring: bell::event(word("category")),
+            desktop: Some(text(hints.text("desktop-entry"), 200)).filter(|id| !id.is_empty()),
+            ring: bell::event(hints.text("category")),
             low: urgency == 0,
-            silent: hint("suppress-sound"),
+            silent: hints.flag("suppress-sound"),
             title: text(summary, 200),
-            body: text(body, 1000),
+            body: lines(body),
             urgent: urgency == 2,
             actions: actions
                 .as_chunks::<2>()
@@ -398,14 +472,32 @@ impl Service {
                 .filter(|a| a[0].len() <= 256)
                 .map(|a| (a[0].clone(), text(&a[1], 80)))
                 .collect(),
-            resident: hint("resident"),
+            resident: hints.flag("resident"),
             transient,
             expires: ttl.map(|t| arrived + t),
             arrived,
             seen: false,
+            since: Revision::default(),
+            time: Local::now(),
+            icon: if icon.starts_with('/') {
+                String::new()
+            } else {
+                icon
+            },
+            file: file.clone(),
+            picture: hints.picture,
         };
         let id = self.0.lock().unwrap().put(entry, replaces_id);
         self.1.ping();
+        if let Some(file) = file {
+            let (inbox, ping) = (self.0.clone(), self.1.clone());
+            tokio::spawn(async move {
+                if let Some(picture) = picture::load(file.clone()).await {
+                    inbox.lock().unwrap().illustrate(id, &file, picture);
+                    ping.ping();
+                }
+            });
+        }
         id
     }
     fn close_notification(&self, id: u32, #[zbus(header)] header: Header<'_>) {
@@ -452,7 +544,7 @@ impl Hub {
             revision: Revision::default(),
             next: 0,
             entries: vec![],
-            dismissed: Default::default(),
+            gone: Default::default(),
             banner: None,
             news: vec![],
             dirty: true,
@@ -586,7 +678,6 @@ impl Hub {
             .filter(|e| !e.transient)
             .map(Entry::row)
             .collect();
-        sys.set_notices(rows.as_slice().into());
         let shown = |sys: &SystemUi| Settings {
             quiet: sys.get_quiet(),
             wake: sys.get_wake_notices(),
@@ -599,25 +690,17 @@ impl Hub {
         let banner = inbox
             .entries
             .iter()
-            .find(|e| Some(e.id) == inbox.banner.map(|b| b.0))
-            .map(Entry::row)
-            .unwrap_or_default();
+            .find(|e| inbox.banner.is_some_and(|(id, _)| id == e.id));
         input.notices = Model {
             revision: inbox.revision,
-            banner: inbox.banner.map(|(id, _)| NoticeId(id)),
+            banner: banner.map(|e| (NoticeId(e.id), e.since)),
         };
-        sys.set_banner(banner);
-        let names: Vec<_> = inbox
-            .entries
-            .iter()
-            .filter(|e| !e.transient)
-            .map(|e| (e.desktop.clone().unwrap_or_default(), e.app.clone()))
-            .collect();
-        ui.name_applications(if self.settings.names { &names } else { &[] });
+        ui.show_banner(banner.map(Entry::row).as_ref());
+        ui.show_applications(&rows, self.settings.names);
+        input.list.set(rows);
         if changed {
             ui.invalidate_settings();
         }
-        ui.invalidate_notices();
         input.requests.request(crate::scheduler::Reason::Shell);
     }
 }
@@ -656,7 +739,7 @@ mod tests {
                 revision: Revision::default(),
                 next: 0,
                 entries: vec![],
-                dismissed: Default::default(),
+                gone: Default::default(),
                 banner: None,
                 news: vec![],
                 dirty: false,
@@ -686,6 +769,11 @@ mod tests {
             expires: None,
             arrived: Instant::now(),
             seen: false,
+            since: Revision::default(),
+            time: Local::now(),
+            icon: String::new(),
+            file: None,
+            picture: None,
         }
     }
     #[test]
@@ -726,6 +814,25 @@ mod tests {
             assert_eq!(i.banner.map(|(b, _)| b), Some(id));
             // A stranger cannot take the number over.
             assert_ne!(i.put(entry("b"), id), id);
+        }
+    }
+    /// An answer to one message says nothing about the next one. Progress that
+    /// goes on must not fill the list either.
+    #[test]
+    fn what_was_answered_keeps_its_number_and_is_news_again_after_a_pause() {
+        let start = Instant::now();
+        let at = |ms: u64, body: &str| Entry {
+            arrived: start + Duration::from_millis(ms),
+            body: body.into(),
+            ..entry("a")
+        };
+        for (ms, news) in [(200, false), (60_000, true)] {
+            let (mut i, _rx) = inbox();
+            let id = i.put(at(0, "One"), 0);
+            i.act(i.revision, Action::Invoke(NoticeId(id), "default".into()));
+            assert!(i.entries.is_empty());
+            assert_eq!(i.put(at(ms, "Two"), id), id);
+            assert_eq!((i.entries.len(), i.banner.is_some()), (1, news), "{ms}");
         }
     }
     #[test]
@@ -777,6 +884,76 @@ mod tests {
         let ring = i.entries[0].ring();
         assert_eq!((ring.app.as_str(), ring.silent), ("org.example.Mail", true));
     }
+    /// Progress changes the words many times during a tap.
+    #[test]
+    fn a_tap_holds_while_the_words_change_and_clear_leaves_what_came_later() {
+        let (mut i, mut rx) = inbox();
+        let id = i.put(entry("a"), 0);
+        let displayed = i.revision;
+        for step in 0..5 {
+            let next = Entry {
+                body: format!("{step} %"),
+                ..entry("a")
+            };
+            i.put(next, id);
+        }
+        let later = i.put(entry("a"), 0);
+        i.act(displayed, Action::Invoke(NoticeId(id), "reply".into()));
+        assert!(
+            matches!(rx.try_recv().unwrap(), Signal::Action(n, key) if n == id && key == "reply")
+        );
+        let kept = i.put(entry("a"), 0);
+        i.act(displayed.next(), Action::Clear);
+        assert_eq!(
+            i.entries.iter().map(|e| e.id).collect::<Vec<_>>(),
+            [kept, later]
+        );
+        i.act(i.revision, Action::Clear);
+        assert!(i.entries.is_empty());
+    }
+    /// Two downloads must not change places all the time.
+    #[test]
+    fn progress_keeps_its_place_and_its_time_and_news_go_to_the_top() {
+        let (mut i, _rx) = inbox();
+        let start = Instant::now();
+        let at = |ms: u64, body: &str| Entry {
+            arrived: start + Duration::from_millis(ms),
+            body: body.into(),
+            ..entry("a")
+        };
+        let first = i.put(at(0, "1 %"), 0);
+        let second = i.put(at(10, "1 %"), 0);
+        let time = i.entries[1].time;
+        i.put(at(200, "2 %"), first);
+        let order = |i: &Inbox| i.entries.iter().map(|e| e.id).collect::<Vec<_>>();
+        assert_eq!(order(&i), [second, first]);
+        assert_eq!(i.entries[1].time, time);
+        i.put(at(60_000, "Done"), first);
+        assert_eq!(order(&i), [first, second]);
+        let row = i.entries[0].row();
+        assert_eq!((row.group.as_str(), row.actions.len()), ("Test", 1));
+    }
+    #[test]
+    fn a_picture_that_was_read_too_late_is_dropped() {
+        let (mut i, _rx) = inbox();
+        let with = |file: &str| Entry {
+            file: Some(file.into()),
+            ..entry("a")
+        };
+        let id = i.put(with("/a.png"), 0);
+        i.put(with("/b.png"), id);
+        i.illustrate(id, "/a.png", Pixels::new(1, 1));
+        assert!(i.entries[0].picture.is_none());
+        i.illustrate(id, "/b.png", Pixels::new(2, 1));
+        // The same file again: it need not vanish until it is read once more.
+        i.put(with("/b.png"), id);
+        assert_eq!(i.entries[0].picture.as_ref().unwrap().width(), 2);
+    }
+    #[test]
+    fn the_body_keeps_its_paragraphs() {
+        assert_eq!(lines(" One\ttwo\r\n\nthree\n"), "One two\n\nthree");
+        assert_eq!(lines(&"a".repeat(9000)).len(), 4000);
+    }
     #[test]
     fn expiry_and_resident_action() {
         let (mut i, mut rx) = inbox();
@@ -811,12 +988,13 @@ mod tests {
         next.actions = vec![("delete".into(), "Delete".into())];
         assert_eq!(i.put(next, id), id);
         for action in [
-            Action::Clear,
             Action::Dismiss(NoticeId(id)),
             Action::Invoke(NoticeId(id), "delete".into()),
         ] {
             assert_eq!(i.act(displayed, action), Effect::Ignore);
         }
+        i.act(displayed, Action::Clear);
+        assert_eq!(i.entries.len(), 1);
         assert!(rx.try_recv().is_err());
         let displayed = i.revision;
         assert_eq!(

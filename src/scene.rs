@@ -481,6 +481,9 @@ impl Plan {
                 1.,
                 Clip::Output,
             );
+            for (src, dst, alpha) in f.notice_cards() {
+                self.sprite(src, dst, alpha, Clip::Output);
+            }
         }
         if shown > 0 || f.preview {
             self.light(

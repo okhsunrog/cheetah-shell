@@ -651,6 +651,10 @@ fn describe_scene(f: &crate::layout::ShellFrame) -> serde_json::Value {
         "volume":f.layers.volume().map(bounds),"banner":f.layers.iter().find_map(|l| match l {
             crate::system::Layer::Banner(_,r) => Some(bounds(r)), _ => None
         }),
+        "notices":f.list.spots().into_iter().map(|(spot, mut r)| {
+            r.loc += f.panel.app.loc;
+            json!({"spot":format!("{spot:?}"),"bounds":bounds(r)})
+        }).collect::<Vec<_>>(),
         "power":f.layers.power().map(|(_,cells)|cells.map(bounds)),
         "cover":f.cover.map(bounds),"pad":f.pad.map(|g|g.cells().map(bounds)),"opening":f.opening.map(|v|bounds(v.card)),
     })
