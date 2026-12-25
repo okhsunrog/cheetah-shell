@@ -66,6 +66,9 @@ pub struct Room {
     pub edge_to_edge: bool,
     /// The bottom of the caret in the window, if it is typed into.
     pub caret: Option<f64>,
+    /// The client keeps clear of the keyboard itself. It only has to hear how
+    /// much of the window that covers.
+    pub informed: bool,
 }
 impl Room {
     pub fn of(surface: &WlSurface) -> Self {
@@ -85,8 +88,20 @@ impl Room {
             cell.set(room);
         });
     }
+    /// The caret, if the window makes room for the keyboard to show it.
+    pub fn yields(self) -> Option<f64> {
+        self.caret.filter(|_| !self.informed)
+    }
+    /// The height under the keyboard, for a window that does not.
+    pub(super) fn covered(self, panel: &Panel) -> i32 {
+        if self.caret.is_none() || !self.informed {
+            return 0;
+        }
+        let whole = panel.client_area(self.edge_to_edge);
+        whole.size.h - panel.typing_area(self.edge_to_edge).size.h
+    }
     pub fn area(self, panel: &Panel) -> Rect {
-        if self.caret.is_some() {
+        if self.yields().is_some() {
             panel.typing_area(self.edge_to_edge)
         } else {
             panel.client_area(self.edge_to_edge)

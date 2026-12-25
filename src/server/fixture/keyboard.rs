@@ -1,5 +1,7 @@
 //! One client plays both the application and the on-screen keyboard. The
 //! server tells them apart by window and role, never by process.
+pub(super) mod insets;
+
 use super::layers::PanelClient;
 use super::*;
 use wayland_protocols::wp::text_input::zv3::client::{
