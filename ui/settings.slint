@@ -881,7 +881,13 @@ export component SettingsPage inherits Rectangle {
         root.page == Section.bluetooth ? "Bluetooth" :
         root.page == Section.bluetooth-device ? BluetoothUi.selected.name :
         root.page == Section.battery ? @tr("Battery") : @tr("About device");
-    changed page => { scroll.content-y = 0px; }
+    // The two lists that lead to other pages are found again where they were left.
+    private property <length> main-y;
+    private property <length> apps-y;
+    changed page => {
+        scroll.content-y = root.page == Section.main ? root.main-y : root.page == Section.apps ? root.apps-y : 0px;
+        if root.page == Section.main { root.apps-y = 0px; }
+    }
     header := Rectangle {
         x: 0; y: 0; width: parent.width; height: Preferences.header-height;
         Rectangle {
@@ -900,6 +906,10 @@ export component SettingsPage inherits Rectangle {
     scroll := Flickable {
         x: 0; y: header.height; width: parent.width; height: max(1px, parent.height - self.y - Preferences.bottom-inset);
         content-y <=> Preferences.scroll-y;
+        changed content-y => {
+            if root.page == Section.main { root.main-y = self.content-y; }
+            if root.page == Section.apps { root.apps-y = self.content-y; }
+        }
         content-width: self.width; content-height: body.height + Preferences.overscan;
         body := VerticalLayout {
             x: 14px; y: Preferences.list-inset; width: scroll.width - 28px; height: self.preferred-height;

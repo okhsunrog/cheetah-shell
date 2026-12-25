@@ -14,6 +14,9 @@ So the progress of a download shows its banner once and stays where it is in the
 notification for all its messages is heard again. An application may go on replacing one that the user has dismissed or
 answered. It comes back under its old number, and the same rules decide whether it is heard.
 
+A notification is replaced by the connection that sent it or by one with the same application name, as with `notify-send -r`.
+Any program of the session can close one whose number it knows.
+
 A sender can decide itself with `x-denial-alert`, a hint of [Denial](https://github.com/denialwm/denial). [droidloom](0024-android-windows.md)
 gives it to each notification of Android, by the rules that the user has set there. It wins over the ones above and over a low
 urgency, but not over do not disturb.

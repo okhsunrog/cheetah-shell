@@ -299,7 +299,10 @@ impl Inbox {
     fn put(&mut self, mut entry: Entry, replace: u32) -> u32 {
         self.revision = self.revision.next();
         entry.since = self.revision;
-        let same = |e: &Entry| e.id == replace && e.owner == entry.owner;
+        // Scripts send each version from a new connection, under the same name.
+        let same = |e: &Entry| {
+            e.id == replace && (e.owner == entry.owner || !e.app.is_empty() && e.app == entry.app)
+        };
         let mut place = 0;
         let old = if let Some(i) = self.entries.iter().position(same) {
             place = i;
@@ -539,13 +542,11 @@ impl Service {
         }
         id
     }
-    fn close_notification(&self, id: u32, #[zbus(header)] header: Header<'_>) {
+    /// Whoever knows the number: a script closes what an earlier call of it
+    /// has shown, from another connection.
+    fn close_notification(&self, id: u32) {
         let mut inbox = self.0.lock().unwrap();
-        if inbox
-            .entries
-            .iter()
-            .any(|e| e.id == id && e.owner == sender(&header))
-        {
+        if inbox.entries.iter().any(|e| e.id == id) {
             inbox.remove(id, 3);
             self.1.ping();
         }
@@ -812,6 +813,12 @@ mod tests {
             rx,
         )
     }
+    fn stranger() -> Entry {
+        Entry {
+            app: "Other".into(),
+            ..entry("c")
+        }
+    }
     fn entry(owner: &str) -> Entry {
         Entry {
             id: 0,
@@ -918,7 +925,8 @@ mod tests {
         let (mut i, mut rx) = inbox();
         let id = i.put(entry("a"), 0);
         assert_eq!(i.put(entry("a"), id), id);
-        assert_ne!(i.put(entry("b"), id), id);
+        assert_eq!(i.put(entry("b"), id), id);
+        assert_ne!(i.put(stranger(), id), id);
         assert_eq!(i.entries.len(), 2);
         i.act(
             i.revision,
@@ -955,7 +963,7 @@ mod tests {
             assert_eq!(i.put(failed, id), id);
             assert_eq!(i.banner.map(|(b, _)| b), Some(id));
             // A stranger cannot take the number over.
-            assert_ne!(i.put(entry("b"), id), id);
+            assert_ne!(i.put(stranger(), id), id);
         }
     }
     /// An answer to one message says nothing about the next one. Progress that

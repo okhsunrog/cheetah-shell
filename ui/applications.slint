@@ -12,6 +12,8 @@ export global AppsUi {
     callback mute(int);
     callback extend(int);
     public pure function state-of(app: ApplicationRow) -> string {
-        return app.running ? @tr("Running") : app.muted ? @tr("No notifications from it") : app.hidden ? @tr("Hidden") : "";
+        let state = app.running ? @tr("Running") : app.muted ? @tr("No notifications from it") : app.hidden ? @tr("Hidden") : "";
+        // Android brings its own Files and Settings.
+        return !app.android ? state : state == "" ? "Android" : "Android · " + state;
     }
 }
