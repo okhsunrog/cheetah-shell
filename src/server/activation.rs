@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     scheduler::Reason,
-    wm::{TaskId, WindowManager},
+    wm::{TaskId, WindowId, WindowManager},
 };
 use smithay::{
     input::Seat,
@@ -121,6 +121,16 @@ impl Server {
     pub fn sync_launch_grant(&mut self, grant: Option<&XdgActivationToken>) {
         self.activation
             .retain_tokens(|token, data| data.client_id.is_some() || Some(token) == grant);
+    }
+
+    /// The window that waits to come to the front. It gets there with the
+    /// next frame at the earliest, and should not be told that it is hidden
+    /// before.
+    pub fn asked(&self) -> Option<WindowId> {
+        let pending = self.policy.pending.as_ref()?;
+        self.windows
+            .root_id(&pending.surface)
+            .filter(|_| pending.created.elapsed() < LIFETIME)
     }
 
     pub fn take_activation(

@@ -374,9 +374,13 @@ impl Fixture {
                 .layout_ready(&self.input, &mut Default::default(), self.start)
         );
         let active = self.input.wm.active().unwrap().surface().unwrap();
+        assert!(self.server.layout.fullscreen(active));
+        self.compose(true)
+    }
+
+    fn compose(&mut self, fullscreen: bool) -> FrameId {
         let plan = self.input.focus_plan(self.server.dialogs(), None);
         self.server.apply_focus(&plan, 0);
-        assert!(self.server.layout.fullscreen(active));
         let scene = SceneSnapshot::build(
             crate::layout::ShellFrame::new(
                 &self.input,
@@ -385,7 +389,7 @@ impl Fixture {
                 0,
                 0,
                 0,
-                true,
+                fullscreen,
             ),
             self.server.dialogs(),
             self.server.placed_layers(),

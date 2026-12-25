@@ -33,3 +33,13 @@ client that is a refusal. For Android it ends the launch that waits for a window
 
 A window has the scale from `fractional-scale-v1`. For things without a window, such as the pages of a browser, Android takes
 the scale of the display from the size in `xdg-output`. Without that it would be 4 where a window has 3.5.
+
+## Hidden windows
+
+xdg-shell's `suspended` is more than a hint for droidloom: it stops the application, as if the user had left it, and starts it
+again later. So the shell is careful with it ([activity.rs](../src/lifecycle/activity.rs)):
+
+- The application in use goes on under the shade and the drawer. This is so for all applications.
+- In Overview an Android application that has been left stays stopped until it is chosen. Its card shows the last picture.
+- A window that waits to come to the front is not told that it is hidden before it gets there.
+- The lock, the cover and a dark display stop everything.

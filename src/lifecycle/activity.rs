@@ -98,7 +98,8 @@ impl ShellState {
     /// A hidden task has neither a displayed card nor one about to be drawn.
     /// On a blank display or lock we can withdraw immediately. During a
     /// layout wait wake the next client early enough to answer its configure.
-    pub fn sample_visibility(&mut self, now: Instant) -> bool {
+    /// `asked` is a window that waits to come to the front.
+    pub fn sample_visibility(&mut self, asked: Option<WindowId>, now: Instant) -> bool {
         let shown = self.shown();
         let presented = shown.as_deref().and_then(|s| s.shell.as_ref());
         let awake = !self.dark() && !self.lock.held();
@@ -106,19 +107,25 @@ impl ShellState {
         let mut count = 0;
         let mut changed = false;
         for (index, task) in self.wm.tasks().iter().enumerate() {
-            let Content::Window(id, _) = task.content else {
+            let &Content::Window(id, ref surface) = &task.content else {
                 continue;
             };
             count += 1;
-            let visible =
+            let shown =
                 awake && presented.is_some_and(|f| f.placements.iter().any(|p| p.task == task.id));
-            let foreground = visible
+            let foreground = shown
                 && presented.is_some_and(|f| f.policy.view() == Some(View::Application(task.id)));
-            let waking = desktop && self.card_visible(index);
-            changed |= self
-                .apps
-                .visibility
-                .sample(id, foreground, visible || waking, now);
+            // The shade and the drawer are for a moment. The application in
+            // use goes on under them.
+            let front = desktop && self.wm.lift.app_target() == Some(index);
+            let card = shown || desktop && self.card_visible(index);
+            // Android stops the application of a hidden window and starts it
+            // again. Its card has the last picture, so do that only for the
+            // one that the user goes to, not for each that passes by.
+            let left = self.apps.visibility.get(id).is_some_and(Activity::hidden);
+            let card = card && !(left && crate::server::android(surface));
+            let visible = foreground || front || card || desktop && asked == Some(id);
+            changed |= self.apps.visibility.sample(id, foreground, visible, now);
         }
         if self.apps.visibility.windows.len() != count {
             self.apps.visibility.windows.retain(|id, _| {

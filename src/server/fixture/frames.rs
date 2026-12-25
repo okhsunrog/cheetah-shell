@@ -49,7 +49,8 @@ impl Dispatch<wl_callback::WlCallback, u32> for Client {
 
 impl Fixture {
     pub(super) fn publish_visibility(&mut self) {
-        self.input.sample_visibility(Instant::now());
+        self.input
+            .sample_visibility(self.server.asked(), Instant::now());
         self.server.publish_visibility(&self.input.apps.visibility);
         self.sync();
     }
@@ -71,6 +72,22 @@ impl Fixture {
         self.server.frames.borrow().shown().unwrap().clone()
     }
 
+    /// The changes. A configure for another reason repeats the state.
+    fn suspensions(&self) -> Vec<bool> {
+        let mut states = self.client.suspended.clone();
+        states.dedup();
+        states.into_iter().skip_while(|hidden| !hidden).collect()
+    }
+
+    /// Navigates and lets the result reach the screen.
+    fn go(&mut self, to: impl FnOnce(&mut crate::gesture::Lift)) {
+        to(&mut self.input.wm.lift);
+        self.publish_visibility();
+        let id = self.compose(false);
+        assert!(self.server.frames.borrow_mut().complete(id));
+        self.publish_visibility();
+    }
+
     fn feedback(&self, frame: &SceneSnapshot) -> crate::presentation::Batch {
         frame.feedback(self.server.output.as_ref().unwrap(), &[])
     }
@@ -83,29 +100,99 @@ fn suspend_waits_for_occlusion_but_resume_precedes_layout() {
     f.show();
     f.publish_visibility();
     f.client.suspended.clear();
-    f.input.shade.position = 1.;
-    let pending = f.submit();
+    f.input.wm.lift.rest_at_home();
+    let pending = f.compose(false);
     f.publish_visibility();
     assert!(
-        f.client.suspended.is_empty(),
+        f.suspensions().is_empty(),
         "a pending cover does not occlude the shown client"
     );
     f.server.frames.borrow_mut().reject(pending);
     f.publish_visibility();
-    assert!(f.client.suspended.is_empty());
-    f.show();
+    assert!(f.suspensions().is_empty());
+    let home = f.compose(false);
+    assert!(f.server.frames.borrow_mut().complete(home));
     f.publish_visibility();
     f.publish_visibility();
-    assert_eq!(f.client.suspended, [true]);
+    assert_eq!(f.suspensions(), [true]);
     assert_eq!(f.server.layout.timeout(f.start), None);
-    f.input.shade.position = 0.;
+    f.input.wm.lift.open_app(0, f.start);
     f.publish_visibility();
     f.publish_visibility();
-    assert_eq!(f.client.suspended, [true, false]);
+    assert_eq!(f.suspensions(), [true, false]);
     assert_eq!(f.server.layout.timeout(f.start), None);
     f.input.toggle_screen_power();
     f.publish_visibility();
-    assert_eq!(f.client.suspended, [true, false, true]);
+    assert_eq!(f.suspensions(), [true, false, true]);
+}
+
+#[test]
+fn the_application_in_use_goes_on_under_the_shade() {
+    let mut f = Fixture::new();
+    f.map_fullscreen();
+    f.show();
+    f.publish_visibility();
+    f.client.suspended.clear();
+    for position in [1., 0.] {
+        f.input.shade.position = position;
+        f.show();
+        f.publish_visibility();
+    }
+    assert!(f.suspensions().is_empty());
+    f.input.toggle_screen_power();
+    f.publish_visibility();
+    assert_eq!(f.suspensions(), [true]);
+}
+
+#[test]
+fn an_android_application_starts_again_when_it_is_chosen_not_when_its_card_passes() {
+    for (role, cards) in [
+        (Role::Desktop, &[true, false][..]),
+        (Role::Android, &[true][..]),
+    ] {
+        let mut f = Fixture::with_role(role);
+        f.map_fullscreen();
+        f.show();
+        f.publish_visibility();
+        f.client.suspended.clear();
+        let now = f.start;
+        let overview = |lift: &mut crate::gesture::Lift| {
+            lift.center_card(0, now);
+            lift.progress = 1.;
+        };
+        // It keeps running while the user looks around from it.
+        f.go(overview);
+        assert!(f.suspensions().is_empty());
+        f.go(crate::gesture::Lift::rest_at_home);
+        assert_eq!(f.suspensions(), [true]);
+        f.go(overview);
+        assert_eq!(f.suspensions(), cards);
+        f.input.wm.lift.open_app(0, now);
+        f.publish_visibility();
+        assert_eq!(f.suspensions(), [true, false]);
+    }
+}
+
+#[test]
+fn a_window_that_asks_for_the_front_is_not_hidden_first() {
+    for role in [Role::Desktop, Role::Android] {
+        let mut f = Fixture::with_role(role);
+        f.map_fullscreen();
+        f.server.sync_tasks(&mut f.input.wm, false);
+        f.input.wm.lift.rest_at_home();
+        f.client.suspended.clear();
+        let surface = f.client.surface.clone().unwrap();
+        let token = f.server.activation.create_external_token(None).0.clone();
+        let manager = f.client.activation.clone().unwrap();
+        manager.activate(token.to_string(), &surface);
+        f.sync();
+        f.publish_visibility();
+        assert!(f.suspensions().is_empty());
+        // Nothing came of it.
+        f.server.take_activation(&f.input.wm, Some(&token)).unwrap();
+        f.publish_visibility();
+        assert_eq!(f.suspensions(), [true]);
+    }
 }
 
 fn present(batch: crate::presentation::Batch) {
