@@ -54,3 +54,8 @@ again later. So the shell is careful with it ([activity.rs](../src/lifecycle/act
 
 droidloom writes a desktop entry for each launcher icon of Android. The shell watches the
 [directories of entries](0012-service-runtime.md), so an application that Android has installed is in All Apps a second later.
+
+## The display goes dark
+
+`zwlr_output_power_v1` tells a client whether the display is lit ([output_power.rs](../src/server/output_power.rs)). droidloom
+puts Android to sleep with it. A client can only ask: a wish for another state gets the present one as the answer.

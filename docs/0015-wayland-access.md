@@ -16,6 +16,9 @@ attribute grants no additional access.
 
 Ordinary clients still receive XDG shell, text-input-v3, the seat and
 `denial_text_input_panel_v1`, which only reports back to its own client.
+They can see whether the display is lit, and not change it. The program of
+droidloom is one of them: its name says that its windows are
+[Android's](0024-android-windows.md), and gives it no access.
 The shell hands each trusted helper a connected Unix socket via
 [WAYLAND_SOCKET](https://wayland.freedesktop.org/docs/html/apb.html)
 on standard input. A second connection through WAYLAND_DISPLAY carries

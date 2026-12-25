@@ -9,6 +9,7 @@ mod hung;
 mod keyboard;
 pub(crate) mod layers;
 mod lock;
+mod output_power;
 mod protocols;
 mod seat;
 mod surfaces;
@@ -70,6 +71,7 @@ pub struct Server {
     policy: activation::Policy,
     pub touch_revoked: bool,
     pub panel: Option<Panel>,
+    power: output_power::Power,
     frames: crate::presentation::DisplayedScene,
     touch_route: Option<seat::TouchRoute>,
     pub lock: Lock,
@@ -148,6 +150,7 @@ impl Server {
             policy: Default::default(),
             touch_revoked: false,
             panel: None,
+            power: output_power::Power::new(dh),
             frames,
             touch_route: None,
             lock: Default::default(),

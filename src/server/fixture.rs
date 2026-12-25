@@ -42,6 +42,8 @@ struct Client {
     pings: Vec<u32>,
     globals: Vec<String>,
     presentation: Option<frames::Manager>,
+    power: Option<power::Manager>,
+    lit: Vec<bool>,
     subcompositor: Option<wayland_client::protocol::wl_subcompositor::WlSubcompositor>,
     presented: Vec<(u32, bool)>,
     callbacks: Vec<u32>,
@@ -125,6 +127,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Client {
             match interface.as_str() {
                 "wl_data_device_manager" => s.clipboard.manager = Some(r.bind(name, 3, q, ())),
                 "wp_presentation" => s.presentation = Some(r.bind(name, 1, q, ())),
+                "zwlr_output_power_manager_v1" => s.power = Some(r.bind(name, 1, q, ())),
                 "wl_subcompositor" => s.subcompositor = Some(r.bind(name, 1, q, ())),
                 "xdg_wm_dialog_v1" => s.dialogs = Some(r.bind(name, 1, q, ())),
                 "xdg_activation_v1" => s.activation = Some(r.bind(name, 1, q, ())),
@@ -771,6 +774,7 @@ mod dialogs;
 mod keyboard;
 mod layers;
 mod popups;
+mod power;
 
 mod clipboard;
 mod frames;

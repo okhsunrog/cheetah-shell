@@ -509,6 +509,7 @@ impl Compositor {
     pub(super) fn dispatch_clients(&mut self) -> Result<()> {
         self.server.sync_launch_grant(self.shell.launch_grant());
         self.server.accept(&self.listener)?;
+        self.server.publish_power(!self.shell.dark());
         self.display.dispatch_clients(&mut self.server)?;
         // Revoke stale modal grants even during an output or layout wait.
         if !self.server.lock.held() {
