@@ -75,7 +75,18 @@ impl ShellState {
         if !self.motion_running() {
             return None;
         }
-        let wait = self.wm.lift.hold_timeout(self.motion_time(wall))?;
+        let now = self.motion_time(wall);
+        let handle = self
+            .router
+            .handle_hold
+            .map(|due| due.saturating_duration_since(now));
+        let wait = self
+            .wm
+            .lift
+            .hold_timeout(now)
+            .into_iter()
+            .chain(handle)
+            .min()?;
         Some(if self.playground.as_ref().is_some_and(|p| p.slow) {
             wait * 4
         } else {

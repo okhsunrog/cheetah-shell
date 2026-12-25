@@ -3,7 +3,7 @@
 use crate::shell_ui::{BatteryData, Language, PowerOffer, PowerUi, Preferences, Section, ShellUi};
 use slint::{ComponentHandle, SharedString as S};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::mpsc::{Receiver, TryRecvError},
     time::{Duration, Instant},
 };
@@ -33,17 +33,48 @@ async fn query(system: crate::services::SystemBus, request: Option<Request>) -> 
     }
     Ok((proxy.call("Snapshot", &()).await?, failed))
 }
+/// What was tapped while the service was busy, in order. A later value for the
+/// same setting takes the place of the earlier one.
+#[derive(Default)]
+struct Changes(VecDeque<Request>);
+impl Changes {
+    fn push(&mut self, key: String, value: i64) {
+        self.0.retain(|(k, _)| *k != key);
+        self.0.push_back((key, value));
+    }
+}
+
+fn apply(info: &mut BatteryData, key: &str, value: i64) {
+    let on = value != 0;
+    match key {
+        "limit" => info.limit = value as i32,
+        "gap" => info.gap = value as i32,
+        "profile" => info.profile = value as i32,
+        "enabled" => info.enabled = on,
+        "qi" => info.qi = on,
+        "pps" => info.pps = on,
+        "once" => info.once = on,
+        "pause" => info.paused = on,
+        _ => {}
+    }
+}
+
 #[derive(Default)]
 pub struct Controller {
     next: Option<Instant>,
     pending: Option<Receiver<Reply>>,
-    change: Option<Request>,
+    changes: Changes,
     visible: bool,
     failed: bool,
 }
 impl Controller {
-    pub fn change(&mut self, key: String, value: i64) {
-        self.change = Some((key, value));
+    /// The page shows the choice at once. What the service made of it comes
+    /// with the next reading.
+    pub fn change(&mut self, page: &PowerUi<'_>, key: String, value: i64) {
+        let mut info = page.get_info();
+        apply(&mut info, &key, value);
+        page.set_info(info);
+        self.changes.push(key, value);
     }
     pub fn timeout(&self, now: Instant) -> Option<Duration> {
         if self.pending.is_some() {
@@ -91,11 +122,14 @@ impl Controller {
                 Ok(Ok(reply)) => Some(reply),
             };
             self.pending = None;
-            state.set_busy(false);
             if visible {
                 if let Some((snapshot, failed)) = reply {
                     self.failed |= failed;
-                    let (info, offers, sinks) = model(&snapshot, ui.locale == Language::Russian);
+                    let (mut info, offers, sinks) =
+                        model(&snapshot, ui.locale == Language::Russian);
+                    for (key, value) in &self.changes.0 {
+                        apply(&mut info, key, *value);
+                    }
                     state.set_info(info);
                     state.set_offers(offers.as_slice().into());
                     state.set_sinks(sinks.as_slice().into());
@@ -109,11 +143,10 @@ impl Controller {
                 self.next = Some(now + Duration::from_secs(if state.get_ready() { 1 } else { 4 }));
             }
         }
-        if self.change.is_some() || self.next.is_some_and(|t| now >= t) {
-            let req = self.change.take();
+        if !self.changes.0.is_empty() || self.next.is_some_and(|t| now >= t) {
+            let req = self.changes.0.pop_front();
             if req.is_some() {
                 self.failed = false;
-                state.set_busy(true);
                 state.set_failed(false);
                 dirty = true;
             }
@@ -121,6 +154,25 @@ impl Controller {
             self.next = None;
         }
         dirty
+    }
+}
+/// Minutes until the battery is empty, or charged as far as it will go. The
+/// gauge counts to 100%. The last percents are the slow ones, so a share of
+/// its time is not too short for a limit below.
+fn minutes(v: &HashMap<String, i64>, charging: bool, soc: i32, target: i32) -> i32 {
+    let seconds = |k: &str| v.get(k).copied().filter(|s| *s > 0);
+    let left = if charging {
+        seconds("bat.time_to_full_now")
+            .filter(|_| (0..100).contains(&soc) && target > soc)
+            .map(|s| s * i64::from(target - soc) / i64::from(100 - soc))
+    } else {
+        seconds("bat.time_to_empty_now")
+    };
+    // The gauge follows the present current. More digits would only flicker.
+    match left.map(|s| s / 60) {
+        Some(m @ 0..60) => m.max(1) as i32,
+        Some(m @ 60..6000) => (m / 5 * 5) as i32,
+        _ => -1,
     }
 }
 fn model((v, s): &Snapshot, ru: bool) -> (BatteryData, Vec<PowerOffer>, Vec<PowerOffer>) {
@@ -275,6 +327,20 @@ fn model((v, s): &Snapshot, ru: bool) -> (BatteryData, Vec<PowerOffer>, Vec<Powe
         once: b("once"),
         paused,
         charging: label("status") == "Charging",
+        left: if label("status") == "Charging" || source == 0 {
+            minutes(
+                v,
+                source != 0,
+                soc,
+                if b("enabled") && !b("once") {
+                    limit
+                } else {
+                    100
+                },
+            )
+        } else {
+            -1
+        },
         plugged: source != 0,
         source,
         pd,
@@ -469,6 +535,49 @@ mod tests {
         d.0.remove("pd.contract_rdo");
         assert_eq!(model(&d, false).0.selected, 0);
     }
+    #[test]
+    fn the_time_left_ends_at_the_limit_and_is_unknown_without_a_reading() {
+        let gauge = |full, empty| {
+            HashMap::from([
+                ("bat.time_to_full_now".to_owned(), full),
+                ("bat.time_to_empty_now".to_owned(), empty),
+            ])
+        };
+        let hours = gauge(2 * 3600, 9 * 3600 + 47 * 60);
+        assert_eq!(minutes(&hours, true, 50, 100), 120);
+        assert_eq!(minutes(&hours, true, 60, 80), 60);
+        assert_eq!(minutes(&hours, true, 80, 80), -1);
+        assert_eq!(minutes(&hours, false, 60, 80), 9 * 60 + 45);
+        assert_eq!(minutes(&gauge(0, 40), false, 1, 80), 1);
+        assert_eq!(minutes(&gauge(0, 400 * 3600), false, 90, 80), -1);
+        assert_eq!(minutes(&HashMap::new(), true, 50, 80), -1);
+    }
+
+    #[test]
+    fn changes_wait_in_order_and_only_the_last_value_counts() {
+        let mut changes = Changes::default();
+        for (key, value) in [("qi", 0), ("limit", 85), ("pps", 1), ("limit", 90)] {
+            changes.push(key.into(), value);
+        }
+        let expected = [("qi", 0), ("pps", 1), ("limit", 90)];
+        assert!(changes.0.iter().map(|(k, v)| (k.as_str(), *v)).eq(expected));
+    }
+
+    #[test]
+    fn every_setting_of_the_page_shows_before_the_service_answers() {
+        let mut info = BatteryData::default();
+        for (key, value) in [("limit", 85), ("gap", 10), ("profile", 2)] {
+            apply(&mut info, key, value);
+        }
+        assert_eq!((info.limit, info.gap, info.profile), (85, 10, 2));
+        for key in ["enabled", "qi", "pps", "once", "pause"] {
+            apply(&mut info, key, 1);
+        }
+        assert!(info.enabled && info.qi && info.pps && info.once && info.paused);
+        apply(&mut info, "qi", 0);
+        assert!(!info.qi);
+    }
+
     #[test]
     fn only_decode_recognized_cable_layouts() {
         let mut b = BatteryData::default();

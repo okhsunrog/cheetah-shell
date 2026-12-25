@@ -103,6 +103,7 @@ impl ShellState {
     }
     /// The hardware key, also driven by the test socket.
     pub fn power_key(&mut self, pressed: bool, at: Instant) {
+        self.router.activity = true;
         let at = self.motion_time(at);
         let due = self.router.power_key.poll(at);
         self.power_key_action(due, at);
@@ -240,7 +241,9 @@ impl ShellState {
                 if !self.router.touching() && event.button_code() == 0x110 =>
             {
                 if event.state() == ButtonState::Pressed {
-                    self.down(self.router.pointer, event_instant(event.time()))
+                    if !std::mem::take(&mut self.dimmed) {
+                        self.down(self.router.pointer, event_instant(event.time()))
+                    }
                 } else {
                     self.up(event_instant(event.time()))
                 }

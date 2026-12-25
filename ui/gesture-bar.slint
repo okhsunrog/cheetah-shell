@@ -1,10 +1,12 @@
-import {Cover, VolumePanel, NoticeCard, PowerButton, SystemUi} from "system.slint";
-export {Notice, PadView, PadTitle, PadNote, SystemUi} from "system.slint";
+import {Cover, VolumePanel, NoticeCard, NoticeLine, NoticeRuler, PowerButton, SystemUi} from "system.slint";
+export {Notice, NoticeAction, CoverApp, PadView, PadTitle, PadNote, SystemUi} from "system.slint";
 import {AppDrawer, AppButton, ShadePage, AppTile} from "pages.slint";
 import {SettingsPage, Preferences} from "settings.slint";
 import {CardControls, Header, CardAction} from "recents.slint";
 export {Header, CardAction} from "recents.slint";
-export {PowerUi, BatteryData, PowerOffer, ScreenPrefs, PanelSize, Preferences, NetworkRow, OutputRow, Section, Language, WifiNotice, NetworkState, PinState} from "settings.slint";
+export {PowerUi, BatteryData, PowerOffer, ScreenPrefs, PanelSize, Preferences, NetworkRow, OutputRow, Section, Language, WifiNotice, NetworkState, PinState, AndroidState} from "settings.slint";
+import {BluetoothUi} from "bluetooth.slint";
+export {BluetoothUi, BluetoothDevice, BluetoothPower, BluetoothKind, BluetoothState, BluetoothAsk, BluetoothFault, BluetoothQuestion} from "bluetooth.slint";
 import {MediaUi} from "media.slint";
 export {MediaUi, MediaView, MediaProgress, MediaPlace, MediaKey} from "media.slint";
 component Meter inherits Rectangle {
@@ -18,6 +20,14 @@ component Meter inherits Rectangle {
         y: 24px; height: 5px; border-radius: 2.5px; background: #476364;
         Rectangle { x: 0; width: parent.width * root.fraction; border-radius: 2.5px; background: root.tint; }
     }
+}
+
+// One of the signs beside the clock. They close up to each other.
+component Mark inherits Image {
+    in property <int> place;
+    in property <bool> column;
+    x: root.column ? 44px : root.place * 19px; y: root.column ? root.place * 20px : 40px;
+    width: 16px; height: 16px; colorize: #e7f8f3;
 }
 
 component Rail inherits Rectangle {
@@ -44,14 +54,34 @@ export component GestureBar inherits Window {
     in property <int> torch: -1;
     callback toggle-torch();
     in property <string> stacked-clock;
-    if !root.side-status && SystemUi.notices.length > 0 : Image {
-        x: 56px; y: 8px; width: 16px; height: 16px;
-        source: @image-url("icons/material/social_notifications.svg"); colorize: #e7f8f3;
+    // Panel::marks has their place on the output.
+    private property <int> bells: SystemUi.notice-count > 0 ? 1 : 0;
+    private property <int> quiets: SystemUi.quiet ? 1 : 0;
+    if root.bells > 0 : Mark {
+        column: root.side-status; source: @image-url("icons/material/social_notifications.svg");
+        accessible-label: @tr("Notifications");
+    }
+    if root.quiets > 0 : Mark {
+        column: root.side-status; place: root.bells; source: @image-url("icons/material/notification_do_not_disturb_on.svg");
+        accessible-label: @tr("Do not disturb");
+    }
+    if root.vpn : Mark {
+        column: root.side-status; place: root.bells + root.quiets; source: @image-url("icons/material/communication_vpn_key.svg");
+        accessible-label: "VPN";
     }
     callback toggle-bar();
     in property <int> capacity: -1;
     in property <bool> wifi;
+    in property <int> wifi-bars: 4;
+    in property <string> wifi-name;
+    in property <bool> internet: true;
+    in property <bool> vpn;
+    private property <string> network: root.radio < 0 ? @tr("Unavailable") : root.radio == 0 ? @tr("Off") :
+        !root.wifi ? @tr("Disconnected") : !root.internet ? @tr("No internet") : root.wifi-name == "" ? @tr("Connected") : root.wifi-name;
     in property <bool> charging;
+    in property <bool> plugged;
+    private property <string> battery-line: root.capacity < 0 ? "" : root.charging ? @tr("Charging · {}%", root.capacity) :
+        root.plugged ? @tr("Plugged in · {}%", root.capacity) : @tr("Battery · {}%", root.capacity);
     Text {
         x: root.side-status ? 0px : 2px; y: 0px;
         width: root.side-status ? 40px : 76px; height: root.side-status ? 40px : 32px;
@@ -61,8 +91,10 @@ export component GestureBar inherits Window {
     }
     Image {
         x: root.side-status ? 100.5px : 92px; y: root.side-status ? 0px : 6px; width: 19px; height: 19px;
-        source: root.wifi ? @image-url("icons/wifi.svg") : @image-url("icons/wifi-off.svg");
-        accessible-label: root.wifi ? @tr("Wi-Fi connected") : @tr("Wi-Fi disconnected");
+        source: !root.wifi ? @image-url("icons/wifi-off.svg") : root.wifi-bars == 1 ? @image-url("icons/wifi-1.svg") :
+            root.wifi-bars == 2 ? @image-url("icons/wifi-2.svg") : root.wifi-bars == 3 ? @image-url("icons/wifi-3.svg") : @image-url("icons/wifi.svg");
+        accessible-label: !root.wifi ? @tr("Wi-Fi disconnected") : root.internet ? @tr("Wi-Fi connected") : @tr("Wi-Fi connected, no internet");
+        if root.wifi && !root.internet : Image { width: parent.width; height: parent.height; source: @image-url("icons/wifi-alert.svg"); }
     }
     Rectangle {
         x: root.side-status ? 98px : 118px; y: root.side-status ? 26px : 10px; width: 22px; height: 12px; border-radius: 3px;
@@ -70,6 +102,15 @@ export component GestureBar inherits Window {
         Rectangle {
             x: 3px; y: 3px; width: 16px * max(0, root.capacity) / 100; height: 6px;
             border-radius: 1px; background: root.charging ? #8cebc4 : white;
+        }
+        // Dark around it, so that it reads on the fill and beside it.
+        if root.plugged || root.charging : Image {
+            x: 2.5px; y: -4px; width: 17px; height: 20px; image-fit: fill;
+            source: @image-url("icons/bolt-solid.svg"); colorize: #0e1a1d;
+        }
+        if root.plugged || root.charging : Image {
+            x: 5.5px; y: -0.5px; width: 11px; height: 13px; image-fit: fill;
+            source: @image-url("icons/bolt-solid.svg");
         }
     }
     Rectangle { x: root.side-status ? 121px : 141px; y: root.side-status ? 29px : 13px; width: 2px; height: 6px; border-radius: 1px; background: white; }
@@ -81,6 +122,12 @@ export component GestureBar inherits Window {
         vertical-alignment: center;
     }
     Rectangle { x: 0px; y: 64px; width: 32px; height: 32px; border-radius: 16px; background: black; }
+    // Its own sprite, see Plan::status. Empty if nothing is connected.
+    if BluetoothUi.count > 0 : Image {
+        x: 38px; y: 68px; width: 16px; height: 16px;
+        source: @image-url("icons/material/device_bluetooth.svg"); colorize: #e7f8f3;
+        accessible-label: "Bluetooth, " + BluetoothUi.status;
+    }
     Text {
         x: 32px; y: 64px; width: root.page-w - 32px; height: 32px;
         text: @tr("No open apps"); font-size: 16px; color: #f3faed;
@@ -133,7 +180,7 @@ export component GestureBar inherits Window {
     out property <image> settings-icon: @image-url("icons/material/action_settings.svg");
     if root.settings-open : SettingsPage {
         x: root.settings-x; y: root.settings-y; width: root.page-w; height: root.page-h + Preferences.overscan;
-        radio: root.radio; audible: root.audible; capacity: root.capacity; charging: root.charging;
+        radio: root.radio; wifi: root.radio == 1 && !root.wifi ? @tr("On") : root.network; audible: root.audible; capacity: root.capacity; charging: root.charging; plugged: root.plugged;
         auto-rotate: !root.rotation-locked; beside-camera: root.beside-camera;
         service-error: root.settings-message;
         toggle-wifi => {root.toggle-wifi();} toggle-sound => {root.toggle-sound();}
@@ -170,6 +217,7 @@ export component GestureBar inherits Window {
     in property <int> radio: -1;
     in property <int> audible: -1;
     callback search(string); callback turn(int); callback launch(AppTile, length, length, length);
+    public function focus-search() { drawer.focus-search(); }
     in property <AppTile> launch-tile;
     Rectangle {
         x: 196px; y: 1px; width: 42px; height: 42px;
@@ -214,7 +262,7 @@ export component GestureBar inherits Window {
             app: app; activated(x,y,size) => {root.launch(app,x,y,size);}
         }
     }
-    AppDrawer {
+    drawer := AppDrawer {
         x: 0px; y: root.page-y; width: root.page-w; height: root.page-h;
         apps:root.apps; suggestions:root.suggestions; shelf-height:root.shelf-height; expand => {root.expand();} columns:root.columns; page:root.page; pages:root.pages;
         query <=> root.query; message:root.launch-message;
@@ -269,22 +317,43 @@ export component GestureBar inherits Window {
         x: max(root.page-w,240px) + 70px; y: 298px; width: min(root.page-w - 24px, 396px); height: 98px;
         item: SystemUi.banner; floating: true;
     }
+    // The cards of the shade, in a strip of their own beside Settings.
+    Rectangle {
+        x: root.page-w; y: root.shade-y + root.page-h; width: shade.notices-width; height: root.page-h;
+        accessible-role: list; accessible-label: @tr("Notifications");
+        for card in SystemUi.cards : Rectangle {
+            x: 0; y: card.top * 1px; width: parent.width; height: card.height * 1px;
+            if card.hidden == 0 : NoticeCard { width: 100%; height: 100%; item: card; }
+            if card.hidden > 0 : NoticeLine { width: 100%; height: 100%; item: card; }
+        }
+    }
+    in property <string> ruler-title;
+    in property <string> ruler-body;
+    in property <length> ruler-width;
+    out property <length> title-line: ruler.title-line;
+    out property <length> title-height: ruler.title-height;
+    out property <length> body-lines: ruler.body-lines;
+    out property <length> body-height: ruler.body-height;
+    ruler := NoticeRuler { visible: false; title: root.ruler-title; body: root.ruler-body; room: root.ruler-width; }
     if SystemUi.covered : Cover {
         x: root.shade-x; y: root.shade-y; width: root.page-w; height: root.page-h;
         clock: root.clock; date: root.date;
-        battery: root.capacity < 0 ? "" : root.charging ? @tr("Charging · {}%", root.capacity) : @tr("Battery · {}%", root.capacity);
+        battery: root.battery-line;
     }
     out property <length> media-x: shade.media-x;
     out property <length> media-y: shade.media-y;
     out property <length> media-width: shade.media-width;
     out property <length> media-height: shade.media-height;
+    out property <length> notices-x: shade.notices-x;
+    out property <length> notices-y: shade.notices-y;
+    out property <length> notices-width: shade.notices-width;
     shade := ShadePage {
         visible: !SystemUi.covered;
         settings => { Preferences.show(); }
         x:root.shade-x; y:root.shade-y; width:root.page-w; height:root.page-h;
-        clock:root.clock; date:root.date; battery:root.capacity < 0 ? "" : root.charging ? @tr("Charging · {}%", root.capacity) : @tr("Battery · {}%", root.capacity);
+        clock:root.clock; date:root.date; battery:root.battery-line;
         radio:root.radio == 1; audible:root.audible == 1;
-        network:root.radio < 0 ? @tr("Unavailable") : root.radio == 0 ? @tr("Off") : root.wifi ? @tr("Connected") : @tr("Disconnected");
+        network: root.network;
         sound:root.audible < 0 ? @tr("Unavailable") : root.audible == 1 ? @tr("On") : @tr("Muted");
         message:root.settings-message;
         torch: root.torch; toggle-torch => {root.toggle-torch();}

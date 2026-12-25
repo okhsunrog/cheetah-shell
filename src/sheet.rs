@@ -16,6 +16,9 @@ impl Sheet {
         self.settle = None;
         self.drag = Some((y, self.position, now));
     }
+    pub fn held(&self) -> bool {
+        self.drag.is_some()
+    }
     pub fn motion(&mut self, y: f64) {
         if let Some((origin, start, _)) = self.drag {
             self.position = (start + y - origin).clamp(0., 1.);

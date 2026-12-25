@@ -1,16 +1,19 @@
 import { FilledButton, TonalButton, Slider, Switch, MaterialWindowAdapter } from "@material";
 import { SystemUi } from "system.slint";
+import { BluetoothUi, BluetoothDevice, BluetoothPower, BluetoothState, BluetoothAsk, BluetoothQuestion } from "bluetooth.slint";
 import { Palette } from "std-widgets.slint";
 
 export enum NetworkState { connected, saved, open, psk, sae, other }
-export enum WifiNotice { none, scanning, missing, connecting, failed, unavailable }
+export enum WifiNotice { none, scanning, missing, connecting, failed, unavailable, password, refused, address, unchanged }
+export enum AndroidState { missing, stopped, starting, running, stopping, failed }
 export enum PinState { missing, off, on, unknown }
 export enum Language { system, english, russian }
 export struct NetworkRow {
     key: string, name: string, state: NetworkState, strength: int, connected: bool, password: bool, supported: bool,
+    known: bool, secured: bool, address: string, speed: int,
 }
 export struct OutputRow { key: string, name: string, active: bool, speakers: bool }
-export enum Section { main, wifi, password, sound, display, battery, charge, pd, cable, health, readings, about, language, colors, night, motion, security }
+export enum Section { main, wifi, password, sound, display, battery, charge, pd, cable, health, readings, about, language, colors, night, motion, security, timeout, sleep, android, bluetooth, bluetooth-device, notices }
 export struct ScreenPrefs {
     profile: int, kelvin: int, saturation: int, correction: int,
     night: int, start: int, end: int, warmth: int,
@@ -18,6 +21,10 @@ export struct ScreenPrefs {
     hdr: int, intensity: int, hz: int, density: int, depth: int,
     // Requested panel mode size. Zero selects the largest one.
     width: int, height: int,
+    // Seconds until the display goes dark by itself. Zero is never.
+    timeout: int,
+    // Minutes in the dark until the phone sleeps. Zero is never.
+    sleep: int,
 }
 export struct PanelSize { width: int, height: int }
 export struct BatteryData {
@@ -66,6 +73,8 @@ export struct BatteryData {
     cable-vdo2: string,
     rdo: string,
     soc: int,
+    // Minutes until empty, or until the target while charging. -1 is unknown.
+    left: int,
     profile: int,
     limit: int,
     gap: int,
@@ -104,8 +113,14 @@ export global PowerUi {
     in-out property <[PowerOffer]> sinks;
     in-out property <bool> ready;
     in-out property <bool> failed;
-    in-out property <bool> busy;
     callback change(string,int);
+    public pure function span(minutes: int) -> string {
+        return minutes < 60 ? @tr("{} min", minutes) : @tr("{} h {} min", floor(minutes / 60), mod(minutes, 60));
+    }
+    // The words of the warnings in src/low_battery.rs
+    public pure function battery() -> string { return @tr("Battery"); }
+    public pure function low-title(level: int) -> string { return level <= 5 ? @tr("Battery almost empty") : @tr("Battery low"); }
+    public pure function low-body(level: int) -> string { return @tr("{}% or less. Connect a charger.", level); }
 }
 
 export global Preferences {
@@ -116,6 +131,14 @@ export global Preferences {
     in-out property <PinState> pin;
     callback change-pin();
     callback remove-pin();
+    in-out property <AndroidState> android;
+    in-out property <bool> android-at-start;
+    callback android-run(bool);
+    callback android-start-with-phone(bool);
+    out property <string> android-text: self.android == AndroidState.running ? @tr("Running") :
+        self.android == AndroidState.starting ? @tr("Starting, half a minute") :
+        self.android == AndroidState.stopping ? @tr("Stopping") :
+        self.android == AndroidState.failed ? @tr("Stopped by an error") : @tr("Starts with its first application");
     in-out property <ScreenPrefs> screen;
     in-out property <bool> calibrated;
     in-out property <int> depth;
@@ -137,6 +160,10 @@ export global Preferences {
         self.notice == WifiNotice.missing ? @tr("Network no longer in range") :
         self.notice == WifiNotice.connecting ? @tr("Connecting…") :
         self.notice == WifiNotice.failed ? @tr("Could not connect. Check the password and network availability.") :
+        self.notice == WifiNotice.password ? @tr("The password is wrong.") :
+        self.notice == WifiNotice.refused ? @tr("The network does not let the phone in. The password may be wrong or the signal too weak.") :
+        self.notice == WifiNotice.address ? @tr("Connected, but the network gave no address. Restarting the router may help.") :
+        self.notice == WifiNotice.unchanged ? @tr("Could not change setting") :
         self.notice == WifiNotice.unavailable ? @tr("Could not list networks") : "";
     public pure function detail(net: NetworkRow) -> string {
         return @tr("{} · {}%", net.state == NetworkState.connected ? @tr("Connected") :
@@ -147,13 +174,22 @@ export global Preferences {
     }
     in-out property <float> volume;
     in-out property <string> resolution;
+    in property <string> graphics: "OpenGL ES";
     // Mode sizes of the connector, largest first, and the one in use.
     // The desktop preview has none.
     in-out property <[PanelSize]> panel-sizes;
     in-out property <PanelSize> panel-size;
     in-out property <string> secret;
-    out property <bool> valid: !self.selected.password || self.secret != "";
-    changed section => { if self.section != Section.password { self.secret = ""; } }
+    // Another password for a network that is saved
+    in-out property <bool> renew;
+    out property <bool> asks: self.selected.password || self.renew;
+    out property <bool> valid: !self.asks || self.secret != "";
+    changed section => { if self.section != Section.password { self.secret = ""; self.renew = false; } }
+    public pure function duration(seconds: int) -> string {
+        return seconds == 0 ? @tr("Never") : seconds == 15 ? @tr("15 seconds") : seconds == 30 ? @tr("30 seconds") :
+            seconds == 60 ? @tr("1 minute") : seconds == 120 ? @tr("2 minutes") : seconds == 300 ? @tr("5 minutes") :
+            seconds == 600 ? @tr("10 minutes") : seconds == 900 ? @tr("15 minutes") : @tr("{} s", seconds);
+    }
     public function join() {
         if self.valid {
             self.connect(self.selected.key, self.secret);
@@ -165,6 +201,8 @@ export global Preferences {
     callback leave();
     callback scan();
     callback connect(string, string);
+    callback disconnect(string);
+    callback forget(string);
     callback set-volume(float);
     callback output(string);
 
@@ -176,10 +214,12 @@ export global Preferences {
         } else if self.section == Section.charge || self.section == Section.pd ||
                   self.section == Section.health || self.section == Section.readings {
             self.section = Section.battery;
-        } else if self.section == Section.colors || self.section == Section.night || self.section == Section.motion {
+        } else if self.section == Section.colors || self.section == Section.night || self.section == Section.motion || self.section == Section.timeout || self.section == Section.sleep {
             self.section = Section.display;
         } else if self.section == Section.password {
             self.section = Section.wifi;
+        } else if self.section == Section.bluetooth-device {
+            self.section = Section.bluetooth;
         } else {
             self.section = Section.main;
         }
@@ -195,6 +235,7 @@ component Row inherits Rectangle {
     in property <bool> toggle;
     in property <bool> checked;
     in property <bool> selected;
+    in property <bool> arrow: true;
     callback clicked();
     height: 72px;
     border-radius: 17px;
@@ -215,7 +256,7 @@ component Row inherits Rectangle {
         Text { text: root.title; color: #f0f7f5; font-size: 17px; font-weight: 500; overflow: elide; }
         if root.subtitle != "" : Text { text: root.subtitle; color: #b7c9c9; font-size: 13px; overflow: elide; }
     }
-    if root.interactive && !root.toggle : Image {
+    if root.interactive && !root.toggle && root.arrow : Image {
         x: parent.width - 34px; width: 20px; height: 20px;
         source: @image-url("icons/material/navigation_chevron_right.svg"); colorize: #a9c2c2;
     }
@@ -264,10 +305,10 @@ component PowerChoice inherits Rectangle {
     height: 48px; border-radius: 12px;
     background: root.selected ? #b7ebd8 : touch.pressed ? #384c50 : #293c43;
     accessible-role: button; accessible-label: root.title;
-    accessible-action-default => { if !PowerUi.busy { root.choose(); } }
+    accessible-action-default => { root.choose(); }
     Text { text: root.title; font-size: 13px; color: root.selected ? #13392f : #eef7f1;
         wrap: word-wrap; horizontal-alignment: center; vertical-alignment: center; }
-    touch := TouchArea { enabled: !PowerUi.busy; clicked => { root.choose(); } }
+    touch := TouchArea { clicked => { root.choose(); } }
 }
 
 component Fact inherits Rectangle {
@@ -312,6 +353,9 @@ component BatteryPanel inherits VerticalLayout {
         root.d.thermal >= 26 && root.connected ? @tr("Cooling down") :
         root.d.irq-wait ? @tr("Waiting for Qi") : root.d.charging ? @tr("Charging") :
         root.d.reason == 1 ? @tr("Full") : root.d.reason == 2 ? @tr("Discharging") : @tr("Not charging");
+    private property <int> target: root.d.enabled && !root.d.once ? root.d.limit : 100;
+    private property <string> left: root.d.left < 0 ? "" :
+        root.connected ? @tr("{} to {}%", PowerUi.span(root.d.left), root.target) : @tr("{} left", PowerUi.span(root.d.left));
     spacing: 5px;
     if !PowerUi.ready : Hint { text: PowerUi.failed ? @tr("Power service unavailable") : @tr("Reading battery…"); }
     if PowerUi.ready && PowerUi.failed : Hint { text: @tr("Could not apply the change. Check the current setting."); }
@@ -333,8 +377,8 @@ component BatteryPanel inherits VerticalLayout {
                     }
                 }
                 HorizontalLayout {
-                    Text { text: root.status; color: #eef7f1; font-size: 14px; wrap: word-wrap; }
-                    Text { text: @tr("Target {}%", root.d.enabled && !root.d.once ? root.d.limit : 100); horizontal-alignment: right;
+                    Text { text: root.left == "" ? root.status : root.status + " · " + root.left; color: #eef7f1; font-size: 14px; wrap: word-wrap; }
+                    Text { text: @tr("Target {}%", root.target); horizontal-alignment: right; horizontal-stretch: 0;
                         font-size: 13px; color: #c2d6d0; }
                 }
                 Rectangle { height: 1px; background: #40615c; }
@@ -367,14 +411,14 @@ component BatteryPanel inherits VerticalLayout {
         Row { title: @tr("Battery health"); glyph: @image-url("icons/material/device_battery_full.svg"); accent: #ffd1ab;
             subtitle: root.d.soh; clicked => { Preferences.section = Section.health; } }
         Row { title: @tr("Pause charging"); glyph: @image-url("icons/power/bolt.svg"); accent: #ffe09c;
-            interactive: !PowerUi.busy && !root.d.once && (root.connected || root.d.paused);
+            interactive: !root.d.once && (root.connected || root.d.paused);
             subtitle: root.connected ? @tr("Until disconnected") : @tr("No external power"); toggle: true; checked: root.d.paused;
             clicked => {PowerUi.change("pause",root.d.paused ? 0 : 1);} }
     }
     if PowerUi.ready && root.page == Section.charge : VerticalLayout {
         spacing: 5px;
         Row { title: @tr("Limit charging"); subtitle: @tr("Kept across restarts"); checked: root.d.enabled; toggle: true;
-            interactive: !PowerUi.busy; clicked => { PowerUi.change("enabled",root.d.enabled ? 0 : 1); } }
+            clicked => { PowerUi.change("enabled",root.d.enabled ? 0 : 1); } }
         if root.d.enabled : VerticalLayout {
             spacing: 5px;
             Label { text: @tr("Stop at {}%",root.d.limit); }
@@ -391,14 +435,14 @@ component BatteryPanel inherits VerticalLayout {
             }
             Hint { text: @tr("Separate thresholds avoid repeated charging near the limit."); }
             Row { title: @tr("Charge to 100% once"); subtitle: @tr("Reset at full charge or unplug"); toggle: true; checked: root.d.once;
-                interactive: !PowerUi.busy && !root.d.paused && (root.connected || root.d.once);
+                interactive: !root.d.paused && (root.connected || root.d.once);
                 clicked => {PowerUi.change("once",root.d.once ? 0 : 1);} }
         }
         Label { text: @tr("Power sources"); }
         Row { title: @tr("Wireless charging"); subtitle: @tr("USB takes priority"); toggle: true; checked: root.d.qi;
-            interactive: !PowerUi.busy; clicked => {PowerUi.change("qi",root.d.qi ? 0 : 1);} }
+            clicked => {PowerUi.change("qi",root.d.qi ? 0 : 1);} }
         Row { title: @tr("PPS fast charging"); subtitle: @tr("On compatible USB chargers"); toggle: true; checked: root.d.pps;
-            interactive: !PowerUi.busy; clicked => {PowerUi.change("pps",root.d.pps ? 0 : 1);} }
+            clicked => {PowerUi.change("pps",root.d.pps ? 0 : 1);} }
         Hint { text: @tr("Fixed USB PD remains available without PPS. All profiles retain thermal protection."); }
     }
     if PowerUi.ready && root.page == Section.readings : VerticalLayout {
@@ -509,11 +553,176 @@ component BatteryPanel inherits VerticalLayout {
     }
 }
 
+component Field inherits Rectangle {
+    in property <string> label;
+    in-out property <string> value <=> input.text;
+    in property <InputType> kind <=> input.input-type;
+    callback accepted();
+    height: 58px; border-radius: 12px; background: #243940; clip: true;
+    border-color: input.has-focus ? #ade9d9 : #50676d; border-width: 1px;
+    if input.text == "" : Text { x: 16px; text: root.label; color: #b3c7c7; }
+    input := TextInput {
+        x: 16px; width: parent.width - 32px; height: parent.height;
+        vertical-alignment: center; color: white; font-size: 18px;
+        accessible-label: root.label;
+        accepted => { root.accepted(); }
+    }
+}
+
+// The agent of BlueZ asks. It takes the place of the list, so that no device
+// is under the finger that answers.
+component BluetoothAskCard inherits Rectangle {
+    private property <BluetoothQuestion> q: BluetoothUi.question;
+    private property <bool> typing: root.q.ask == BluetoothAsk.number || root.q.ask == BluetoothAsk.pin;
+    private property <bool> ready: !root.typing || (BluetoothUi.typed != "" &&
+        BluetoothUi.typed.character-count <= (root.q.ask == BluetoothAsk.pin ? 16 : 6));
+    function yes() {
+        if root.ready { BluetoothUi.answer(root.q.id, true, BluetoothUi.typed); }
+    }
+    border-radius: 20px; background: #193c3b;
+    VerticalLayout {
+        padding: 20px; spacing: 14px;
+        Text {
+            color: #eef7f1; font-size: 18px; font-weight: 550; wrap: word-wrap;
+            text: root.q.ask == BluetoothAsk.compare ? @tr("Does {} show the same number?", root.q.name) :
+                root.q.ask == BluetoothAsk.pair ? @tr("{} wants to pair with this phone", root.q.name) :
+                root.q.ask == BluetoothAsk.service ? @tr("{} wants to connect to this phone", root.q.name) :
+                root.q.ask == BluetoothAsk.number ? @tr("Enter the number that {} shows", root.q.name) :
+                root.q.ask == BluetoothAsk.pin ? @tr("Enter the PIN of {}", root.q.name) :
+                @tr("Type this number on {}, then press Enter there", root.q.name);
+        }
+        if root.q.code != "" : Text {
+            text: root.q.code; color: #b7ebd8; font-size: 44px; font-weight: 600; letter-spacing: 6px;
+            horizontal-alignment: center; accessible-role: text; accessible-label: root.q.code;
+        }
+        if root.q.ask == BluetoothAsk.show && root.q.typed > 0 : Hint {
+            text: @tr("Typed: {}", root.q.typed); horizontal-alignment: center;
+        }
+        if root.typing : Field {
+            label: root.q.ask == BluetoothAsk.pin ? "PIN" : @tr("Number");
+            value <=> BluetoothUi.typed;
+            kind: root.q.ask == BluetoothAsk.pin ? InputType.text : InputType.number;
+            accepted => { root.yes(); }
+        }
+        if root.q.ask == BluetoothAsk.pin : Hint { text: @tr("It is in the manual of the device, often 0000 or 1234."); }
+        if root.q.ask == BluetoothAsk.compare || root.q.ask == BluetoothAsk.pair : Hint {
+            text: @tr("Pair only if you know this device and expect it to ask.");
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            TonalButton { horizontal-stretch: 1; text: root.q.ask == BluetoothAsk.show ? @tr("Cancel") : @tr("No");
+                clicked => { BluetoothUi.answer(root.q.id, false, ""); } }
+            if root.q.ask != BluetoothAsk.show : FilledButton { horizontal-stretch: 1; enabled: root.ready;
+                text: root.q.ask == BluetoothAsk.service ? @tr("Allow") : @tr("Pair");
+                clicked => { root.yes(); } }
+        }
+    }
+}
+
+component BluetoothPanel inherits VerticalLayout {
+    private property <bool> on: BluetoothUi.power == BluetoothPower.on;
+    private property <bool> asked: BluetoothUi.question.ask != BluetoothAsk.none;
+    spacing: 5px;
+    if root.asked : BluetoothAskCard {}
+    if !root.asked && Preferences.section == Section.bluetooth : VerticalLayout {
+        spacing: 5px;
+        // An error comes when a finger may be on its way to a device. It takes the
+        // place of the switch until it is tapped, so that the devices stay where they are.
+        Rectangle {
+            height: 72px;
+            Row {
+                visible: BluetoothUi.message == "";
+                title: @tr("Use Bluetooth"); subtitle: BluetoothUi.status; toggle: true; checked: BluetoothUi.lit;
+                interactive: root.on || BluetoothUi.power == BluetoothPower.off;
+                clicked => { BluetoothUi.switch(); }
+            }
+            if BluetoothUi.message != "" : Rectangle {
+                border-radius: 17px; background: #4a2f31;
+                accessible-role: button; accessible-label: BluetoothUi.message;
+                accessible-action-default => { BluetoothUi.dismiss(); }
+                Text { x: 18px; width: parent.width - 52px; height: parent.height; text: BluetoothUi.message;
+                    color: #ffd9d3; font-size: 14px; wrap: word-wrap; vertical-alignment: center; overflow: elide; }
+                Image { x: parent.width - 32px; width: 18px; height: 18px; colorize: #ffbeb6;
+                    source: @image-url("icons/material/navigation_close.svg"); }
+                TouchArea { clicked => { BluetoothUi.dismiss(); } }
+            }
+        }
+        if root.on && BluetoothUi.mine.length > 0 : Label { text: @tr("Your devices"); }
+        for device in root.on ? BluetoothUi.mine : [] : HorizontalLayout {
+            spacing: 5px;
+            Row {
+                horizontal-stretch: 1; arrow: false;
+                title: device.name; subtitle: BluetoothUi.state-of(device); glyph: BluetoothUi.glyph(device.kind); accent: #92c8ff;
+                selected: device.state == BluetoothState.connected;
+                interactive: device.state != BluetoothState.disconnecting;
+                clicked => { BluetoothUi.tap(device); }
+            }
+            Rectangle {
+                width: 58px; border-radius: 17px; background: more.pressed ? #384c50 : #213137;
+                accessible-role: button; accessible-label: @tr("Settings of {}", device.name);
+                accessible-action-default => { self.open(); }
+                function open() {
+                    BluetoothUi.selected = device;
+                    BluetoothUi.new-name = device.name;
+                    Preferences.section = Section.bluetooth-device;
+                }
+                Image { width: 23px; height: 23px; source: @image-url("icons/material/action_settings.svg"); colorize: #a9c2c2; }
+                more := TouchArea { clicked => { parent.open(); } }
+            }
+        }
+        if root.on : Label { text: BluetoothUi.searching ? @tr("New devices · searching…") : @tr("New devices"); }
+        for device in root.on ? BluetoothUi.found : [] : Row {
+            title: device.name; glyph: BluetoothUi.glyph(device.kind); arrow: false;
+            subtitle: device.state == BluetoothState.idle || device.state == BluetoothState.connected ? @tr("Tap to pair") : BluetoothUi.state-of(device);
+            accent: self.interactive ? #9ce5d2 : #71878a;
+            interactive: device.state != BluetoothState.away;
+            clicked => { BluetoothUi.pair(device); }
+        }
+        if root.on : Hint { text: @tr("Others see this phone as “{}” while this page is open.", BluetoothUi.own-name); }
+        if BluetoothUi.power == BluetoothPower.off : Hint { text: @tr("Turn Bluetooth on to use headphones, keyboards and other devices."); }
+        if BluetoothUi.power == BluetoothPower.missing : Hint { text: @tr("No Bluetooth adapter, or its service does not run."); }
+    }
+    if !root.asked && Preferences.section == Section.bluetooth-device : VerticalLayout {
+        private property <BluetoothDevice> device: BluetoothUi.selected;
+        private property <bool> sure;
+        spacing: 5px;
+        Row {
+            title: device.state == BluetoothState.connected ? @tr("Disconnect") :
+                device.state == BluetoothState.idle ? @tr("Connect") : @tr("Cancel");
+            subtitle: BluetoothUi.state-of(device); glyph: BluetoothUi.glyph(device.kind); accent: #92c8ff; arrow: false;
+            interactive: root.on && device.state != BluetoothState.disconnecting; selected: device.state == BluetoothState.connected;
+            clicked => { BluetoothUi.tap(device); }
+        }
+        if BluetoothUi.message != "" : Text { text: BluetoothUi.message; color: #ffbeb6; wrap: word-wrap; font-size: 15px; }
+        Row {
+            title: @tr("Trusted"); subtitle: @tr("May connect without asking"); toggle: true; checked: device.trusted;
+            clicked => { BluetoothUi.trust(device.key, !device.trusted); }
+        }
+        Label { text: @tr("Name"); }
+        Field { label: @tr("The name it gives itself"); value <=> BluetoothUi.new-name; accepted => { save.clicked(); } }
+        save := TonalButton {
+            text: @tr("Rename"); enabled: BluetoothUi.new-name != device.name;
+            clicked => { BluetoothUi.rename(device.key, BluetoothUi.new-name); }
+        }
+        Fact { title: @tr("Address"); value: device.address; }
+        Label { text: @tr("Pairing"); }
+        if !sure : Row { title: @tr("Forget device"); subtitle: @tr("It has to pair again after that"); arrow: false; interactive: root.on; clicked => { sure = true; } }
+        if sure : HorizontalLayout {
+            spacing: 10px;
+            TonalButton { horizontal-stretch: 1; text: @tr("Cancel"); clicked => { sure = false; } }
+            FilledButton { horizontal-stretch: 1; text: @tr("Forget"); clicked => { BluetoothUi.forget(device.key); } }
+        }
+    }
+}
+
 export component SettingsPage inherits Rectangle {
     in property <int> radio;
+    // The network by name, or why there is none
+    in property <string> wifi;
     in property <int> audible;
     in property <int> capacity;
     in property <bool> charging;
+    in property <bool> plugged;
     in property <bool> auto-rotate;
     in property <bool> beside-camera;
     in property <string> service-error;
@@ -529,9 +738,7 @@ export component SettingsPage inherits Rectangle {
     background: #101e23;
     clip: true;
     private property <Section> page: Preferences.section;
-    private property <string> battery: root.capacity < 0 ? @tr("Unavailable") : root.charging ? @tr("{}% · Charging", root.capacity) : "\{root.capacity}%";
-    private property <string> wifi: root.radio < 0 ? @tr("Unavailable") : root.radio == 0 ? @tr("Off") :
-        Preferences.networks.length > 0 && Preferences.networks[0].connected ? Preferences.networks[0].name : @tr("On");
+    private property <string> battery: root.capacity < 0 ? @tr("Unavailable") : root.charging ? @tr("{}% · Charging", root.capacity) : root.plugged ? @tr("{}% · Plugged in", root.capacity) : "\{root.capacity}%";
     private property <string> audio: root.audible < 0 ? @tr("Unavailable") : root.audible == 0 ? @tr("Muted") : @tr("Volume · {}%", round(Preferences.volume));
     private property <string> language-name: Preferences.language == Language.system ? @tr("System default") :
         Preferences.language == Language.english ? @tr("English") : @tr("Russian");
@@ -548,6 +755,12 @@ export component SettingsPage inherits Rectangle {
         root.page == Section.health ? @tr("Battery health") :
         root.page == Section.readings ? @tr("Readings") :
         root.page == Section.security ? @tr("Security") :
+        root.page == Section.android ? "Android" :
+        root.page == Section.notices ? @tr("Notifications") :
+        root.page == Section.timeout ? @tr("Screen timeout") :
+        root.page == Section.sleep ? @tr("Sleep when idle") :
+        root.page == Section.bluetooth ? "Bluetooth" :
+        root.page == Section.bluetooth-device ? BluetoothUi.selected.name :
         root.page == Section.battery ? @tr("Battery") : @tr("About device");
     changed page => { scroll.content-y = 0px; }
     header := Rectangle {
@@ -576,7 +789,7 @@ export component SettingsPage inherits Rectangle {
             if root.page == Section.main : VerticalLayout {
                 spacing: 4px;
                 Row { title: "Wi-Fi"; subtitle: root.wifi; glyph: @image-url("icons/material/notification_wifi.svg"); accent: #8cdaff; clicked => {Preferences.section = Section.wifi;} }
-                Pending { title: "Bluetooth"; glyph: @image-url("icons/material/device_bluetooth.svg"); accent: #92c8ff; }
+                Row { title: "Bluetooth"; subtitle: BluetoothUi.status; glyph: @image-url("icons/material/device_bluetooth.svg"); accent: #92c8ff; clicked => {Preferences.section = Section.bluetooth;} }
                 Row { title: @tr("Sound"); subtitle: root.audio; glyph: @image-url("icons/material/av_volume_up.svg"); accent: #ffbddd; clicked => {Preferences.section = Section.sound;} }
                 Label { text: @tr("Device"); }
                 Row { title: @tr("Display"); subtitle: @tr("Auto-rotate, status bar"); glyph: @image-url("icons/material/device_brightness_medium.svg"); accent: #ffc294; clicked => {Preferences.section = Section.display;} }
@@ -586,9 +799,11 @@ export component SettingsPage inherits Rectangle {
                 Label { text: @tr("System"); }
                 Row { title: @tr("Shell language"); subtitle: root.language-name; glyph: @image-url("icons/material/action_language.svg"); clicked => {Preferences.section = Section.language;} }
                 Pending { title: @tr("Apps"); glyph: @image-url("icons/material/navigation_apps.svg"); }
-                Row { title: @tr("Notifications"); subtitle: SystemUi.quiet ? @tr("Do not disturb") : @tr("Show banners");
+                if Preferences.android != AndroidState.missing : Row { title: "Android"; subtitle: Preferences.android-text;
+                    glyph: @image-url("icons/material/action_android.svg"); accent: #9be7a8; clicked => {Preferences.section = Section.android;} }
+                Row { title: @tr("Notifications"); subtitle: SystemUi.quiet ? @tr("Do not disturb") : @tr("Lock screen, do not disturb");
                     glyph: @image-url("icons/material/social_notifications.svg"); accent: #c3b4ff;
-                    toggle: true; checked: !SystemUi.quiet; clicked => {SystemUi.toggle-quiet();} }
+                    clicked => {Preferences.section = Section.notices;} }
                 Row { title: @tr("Security"); glyph: @image-url("icons/material/action_lock.svg");
                     subtitle: Preferences.pin == PinState.on ? @tr("Screen lock: PIN") : Preferences.wake-screen ? @tr("Screen lock: swipe") : @tr("No screen lock");
                     clicked => {Preferences.section = Section.security;} }
@@ -622,7 +837,7 @@ export component SettingsPage inherits Rectangle {
                     visible: root.radio == 1;
                     title: net.name; subtitle: Preferences.detail(net); selected: net.connected;
                     glyph: @image-url("icons/material/notification_wifi.svg");
-                    interactive: !net.connected && net.supported && !Preferences.working;
+                    interactive: net.supported && !Preferences.working;
                     clicked => {
                         Preferences.selected = net;
                         Preferences.section = Section.password;
@@ -632,7 +847,12 @@ export component SettingsPage inherits Rectangle {
             if root.page == Section.password : VerticalLayout {
                 spacing: 12px;
                 Label { text: Preferences.detail(Preferences.selected); }
-                if Preferences.selected.password : Rectangle {
+                if Preferences.selected.connected : VerticalLayout {
+                    spacing: 4px;
+                    if Preferences.selected.address != "" : Fact { title: @tr("IP address"); value: Preferences.selected.address; }
+                    if Preferences.selected.speed > 0 : Fact { title: @tr("Link speed"); value: @tr("{} Mbit/s", Preferences.selected.speed); }
+                }
+                if Preferences.asks : Rectangle {
                     height: 58px; border-radius: 12px; background: #243940; clip: true;
                     border-color: pass.has-focus ? #ade9d9 : #50676d; border-width: 1px;
                     if pass.text == "" : Text { x: 16px; text: @tr("Network password"); color: #b3c7c7; }
@@ -644,11 +864,22 @@ export component SettingsPage inherits Rectangle {
                         accepted => { Preferences.join(); }
                     }
                 }
-                FilledButton {
+                if !Preferences.selected.connected || Preferences.renew : FilledButton {
                     text: @tr("Connect"); enabled: Preferences.valid;
                     clicked => { Preferences.join(); }
                 }
                 if !Preferences.valid : Text { text: @tr("Enter the network password"); color: #c3ded9; }
+                if Preferences.selected.connected && !Preferences.renew : TonalButton {
+                    text: @tr("Disconnect");
+                    clicked => { Preferences.disconnect(Preferences.selected.key); Preferences.section = Section.wifi; }
+                }
+                if Preferences.selected.known : VerticalLayout {
+                    spacing: 5px;
+                    if Preferences.selected.secured && !Preferences.renew : Row { title: @tr("New password"); subtitle: @tr("If it has changed on the router");
+                        clicked => { Preferences.renew = true; } }
+                    Row { title: @tr("Forget network"); subtitle: @tr("Deletes its password from the phone");
+                        clicked => { Preferences.forget(Preferences.selected.key); Preferences.section = Section.wifi; } }
+                }
             }
             if root.page == Section.sound : VerticalLayout {
                 spacing: 8px;
@@ -696,6 +927,10 @@ export component SettingsPage inherits Rectangle {
                     toggle: true; checked: Preferences.screen.outdoor == 1;
                     clicked => { Preferences.screen.outdoor = 1 - Preferences.screen.outdoor; }
                 }
+                Row { title: @tr("Screen timeout"); subtitle: Preferences.duration(Preferences.screen.timeout);
+                    clicked => { Preferences.section = Section.timeout; } }
+                Row { title: @tr("Sleep when idle"); subtitle: Preferences.duration(Preferences.screen.sleep * 60);
+                    clicked => { Preferences.section = Section.sleep; } }
                 Label { text: @tr("Appearance"); }
                 Row { title: @tr("Colors"); subtitle: Preferences.screen.profile == 0 ? @tr("Adaptive") : Preferences.screen.profile == 1 ? @tr("Natural") : Preferences.screen.profile == 2 ? @tr("Native") : @tr("Custom");
                     clicked => { Preferences.section = Section.colors; } }
@@ -708,6 +943,21 @@ export component SettingsPage inherits Rectangle {
                     clicked => { Preferences.screen.hdr = 1 - Preferences.screen.hdr; } }
                 if Preferences.screen.hdr == 1 : Level { label: @tr("Intensity"); amount: Preferences.screen.intensity; apply(v) => { Preferences.screen.intensity = v; } }
                 Hint { text: @tr("Saved for HDR playback. The current session outputs SDR only."); }
+            }
+            if root.page == Section.android : VerticalLayout {
+                spacing: 5px;
+                Row {
+                    title: Preferences.android == AndroidState.running || Preferences.android == AndroidState.stopping ? @tr("Stop Android") : @tr("Start Android");
+                    subtitle: Preferences.android-text;
+                    interactive: Preferences.android != AndroidState.starting && Preferences.android != AndroidState.stopping;
+                    clicked => { Preferences.android-run(Preferences.android != AndroidState.running); }
+                }
+                Row {
+                    title: @tr("Start with the phone"); toggle: true; checked: Preferences.android-at-start;
+                    subtitle: Preferences.android-at-start ? @tr("Its applications open at once") : @tr("The first application takes half a minute");
+                    clicked => { Preferences.android-start-with-phone(!Preferences.android-at-start); }
+                }
+                Hint { text: @tr("While it runs Android takes about 800 MB of memory and some of the battery, also with the display off. Stopping it closes its applications."); }
             }
             if root.page == Section.security : VerticalLayout {
                 spacing: 5px;
@@ -726,6 +976,41 @@ export component SettingsPage inherits Rectangle {
                     clicked => { Preferences.toggle-wake-screen(); }
                 }
                 if Preferences.pin == PinState.on : Hint { text: @tr("After five wrong PINs you have to wait, each time longer. A security chip does the counting, a restart does not end it."); }
+            }
+            if root.page == Section.notices : VerticalLayout {
+                spacing: 5px;
+                Row {
+                    title: @tr("Do not disturb"); subtitle: @tr("Only critical ones ring and show up");
+                    toggle: true; checked: SystemUi.quiet; clicked => { SystemUi.toggle-quiet(); }
+                }
+                Label { text: @tr("Lock screen"); }
+                Row {
+                    title: @tr("Light up"); subtitle: @tr("For a few seconds, not in a pocket");
+                    toggle: true; checked: SystemUi.wake-notices; clicked => { SystemUi.toggle-wake-notices(); }
+                }
+                Row {
+                    title: @tr("Application names"); subtitle: SystemUi.cover-names ? @tr("Without the text of a message") : @tr("Only the number of notifications");
+                    toggle: true; checked: SystemUi.cover-names; clicked => { SystemUi.toggle-cover-names(); }
+                }
+            }
+            if root.page == Section.timeout : VerticalLayout {
+                spacing: 5px;
+                for seconds in [15, 30, 60, 120, 300, 600, 0] : Row {
+                    title: Preferences.duration(seconds);
+                    selected: Preferences.screen.timeout == seconds;
+                    clicked => { Preferences.screen.timeout = seconds; }
+                }
+                Hint { text: @tr("The display dims a few seconds before. The first touch only lights it again. It stays on while a film plays, and the lock screen goes dark after 10 seconds."); }
+            }
+            if root.page == Section.sleep : VerticalLayout {
+                spacing: 5px;
+                for minutes in [0, 1, 5, 15] : Row {
+                    title: Preferences.duration(minutes * 60);
+                    selected: Preferences.screen.sleep == minutes;
+                    clicked => { Preferences.screen.sleep = minutes; }
+                }
+                Hint { text: @tr("Counts from the moment the display goes dark, on battery only. Messages do not arrive while the phone sleeps, and downloads stop. Press the power button to wake it."); }
+                Hint { text: @tr("Sound, a charger, a login over SSH and applications that ask for it keep the phone awake."); }
             }
             if root.page == Section.colors : VerticalLayout {
                 spacing: 5px;
@@ -800,11 +1085,12 @@ export component SettingsPage inherits Rectangle {
             }
             if root.page == Section.battery || root.page == Section.charge || root.page == Section.pd ||
                 root.page == Section.cable || root.page == Section.readings || root.page == Section.health : BatteryPanel {}
+            if root.page == Section.bluetooth || root.page == Section.bluetooth-device : BluetoothPanel {}
             if root.page == Section.about : VerticalLayout {
                 spacing: 5px;
                 Row { title: @tr("Shell"); subtitle: "Cheetah Shell"; interactive: false; }
                 Row { title: @tr("Work area"); subtitle: Preferences.resolution; interactive: false; }
-                Row { title: @tr("Graphics"); subtitle: "Smithay · Slint · OpenGL ES"; interactive: false; }
+                Row { title: @tr("Graphics"); subtitle: "Smithay · Slint · " + Preferences.graphics; interactive: false; }
             }
         }
     }

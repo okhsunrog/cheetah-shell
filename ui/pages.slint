@@ -1,8 +1,9 @@
-import {SystemUi, NoticeCard} from "system.slint";
+import {SystemUi} from "system.slint";
 import {Preferences} from "settings.slint";
+import {BluetoothUi, BluetoothPower} from "bluetooth.slint";
 import {MediaUi, MediaCard} from "media.slint";
 import {Theme} from "../look/theme.slint";
-export struct AppTile { app-index: int, title: string, icon: image, has-icon: bool, initial: string }
+export struct AppTile { app-index: int, title: string, icon: image, has-icon: bool, initial: string, android: bool }
 export component AppButton inherits Rectangle {
     in property <AppTile> app;
     in property <bool> compact;
@@ -13,9 +14,16 @@ export component AppButton inherits Rectangle {
     accessible-role: button; accessible-label: app.title; accessible-action-default => {root.activate();}
     tile := Rectangle {
         y: 1px; width: root.compact ? 34px : 52px; height: self.width; border-radius: 17px;
-        background: #d3ebe4; border-width: 1px; border-color: #ffffff60;
-        if root.app.has-icon : Image { width: parent.width * 0.75; height: self.width; source: root.app.icon; }
+        background: #d3ebe4; border-width: root.app.android ? 0px : 1px; border-color: #ffffff60; clip: root.app.android;
+        // Android's icons bring their own ground, up to the edge.
+        if root.app.has-icon : Image { width: parent.width * (root.app.android ? 1 : 0.75); height: self.width; source: root.app.icon; }
         if !root.app.has-icon : Text { text: root.app.initial; color: #173c36; font-size: 24px; font-weight: 650; }
+    }
+    // There may be two called Settings.
+    if root.app.android && !root.compact : Rectangle {
+        x: tile.x + tile.width - 14px; y: tile.y + tile.height - 15px; width: 18px; height: 18px; border-radius: 9px;
+        background: #15302e;
+        Image { width: 12px; height: 12px; source: @image-url("icons/material/action_android.svg"); colorize: #7fe0a8; }
     }
     if !root.compact : Text { x: 2px; y: 57px; width: parent.width - 4px; height: 19px; text: root.app.title;
         horizontal-alignment: center; overflow: elide; color: #fff; font-size: 12px; }
@@ -34,6 +42,7 @@ export component AppDrawer inherits Rectangle {
     callback search(string);
     callback launch(AppTile, length, length, length);
     callback turn(int);
+    public function focus-search() { input.focus(); }
     // The compositor lays frosted glass under the sheet.
     border-radius: 16px; clip: true;
     private property <length> margin: Theme.page-margin;
@@ -123,29 +132,33 @@ export component ShadePage inherits Rectangle {
     tiles := Rectangle {
         property <length> gap: 8px;
         property <length> cell-w: (self.width - self.gap) / 2;
-        property <length> cell-h: root.compact ? 54px : 60px;
+        // Four rows leave two cards of the notifications upright, and end above the edge lying down.
+        property <length> cell-h: root.compact ? clamp((root.height - self.y - 20px - 3 * self.gap) / 4, 38px, 50px)
+            : clamp((root.height - self.y - 369px - 3 * self.gap) / 4, 54px, 60px);
         x: root.pad; y: root.compact ? 142px : 185px; width: (root.split ? parent.width / 2 : parent.width) - 2*root.pad;
-        height: 3 * self.cell-h + 2 * self.gap;
+        height: 4 * self.cell-h + 3 * self.gap;
         Setting { width: tiles.cell-w; height: tiles.cell-h; x: 0; y: 0;
             title: "Wi-Fi"; detail: root.network; active: root.radio; glyph: @image-url("icons/wifi.svg"); toggle => {root.toggle-wifi();} }
         Setting { width: tiles.cell-w; height: tiles.cell-h; x: tiles.cell-w + tiles.gap; y: 0;
-            title: @tr("Sound"); detail: root.sound; active: root.audible; glyph: @image-url("icons/speaker.svg"); toggle => {root.toggle-sound();} }
+            title: "Bluetooth"; detail: BluetoothUi.detail; active: BluetoothUi.lit; available: BluetoothUi.power != BluetoothPower.missing;
+            glyph: @image-url("icons/material/device_bluetooth.svg"); toggle => {BluetoothUi.switch();} }
         Setting { width: tiles.cell-w; height: tiles.cell-h; x: 0; y: tiles.cell-h + tiles.gap;
-            title: @tr("Do not disturb"); detail: SystemUi.quiet ? @tr("Banners hidden") : @tr("tile" => "Off"); active: SystemUi.quiet;
-            glyph: @image-url("icons/material/notification_do_not_disturb_on.svg"); toggle => {SystemUi.toggle-quiet();} }
+            title: @tr("Sound"); detail: root.sound; active: root.audible; glyph: @image-url("icons/speaker.svg"); toggle => {root.toggle-sound();} }
         Setting { width: tiles.cell-w; height: tiles.cell-h; x: tiles.cell-w + tiles.gap; y: tiles.cell-h + tiles.gap;
+            title: @tr("Do not disturb"); detail: SystemUi.quiet ? @tr("Critical only") : @tr("tile" => "Off"); active: SystemUi.quiet;
+            glyph: @image-url("icons/material/notification_do_not_disturb_on.svg"); toggle => {SystemUi.toggle-quiet();} }
+        Setting { width: tiles.cell-w; height: tiles.cell-h; x: 0; y: 2 * (tiles.cell-h + tiles.gap);
             title: @tr("Auto-rotate"); detail: root.rotation-locked ? @tr("tile" => "Off") : @tr("tile" => "On"); active: !root.rotation-locked;
             glyph: @image-url("icons/material/device_screen_rotation.svg"); toggle => {root.toggle-rotation();} }
-        Setting { width: tiles.cell-w; height: tiles.cell-h; x: 0; y: 2 * (tiles.cell-h + tiles.gap);
+        Setting { width: tiles.cell-w; height: tiles.cell-h; x: tiles.cell-w + tiles.gap; y: 2 * (tiles.cell-h + tiles.gap);
             title: @tr("Night Light"); active: Preferences.night-active;
             detail: Preferences.screen.night == 2 ? @tr("Schedule") : Preferences.night-active ? @tr("tile" => "On") : @tr("tile" => "Off");
             glyph: @image-url("icons/material/image_brightness_3.svg"); toggle => {Preferences.screen.night = Preferences.night-active ? 0 : 1;} }
-        Setting { width: tiles.cell-w; height: tiles.cell-h; x: tiles.cell-w + tiles.gap; y: 2 * (tiles.cell-h + tiles.gap);
+        Setting { width: tiles.cell-w; height: tiles.cell-h; x: 0; y: 3 * (tiles.cell-h + tiles.gap);
             title: @tr("Flashlight"); active: root.torch == 1; available: root.torch >= 0;
             detail: root.torch < 0 ? @tr("Unavailable") : root.torch == 1 ? @tr("tile" => "On") : @tr("tile" => "Off");
             glyph: @image-url("icons/material/device_flashlight_on.svg"); toggle => {root.toggle-torch();} }
     }
-    property <int> page-index;
     property <bool> split: self.width >= 600px && self.height < 600px;
     // The player is below the tiles. Lying down, if there is no room above the edge that goes Home, it is above
     // the notifications.
@@ -164,36 +177,33 @@ export component ShadePage inherits Rectangle {
     // Where the notifications begin.
     property <length> list-top: (root.split ? tiles.y : root.below-tiles)
         + (root.player && (root.player-aside || !root.split) ? media.height + 8px : 0px);
+    // Where the list of notifications is. src/notifications/list.rs places the cards there and
+    // takes the touches.
+    out property <length> notices-x: notice-area.x;
+    out property <length> notices-y: notice-area.y;
+    out property <length> notices-width: notice-area.width;
     notice-area := Rectangle {
         x: root.split ? parent.width / 2 + 8px : root.pad;
         // The brightness rail spans both columns. Its whole row owns input.
         y: root.list-top;
         width: parent.width - self.x - root.pad;
-        // Leave room for a complete card and its actions on short displays.
-        height: max(root.split ? min(176px, parent.height - self.y) : 0px,
-                    parent.height - self.y - 36px);
-        clip: true;
-        property <int> per-page: max(1, floor((self.height - 44px) / 140px));
-        property <int> last: max(0,ceil(SystemUi.notices.length / self.per-page) - 1);
-        property <int> page: min(self.last, root.page-index);
-        Text { x: 0; y: 0; height: 40px; text: @tr("Notifications"); color: #e4efe9; font-size: 17px; font-weight: 600; }
-        if SystemUi.notices.length > 0 : Rectangle {
-            x: parent.width - 92px; y: 0; width: 92px; height: 40px;
-            Text { text: @tr("Clear all"); color: #acebd6; horizontal-alignment: right; font-size: 14px; }
-            TouchArea { clicked => {SystemUi.clear-notices();} }
+        height: max(0px, parent.height - self.y);
+        Text { x: 0; y: 0; height: 40px; text: @tr("Notifications"); vertical-alignment: center; color: #e4efe9; font-size: 17px; font-weight: 600; }
+        if SystemUi.notice-count > 0 : Rectangle {
+            x: parent.width - 110px; y: 0; width: 110px; height: 40px;
+            accessible-role: button; accessible-label: @tr("Clear all"); accessible-action-default => {SystemUi.clear-notices();}
+            Text { width: parent.width; text: @tr("Clear all"); color: #acebd6; horizontal-alignment: right; font-size: 14px; }
         }
-        if notice-area.last > 0 : HorizontalLayout {
-            x: (parent.width - self.width)/2 + 18px; y: 0; height: 40px; width: min(112px, parent.width - 200px);
-            Rectangle { Text { text: "‹"; color: white; font-size: 23px; } TouchArea { clicked => {root.page-index = max(0,notice-area.page - 1);} } }
-            Text { text: "\{notice-area.page+1}/\{notice-area.last+1}"; color: #abc2bd; font-size: 12px; vertical-alignment: center; }
-            Rectangle { Text { text: "›"; color: white; font-size: 23px; } TouchArea { clicked => {root.page-index = min(notice-area.last,notice-area.page + 1);} } }
-        }
-        if SystemUi.notices.length == 0 : Text { x: 0; y: 44px; text: root.message == "" ? @tr("No notifications") : root.message; color: #a3bab9; font-size: 14px; }
-        for item[i] in SystemUi.notices : Rectangle {
-            x: 0; y: 42px + (i - notice-area.page * notice-area.per-page) * 140px;
-            width: parent.width; height: 134px;
-            if floor(i / notice-area.per-page) == notice-area.page : NoticeCard { item: item; }
-        }
+        if SystemUi.notice-count == 0 : Text { x: 0; y: 44px; text: root.message == "" ? @tr("No notifications") : root.message; color: #a3bab9; font-size: 14px; }
     }
-    TouchArea { x: (parent.width - 100px)/2; y: parent.height - 50px; width: 100px; height: 50px; clicked => { root.close(); } }
+    // What the compositor draws and moves, for a screen reader.
+    Rectangle {
+        x: 14px; y: root.compact ? 77px : 111px; width: parent.width - 28px; height: 60px;
+        accessible-role: slider; accessible-label: @tr("Brightness"); accessible-value: "\{Preferences.screen.brightness}%";
+        accessible-action-increment => { Preferences.screen.brightness = min(100, Preferences.screen.brightness + 5); }
+        accessible-action-decrement => { Preferences.screen.brightness = max(1, Preferences.screen.brightness - 5); }
+    }
+    TouchArea { x: (parent.width - 100px)/2; y: parent.height - 50px; width: 100px; height: 50px;
+        accessible-role: button; accessible-label: @tr("Close"); accessible-action-default => { root.close(); }
+        clicked => { root.close(); } }
 }

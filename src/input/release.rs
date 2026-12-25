@@ -1,6 +1,7 @@
 //! Decide how to finish an interaction without mutating the scene. Complete
 //! or roll back the drag before delivering the action it produced.
 use super::{Contact, Kind, Layer, ShellEvent, ShellState, TouchPhase};
+use crate::notifications::{Action as Notice, Request, list::Spot};
 use std::time::{Duration, Instant};
 
 pub(super) enum Motion {
@@ -13,6 +14,8 @@ pub(super) enum Motion {
     FinishDrawer(f64),
     CancelShade,
     FinishShade(f64),
+    CancelNotices,
+    FinishNotices,
 }
 
 pub(super) enum Action {
@@ -29,6 +32,7 @@ pub(super) enum Action {
     ClosePowerMenu,
     OpenShade,
     CloseShade,
+    ToggleNotices(Spot),
     Shell(ShellEvent),
     SettingsTap([f64; 2], Instant),
     ClientBack,
@@ -56,6 +60,7 @@ impl Finish {
             Contact::HomeEdge { shade: true, .. } | Contact::Shade { .. } => {
                 Self::new(Motion::CancelShade, Action::None)
             }
+            Contact::Notices { .. } => Self::new(Motion::CancelNotices, Action::None),
             Contact::HomeEdge { shade: false, .. } | Contact::Launcher { .. } => {
                 Self::new(Motion::CancelDrawer, Action::None)
             }
@@ -78,6 +83,10 @@ impl Finish {
 impl ShellState {
     pub(super) fn release(&self, contact: Contact, now: Instant) -> Finish {
         let p = self.router.pointer;
+        if self.gesture().winner() == Some(Kind::Keyboard) {
+            // The hold has done its work. Leave the scene where it was.
+            return Finish::cancel(contact, p, now);
+        }
         let moved = !self.gesture().accepts(Kind::Tap);
         let action = match contact {
             Contact::Cover(start, press) => {
@@ -126,7 +135,6 @@ impl ShellState {
                     ),
             },
             Contact::Banner(banner, close, start) if self.notices.contains(banner) => {
-                use crate::notifications::{Action as Notice, Request};
                 let dx = ((p[0] - start[0]) * self.light.width).abs();
                 let action = if close || dx > 54. {
                     Notice::Dismiss(banner.id)
@@ -197,15 +205,29 @@ impl ShellState {
                 }
             }
             Contact::SideBar(start) => self.side_action(start, p),
-            Contact::Shade { open, revision, .. } => {
-                // A tap is synthesized at release. Never let Slint hit a newly
-                // inserted or reordered button at the original coordinates.
-                let action = if open && !moved && p[1] >= 0. && revision == self.notices.revision {
+            Contact::Shade { open, .. } => {
+                let action = if open && !moved && p[1] >= 0. {
                     Action::Shell(ShellEvent::Tap(p, Layer::Shade, false))
                 } else {
                     Action::None
                 };
                 return Finish::new(Motion::FinishShade(p[1]), action);
+            }
+            Contact::Notices { spot, revision, .. } => {
+                if self.router.arena.winner() == Some(Kind::Shade) {
+                    return Finish::new(Motion::FinishShade(p[1]), Action::None);
+                }
+                // What the finger went down on, wherever it is now.
+                let notice =
+                    |action| Action::Shell(ShellEvent::Notice(Request::At(revision, action)));
+                let action = match spot.filter(|_| !moved) {
+                    None => Action::None,
+                    Some(Spot::Card(id)) => notice(Notice::Invoke(id, "default".into())),
+                    Some(Spot::Action(id, key)) => notice(Notice::Invoke(id, key)),
+                    Some(Spot::Clear) => notice(Notice::Clear),
+                    Some(spot @ (Spot::Expand(_) | Spot::More(_))) => Action::ToggleNotices(spot),
+                };
+                return Finish::new(Motion::FinishNotices, action);
             }
             Contact::Launcher {
                 start, down, top, ..
@@ -294,7 +316,7 @@ mod tests {
     #[test]
     fn replacement_banner_cannot_receive_an_old_press() {
         let mut input = ShellState::new(false);
-        input.notices.banner = Some(crate::notifications::NoticeId(22));
+        input.notices.banner = Some((crate::notifications::NoticeId(22), input.notices.revision));
         let result = input.release(
             Contact::Banner(
                 crate::system::Banner {
@@ -309,6 +331,145 @@ mod tests {
         assert!(matches!(result.action, Action::None));
     }
 
+    fn open_list(count: u32) -> (ShellState, Instant) {
+        use crate::{
+            notifications::{
+                NoticeId, Row,
+                list::{List, Texts},
+            },
+            panel::rect,
+        };
+        let now = Instant::now();
+        let mut input = ShellState::new(false);
+        input.height_dp = 800.;
+        input.light.width = 400.;
+        input.router.back.extent = crate::gesture::back::Extent {
+            width: 400.,
+            height: 800.,
+        };
+        input.shade.open(now);
+        let now = now + Duration::from_secs(1);
+        input.shade.tick(now);
+        let rows = (1..=count).map(|id| Row {
+            id: NoticeId(id),
+            group: id.to_string(),
+            app: "a".into(),
+            desktop: String::new(),
+            icon: String::new(),
+            title: "Title".into(),
+            body: String::new(),
+            time: chrono::Local::now(),
+            urgent: false,
+            actions: vec![("reply".into(), "Reply".into())],
+            picture: None,
+        });
+        let mut list = List::default();
+        list.place(rect(20, 400, 360, 400), (400, 800), 1.);
+        list.set(rows.collect());
+        list.update(now, |_, _| Texts {
+            title: 20.,
+            whole_title: 20.,
+            ..Default::default()
+        });
+        input.list = list;
+        (input, now)
+    }
+
+    fn stroke(input: &mut ShellState, now: Instant, from: [f64; 2], to: [f64; 2]) {
+        input.router.pointer = from;
+        input.down(from, now);
+        for step in 1..=4 {
+            let at = |i: usize| from[i] + (to[i] - from[i]) * f64::from(step) / 4.;
+            input.router.pointer = [at(0), at(1)];
+            input.motion(
+                input.router.pointer,
+                now + Duration::from_millis(100 * step as u64),
+            );
+        }
+        input.up(now + Duration::from_millis(500));
+    }
+
+    /// A download can change its notification many times during a tap.
+    #[test]
+    fn a_tap_on_the_shade_means_what_was_under_the_finger() {
+        let (mut input, now) = open_list(3);
+        let displayed = input.notices.revision;
+        for (p, notice) in [
+            ([0.5, 0.3], None),
+            (
+                [0.5, 0.57],
+                Some(Notice::Invoke(
+                    crate::notifications::NoticeId(1),
+                    "default".into(),
+                )),
+            ),
+            (
+                [0.5, 0.65],
+                Some(Notice::Invoke(
+                    crate::notifications::NoticeId(1),
+                    "reply".into(),
+                )),
+            ),
+            ([0.9, 0.52], Some(Notice::Clear)),
+        ] {
+            input.router.pointer = p;
+            input.down(p, now);
+            input.notices.revision = input.notices.revision.next();
+            input.up(now);
+            let revision = displayed;
+            let events = std::mem::take(&mut input.router.events);
+            match (events.as_slice(), notice) {
+                ([ShellEvent::Tap(_, Layer::Shade, _)], None) => {}
+                ([ShellEvent::Notice(Request::At(at, action))], Some(notice)) => {
+                    assert_eq!((*at, action), (revision, &notice));
+                }
+                _ => panic!("{p:?}"),
+            }
+            input.notices.revision = displayed;
+        }
+    }
+
+    #[test]
+    fn a_finger_on_the_list_scrolls_dismisses_or_closes_the_shade() {
+        // Longer than its view: up scrolls, and only from the end up closes.
+        let (mut input, now) = open_list(9);
+        stroke(&mut input, now, [0.5, 0.9], [0.5, 0.6]);
+        assert_eq!(input.shade.position, 1.);
+        assert_eq!(input.list.reach(), (true, true));
+        assert!(input.router.events.is_empty());
+        for _ in 0..3 {
+            stroke(&mut input, now, [0.5, 0.95], [0.5, 0.55]);
+        }
+        assert_eq!(input.list.reach(), (false, true));
+        assert_eq!(input.shade.position, 1.);
+        stroke(&mut input, now, [0.5, 0.95], [0.5, 0.25]);
+        input.shade.tick(now + Duration::from_secs(2));
+        assert_eq!(input.shade.position, 0.);
+
+        // A short one closes at once, and down never does.
+        let (mut input, now) = open_list(1);
+        stroke(&mut input, now, [0.5, 0.6], [0.5, 0.9]);
+        input.shade.tick(now + Duration::from_secs(2));
+        assert_eq!(input.shade.position, 1.);
+        stroke(&mut input, now, [0.5, 0.95], [0.5, 0.25]);
+        input.shade.tick(now + Duration::from_secs(4));
+        assert_eq!(input.shade.position, 0.);
+
+        // Aside takes the card along, and it is the card that goes.
+        let (mut input, now) = open_list(3);
+        stroke(&mut input, now, [0.2, 0.57], [0.9, 0.6]);
+        assert!(input.router.events.is_empty() && input.list.animating());
+        let gone = input.list.tick(now + Duration::from_secs(1));
+        assert_eq!(gone, Some(crate::notifications::NoticeId(1)));
+
+        // A cancelled one stays.
+        input.down([0.2, 0.57], now);
+        input.motion([0.9, 0.6], now);
+        input.cancel(now);
+        assert_eq!(input.list.tick(now + Duration::from_secs(1)), None);
+        assert!(!input.list.animating());
+    }
+
     #[test]
     fn cancelling_a_sheet_never_activates_its_controls() {
         let now = Instant::now();
@@ -316,7 +477,6 @@ mod tests {
         for contact in [
             Contact::Shade {
                 open: true,
-                revision: Default::default(),
                 start: p,
             },
             Contact::Launcher {

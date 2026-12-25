@@ -14,7 +14,8 @@ attribute grants no additional access.
 | Configured panel | no | yes | no | no |
 | Configured locker on the native output | no | no | no | yes |
 
-Ordinary clients still receive XDG shell, text-input-v3 and the seat.
+Ordinary clients still receive XDG shell, text-input-v3, the seat and
+`denial_text_input_panel_v1`, which only reports back to its own client.
 The shell hands each trusted helper a connected Unix socket via
 [WAYLAND_SOCKET](https://wayland.freedesktop.org/docs/html/apb.html)
 on standard input. A second connection through WAYLAND_DISPLAY carries
@@ -31,7 +32,7 @@ file access and D-Bus permissions are separate concerns.
 
 ## Native integration
 
-Squeekboard starts automatically. List additional trusted layer-shell
+Squeekboard starts automatically, and [again](0023-keyboard.md) if it ends. List additional trusted layer-shell
 executables in `services.cheetah-shell.layerClients`. Each entry is an
 absolute executable path. Use a wrapper with `exec` for arguments.
 The default list is empty. The native session passes the paths in

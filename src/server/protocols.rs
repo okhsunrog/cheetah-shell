@@ -49,6 +49,10 @@ impl Server {
     pub fn notify_activity(&mut self) {
         self.idle.notify_activity(&self.seat_handle);
     }
+    /// A window that is displayed asks for the display to stay on.
+    pub fn display_inhibited(&mut self) -> bool {
+        self.idle.is_inhibited()
+    }
     pub fn update_inhibitors(&mut self) {
         if self.inhibitors.is_empty() && !self.idle.is_inhibited() {
             return;

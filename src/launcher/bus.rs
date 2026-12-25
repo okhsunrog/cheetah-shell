@@ -19,7 +19,7 @@ use zbus::{
     zvariant::{OwnedObjectPath, Value},
 };
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct Target {
     name: OwnedWellKnownName,
     path: OwnedObjectPath,

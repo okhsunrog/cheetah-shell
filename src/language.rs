@@ -112,9 +112,43 @@ pub fn day(language: Language, date: chrono::NaiveDate) -> String {
     )
 }
 
+/// When something was: the time if it was today, or else the day.
+pub fn moment(
+    language: Language,
+    time: chrono::DateTime<chrono::Local>,
+    now: chrono::DateTime<chrono::Local>,
+) -> String {
+    let date = time.date_naive();
+    if date == now.date_naive() {
+        return time.format("%H:%M").to_string();
+    }
+    let day = day(language, date);
+    day.split_once(", ")
+        .map_or(day.as_str(), |d| d.1)
+        .to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_moment_of_today_has_a_time_and_an_older_one_its_day() {
+        use chrono::TimeZone;
+        let at = |d, h| {
+            chrono::Local
+                .with_ymd_and_hms(2026, 12, d, h, 5, 0)
+                .unwrap()
+        };
+        assert_eq!(moment(Language::Russian, at(25, 9), at(25, 23)), "09:05");
+        assert_eq!(
+            moment(Language::Russian, at(24, 23), at(25, 0)),
+            "24 декабря"
+        );
+        assert_eq!(
+            moment(Language::English, at(24, 23), at(25, 0)),
+            "24 December"
+        );
+    }
     #[test]
     fn the_day_is_written_out() {
         let day_of = |l, y, m, d| day(l, chrono::NaiveDate::from_ymd_opt(y, m, d).unwrap());

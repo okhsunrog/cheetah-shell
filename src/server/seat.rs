@@ -11,12 +11,9 @@ use smithay::{
         wayland_server::{Resource, protocol::wl_surface::WlSurface},
     },
     utils::{Logical, SERIAL_COUNTER},
-    wayland::selection::{
-        SelectionHandler,
-        data_device::{
-            ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
-            set_data_device_focus,
-        },
+    wayland::selection::data_device::{
+        ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
+        set_data_device_focus,
     },
 };
 type InputPoint = smithay::utils::Point<f64, Logical>;
@@ -56,11 +53,16 @@ impl Server {
     pub(super) fn surface_gone(&mut self, surface: &WlSurface) {
         crate::presentation::forget(surface);
         self.forget_activation_target(surface);
+        self.keyboard.forget(surface);
         if self.active.as_ref() == Some(surface) || self.focus.as_ref() == Some(surface) {
             self.touch_revoked = true;
             self.clear_focus();
             return;
         }
+        self.release_touch(surface);
+    }
+    /// A finger on a surface that goes away touches nothing any more.
+    pub(super) fn release_touch(&mut self, surface: &WlSurface) {
         if self
             .touch_route
             .as_ref()
@@ -98,6 +100,7 @@ impl Server {
         );
         self.active = None;
         self.focus = None;
+        self.keyboard_focus(None);
     }
     pub fn client_contacts(&self) -> usize {
         self.touch_route
@@ -107,6 +110,7 @@ impl Server {
     }
     pub fn cancel_touch(&mut self) {
         self.touch_route = None;
+        self.keyboard.cancel();
         let touch = self.seat_handle.get_touch().unwrap();
         touch.cancel(self);
         touch.unset_grab(self);
@@ -215,7 +219,13 @@ impl Server {
                         return;
                     };
                     route.slots.push(slot);
+                    let first = route.slots.len() == 1;
                     let location = coords.local(pixel);
+                    if first {
+                        self.keyboard_press(&focus.0, location);
+                    } else {
+                        self.keyboard.cancel();
+                    }
                     touch.down(
                         self,
                         Some(focus),
@@ -231,6 +241,7 @@ impl Server {
                 {
                     let location = route.coords.local(pixel);
                     let focus = route.focus.clone();
+                    self.keyboard.motion(location);
                     touch.motion(
                         self,
                         Some(focus),
@@ -253,6 +264,7 @@ impl Server {
                 route.slots.swap_remove(index);
                 if route.slots.is_empty() {
                     self.touch_route = None;
+                    self.keyboard.release();
                 }
                 self.seat_handle
                     .get_touch()
@@ -299,6 +311,9 @@ impl Server {
                     {
                         return;
                     }
+                }
+                if self.dismiss_keyboard() {
+                    return;
                 }
                 use smithay::backend::input::KeyState::{Pressed, Released};
                 // Android has a key for Back, evdev's KEY_BACK, and does nothing on Escape.
@@ -412,6 +427,9 @@ impl Server {
             focus.clone(),
             SERIAL_COUNTER.next_serial(),
         );
+        if focus.is_none() {
+            self.keyboard_focus(None);
+        }
         smithay::wayland::selection::primary_selection::set_primary_focus(
             &self.dh,
             &self.seat_handle,
@@ -437,9 +455,6 @@ impl Server {
         revoke
     }
 }
-impl SelectionHandler for Server {
-    type SelectionUserData = ();
-}
 impl DataDeviceHandler for Server {
     fn data_device_state(&self) -> &DataDeviceState {
         &self.data_device
@@ -456,7 +471,10 @@ impl SeatHandler for Server {
     fn seat_state(&mut self) -> &mut SeatState<Self> {
         &mut self.seat
     }
-    fn focus_changed(&mut self, _: &Seat<Self>, _: Option<&WlSurface>) {}
+    // Popup grabs move the focus too. Losing it entirely is not reported.
+    fn focus_changed(&mut self, _: &Seat<Self>, focus: Option<&WlSurface>) {
+        self.keyboard_focus(focus);
+    }
     fn cursor_image(&mut self, _: &Seat<Self>, _: CursorImageStatus) {}
 }
 smithay::delegate_seat!(Server);

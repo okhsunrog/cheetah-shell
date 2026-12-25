@@ -8,11 +8,14 @@ use std::{
     rc::{Rc, Weak},
 };
 
-use crate::{input::Layer, lifecycle::Catalog, panel::Panel, settings::Toggle};
+use crate::{input::Layer, lifecycle::Catalog, panel::Panel, settings::Toggle, state::FieldPage};
+use i_slint_core::window::WindowInner;
 mod icons;
 mod media;
+mod notices;
 mod painter;
 mod tiles;
+pub use icons::decode as load_image;
 pub use painter::Painter;
 use tiles::{Tile, Tiles};
 /// Physical boundaries in the Settings page. Only the middle slice
@@ -69,6 +72,8 @@ pub struct Atlas {
     pub settings_y: i32,
     pub settings_open: bool,
     pub list: SettingsViewport,
+    /// The size of the strip with the cards of the notifications.
+    pub cards: (i32, i32),
 }
 impl Atlas {
     pub fn new(p: &Panel) -> Self {
@@ -91,7 +96,12 @@ impl Atlas {
             settings_y: 0,
             settings_open: false,
             list: SettingsViewport::default(),
+            cards: (0, 0),
         }
+    }
+    /// Where the cards are painted: beside Settings.
+    pub fn strip(&self) -> crate::panel::Rect {
+        crate::panel::rect(self.pw, self.height, self.cards.0, self.cards.1)
     }
     pub fn overscan(&self) -> i32 {
         if !self.settings_open {
@@ -155,13 +165,16 @@ impl Atlas {
 }
 pub enum Action {
     Notification(crate::notifications::Action),
-    ToggleQuiet,
+    ToggleNotices(crate::notifications::Setting),
+    ToggleNotice(crate::notifications::list::Spot),
     Card(crate::wm::TaskId, CardAction),
     Settings,
     LeaveSettings,
     Language(Language),
     Scan,
     Connect(String, String),
+    Disconnect(String),
+    Forget(String),
     Search,
     Page(i32),
     Launch(AppTile, crate::launcher::Origin, crate::launcher::Intent),
@@ -173,8 +186,10 @@ pub enum Action {
     ToggleBar,
     ToggleWakeScreen,
     ScreenLock(crate::pin::Change),
+    Android(crate::android::Request),
     Toggle(Toggle),
     Close,
+    Bluetooth(crate::bluetooth::Command),
     Media(crate::media::Command),
     Show(crate::screenshot::Open),
 }
@@ -186,6 +201,8 @@ struct Adapter {
     editor: crate::editor::Editor,
     #[cfg(feature = "phone")]
     editing: Cell<bool>,
+    #[cfg(feature = "phone")]
+    tapped: Cell<bool>,
     window: slint::Window,
     painter: Rc<Painter>,
     /// The part painted last, until something that it shows changes.
@@ -216,11 +233,14 @@ impl WindowAdapter for Adapter {
 impl i_slint_core::window::WindowAdapterInternal for Adapter {
     fn input_method_request(&self, request: i_slint_core::window::InputMethodRequest) {
         use i_slint_core::window::InputMethodRequest::*;
+        // Slint enables again for a tap into the field that has the focus.
+        let tapped = matches!(request, Enable(_));
         match request {
             Enable(p) | Update(p) => {
                 self.editing.set(true);
+                self.tapped.set(self.tapped.get() || tapped);
                 let password = p.input_type == i_slint_core::items::InputType::Password;
-                self.editor.update(if password {
+                let surrounding = if password {
                     crate::editor::Surrounding {
                         password: true,
                         ..Default::default()
@@ -232,7 +252,8 @@ impl i_slint_core::window::WindowAdapterInternal for Adapter {
                         cursor: p.cursor_position as i32,
                         anchor: p.anchor_position.unwrap_or(p.cursor_position) as i32,
                     }
-                });
+                };
+                self.editor.update(surrounding, tapped);
             }
             Disable => self.editing.set(false),
             _ => {}
@@ -262,12 +283,19 @@ pub fn render_bar(
         editor: Default::default(),
         #[cfg(feature = "phone")]
         editing: Cell::new(false),
+        #[cfg(feature = "phone")]
+        tapped: Cell::new(false),
     });
     slint::platform::set_platform(Box::new(ShellPlatform(adapter.clone())))?;
     let bar = GestureBar::new()?;
     let locale = crate::language::load().apply(&bar)?;
     bar.show()?;
-    let status = crate::status::Status::read();
+    #[cfg(feature = "phone")]
+    if matches!(*painter, Painter::Skia(_)) {
+        bar.global::<Preferences>()
+            .set_graphics("Skia · Vulkan".into());
+    }
+    let status = crate::status::Status::read(None);
     apply_status(&bar, &status, locale);
     let actions = Rc::new(RefCell::new(Vec::new()));
     macro_rules! on {
@@ -278,7 +306,7 @@ pub fn render_bar(
     }
     let sys = bar.global::<SystemUi>();
     let queue = actions.clone();
-    use crate::notifications::{Action as NoticeAction, NoticeId};
+    use crate::notifications::{Action as NoticeAction, NoticeId, Setting, list::Spot};
     sys.on_invoke_notice(move |id, key| {
         queue
             .borrow_mut()
@@ -301,8 +329,13 @@ pub fn render_bar(
             .borrow_mut()
             .push(Action::Notification(NoticeAction::Clear))
     });
-    let queue = actions.clone();
-    sys.on_toggle_quiet(move || queue.borrow_mut().push(Action::ToggleQuiet));
+    let toggle = |setting| {
+        let queue = actions.clone();
+        move || queue.borrow_mut().push(Action::ToggleNotices(setting))
+    };
+    sys.on_toggle_quiet(toggle(Setting::Quiet));
+    sys.on_toggle_wake_notices(toggle(Setting::Wake));
+    sys.on_toggle_cover_names(toggle(Setting::Names));
     let queue = actions.clone();
     sys.on_power_choice(move |row| {
         if let Some(choice) = crate::power_menu::Choice::ALL.get(row as usize) {
@@ -318,6 +351,16 @@ pub fn render_bar(
             MediaKey::Next => Command::Next,
         };
         queue.borrow_mut().push(Action::Media(command));
+    });
+    let queue = actions.clone();
+    sys.on_expand_notice(move |id| {
+        let spot = Spot::Expand(NoticeId(id as u32));
+        queue.borrow_mut().push(Action::ToggleNotice(spot))
+    });
+    let queue = actions.clone();
+    sys.on_spread_notices(move |group| {
+        let spot = Spot::More(group.to_string());
+        queue.borrow_mut().push(Action::ToggleNotice(spot))
     });
     on!(on_expand() => Action::Expand);
     on!(on_card_action(task, action) => Action::Card(crate::wm::TaskId(task), action));
@@ -345,17 +388,23 @@ pub fn render_bar(
     });
     setting!(on_toggle_wake_screen() => Action::ToggleWakeScreen);
     setting!(on_change_pin() => Action::ScreenLock(crate::pin::Change::Set));
+    setting!(on_android_run(on) => Action::Android(crate::android::Request::Run(on)));
+    setting!(on_android_start_with_phone(on) => Action::Android(crate::android::Request::AtStart(on)));
     setting!(on_remove_pin() => Action::ScreenLock(crate::pin::Change::Remove));
     setting!(on_show() => Action::Settings);
     setting!(on_leave() => Action::LeaveSettings);
     setting!(on_choose_language(language) => Action::Language(language));
     setting!(on_scan() => Action::Scan);
     setting!(on_connect(key,password) => Action::Connect(key.to_string(), password.to_string()));
+    setting!(on_disconnect(key) => Action::Disconnect(key.to_string()));
+    setting!(on_forget(key) => Action::Forget(key.to_string()));
     setting!(on_set_volume(v) => Action::Toggle(Toggle::SetVolume(v.round() as u32)));
     setting!(on_output(key) => Action::Toggle(Toggle::Output(key.to_string())));
+    crate::bluetooth::listen(&bar, &actions);
     let window: Rc<dyn WindowAdapter> = adapter.clone();
     let access = crate::accessibility::Accessibility::new(Rc::downgrade(&window), handle)?;
     let apps = Rc::new(Catalog::load());
+    let notices = notices::Notices::new(&sys);
     let mut ui = ShellUi {
         headers: Vec::new(),
         revision: 0,
@@ -368,6 +417,7 @@ pub fn render_bar(
         memory: Default::default(),
         access,
         adapter,
+        fields: None,
         bar,
         status,
         observed_status: None,
@@ -387,6 +437,7 @@ pub fn render_bar(
             })
             .unwrap_or_default(),
         recent: Vec::new(),
+        notices,
     };
     ui.sort_apps();
     ui.configure();
@@ -412,7 +463,9 @@ pub struct ShellUi {
     icons: icons::Icons,
     pub pins: Vec<String>,
     recent: Vec<usize>,
+    notices: notices::Notices,
     adapter: Rc<Adapter>,
+    fields: Option<FieldPage>,
     pub bar: GestureBar,
     status: crate::status::Status,
     observed_status: Option<crate::status::Status>,
@@ -424,9 +477,30 @@ fn apply_status(bar: &GestureBar, status: &crate::status::Status, locale: Langua
     bar.set_clock(status.clock.as_str().into());
     bar.set_capacity(status.battery);
     bar.set_charging(status.charging);
-    bar.set_wifi(status.wifi);
+    bar.set_plugged(status.plugged);
+    let link = status.wifi.clone().unwrap_or_default();
+    bar.set_wifi(status.wifi.is_some());
+    bar.set_wifi_bars(link.bars.into());
+    bar.set_wifi_name(link.name.into());
+    bar.set_internet(link.internet);
+    bar.set_vpn(status.vpn);
 }
 impl ShellUi {
+    /// Another list of installed applications. Tells whether it is another.
+    pub fn set_installed(&mut self, apps: Vec<crate::launcher::App>) -> bool {
+        let Some(next) = self.apps.replaced(apps) else {
+            return false;
+        };
+        self.apps = Rc::new(next);
+        self.order = self.apps.installed().collect();
+        self.recent.retain(|&i| self.apps.has(crate::wm::AppKey(i)));
+        self.headers.clear();
+        self.sort_apps();
+        self.update_rows();
+        self.update_page(self.bar.get_page());
+        self.tiles.invalidate(&[Tile::Sprites, Tile::Drawer]);
+        true
+    }
     // Keep task indices stable when the translated app names change order.
     fn sort_apps(&mut self) {
         let settings = self.bar.get_settings_title();
@@ -438,6 +512,7 @@ impl ShellUi {
         apply_status(&self.bar, &self.status, self.locale);
         self.bar.set_settings_error(SettingsError::None);
         self.headers.clear();
+        self.notices.refresh();
         self.sort_apps();
         self.update_rows();
         self.update_page(0);
@@ -467,6 +542,9 @@ impl ShellUi {
         self.memory = (ram, swap);
         true
     }
+    pub fn status(&self) -> &crate::status::Status {
+        &self.status
+    }
     pub fn refresh_status(&mut self, status: crate::status::Status) -> bool {
         if let Some(observed) = &mut self.observed_status {
             *observed = status;
@@ -476,16 +554,11 @@ impl ShellUi {
         }
     }
     /// Only the standalone test socket can supply a simulated reading.
-    pub fn test_status(&mut self, value: Option<(String, i32)>) {
-        if let Some((clock, battery)) = value {
+    pub fn test_status(&mut self, value: Option<crate::status::Status>) {
+        if let Some(status) = value {
             self.observed_status
                 .get_or_insert_with(|| self.status.clone());
-            self.update_status(crate::status::Status {
-                clock,
-                battery,
-                charging: self.status.charging,
-                wifi: self.status.wifi,
-            });
+            self.update_status(status);
         } else if let Some(latest) = self.observed_status.take() {
             self.update_status(latest);
         }
@@ -497,7 +570,8 @@ impl ShellUi {
         if self.status.clock != status.clock {
             self.invalidate_sprites();
         }
-        if self.status.battery != status.battery || self.status.charging != status.charging {
+        let power = |s: &crate::status::Status| (s.battery, s.charging, s.plugged);
+        if power(&self.status) != power(&status) || self.status.wifi != status.wifi {
             self.invalidate_settings();
         }
         apply_status(&self.bar, &status, self.locale);
@@ -508,9 +582,10 @@ impl ShellUi {
     fn configure(&mut self) {
         let a = self.atlas;
         let logical = |n: i32| (n as f64 / a.scale) as f32;
+        // With room for the strip of cards, however long it gets.
         self.adapter.size.set(PhysicalSize::new(
-            a.width as _,
-            (a.height + a.settings_height()) as _,
+            a.width.max(2 * a.pw) as _,
+            (a.height + a.with_settings(true).settings_height()) as _,
         ));
         self.adapter
             .window
@@ -582,6 +657,7 @@ impl ShellUi {
         self.headers.clear();
         self.update_rows();
         self.update_page(self.bar.get_page());
+        self.notices.refresh();
         self.tiles.invalidate(&[Tile::Sprites, Tile::Drawer]);
         true
     }
@@ -608,17 +684,21 @@ impl ShellUi {
                 .into(),
             has_icon: icon.size().width > 0,
             icon,
+            android: app.package.is_some(),
         }
     }
     fn tiles(&mut self, indices: &[usize]) -> slint::ModelRc<AppTile> {
         let tiles: Vec<_> = indices.iter().map(|&i| self.tile(i)).collect();
         Rc::new(slint::VecModel::from(tiles)).into()
     }
+    fn installed(&self, id: &str) -> Option<usize> {
+        self.apps.installed().find(|&i| self.apps[i].id == id)
+    }
     fn update_rows(&mut self) {
         let pins: Vec<_> = self
             .pins
             .iter()
-            .filter_map(|id| self.apps.iter().position(|a| a.id == *id))
+            .filter_map(|id| self.installed(id))
             .collect();
         let tiles = self.tiles(&pins);
         self.bar.set_shortcuts(tiles);
@@ -634,7 +714,7 @@ impl ShellUi {
         ];
         for i in defaults
             .iter()
-            .filter_map(|id| self.apps.iter().position(|a| a.id == *id))
+            .filter_map(|id| self.installed(id))
             .chain(self.order.iter().copied())
         {
             if suggestions.len() >= 5 {
@@ -720,12 +800,12 @@ impl ShellUi {
         self.tiles
             .invalidate(&[Tile::Sprites, Tile::Drawer, Tile::Shade]);
     }
+    /// The tiles of the shade, and the icons of the status bar that go with them.
+    pub fn invalidate_shade(&mut self) {
+        self.tiles.invalidate(&[Tile::Status, Tile::Shade]);
+    }
     pub fn invalidate_sprites(&mut self) {
         self.tiles.invalidate(&[Tile::Sprites]);
-    }
-    pub fn invalidate_notices(&mut self) {
-        self.tiles
-            .invalidate(&[Tile::Status, Tile::Shade, Tile::Sprites]);
     }
     /// Whether the texture of Settings shows what Slint would paint now. False
     /// if that is not known.
@@ -743,6 +823,7 @@ impl ShellUi {
             prefs.get_header_height(),
             prefs.get_bottom_inset(),
         );
+        a.cards = self.atlas.cards;
         let old = self.atlas;
         if old == a {
             return;
@@ -753,7 +834,7 @@ impl ShellUi {
             self.tiles.resize(a);
         }
         if !a.settings_open {
-            self.tiles.release_settings();
+            self.tiles.release(Tile::Settings);
             self.list_inset = 0;
         } else {
             self.invalidate_settings();
@@ -833,9 +914,39 @@ impl ShellUi {
     pub fn editor(&self) -> &crate::editor::Editor {
         &self.adapter.editor
     }
+    /// A field that went away with its page does not say so.
     #[cfg(feature = "phone")]
     pub fn editing(&self) -> bool {
-        self.adapter.editing.get()
+        self.adapter.editing.get() && self.focused().is_some()
+    }
+    /// A tap into a field since the last call.
+    #[cfg(feature = "phone")]
+    pub fn take_tapped(&self) -> bool {
+        self.adapter.tapped.take()
+    }
+    fn focused(&self) -> Option<i_slint_core::items::ItemRc> {
+        WindowInner::from_pub(&self.adapter.window)
+            .focus_item
+            .borrow()
+            .upgrade()
+    }
+    /// Slint leaves the focus in a field that only the compositor hides. Take
+    /// it back, or the next page types into the last one.
+    pub fn show_fields(&mut self, page: Option<FieldPage>) {
+        if std::mem::replace(&mut self.fields, page) != page
+            && let Some(item) = self.focused()
+        {
+            WindowInner::from_pub(&self.adapter.window).set_focus_item(
+                &item,
+                false,
+                i_slint_core::input::FocusReason::Programmatic,
+            );
+            // Without the caret.
+            self.invalidate_chrome();
+        }
+    }
+    pub fn search(&self) {
+        self.bar.invoke_focus_search();
     }
     pub fn key(&self, text: String) {
         self.adapter.window.dispatch_event(WindowEvent::KeyPressed {

@@ -1,12 +1,12 @@
 use super::*;
 
-struct PanelClient {
-    root: wl_surface::WlSurface,
+pub(super) struct PanelClient {
+    pub root: wl_surface::WlSurface,
     role: layer::ZwlrLayerSurfaceV1,
 }
 
 impl Fixture {
-    fn panel_client(
+    pub(super) fn panel_client(
         &mut self,
         plane: layer_shell::Layer,
         anchor: layer::Anchor,
@@ -221,6 +221,9 @@ fn passive_keyboard_receives_touches_over_the_open_drawer_but_never_keys() {
     );
     let frame = f.submit();
     assert!(f.server.frames.borrow_mut().complete(frame));
+    f.show_keyboard();
+    let mut area = f.server.panel.unwrap();
+    f.server.layout_layers(&mut area);
     f.input.drawer.open(f.start);
     f.input.drawer.tick(f.start + Duration::from_secs(2));
     let panel_geometry = f.server.panel.unwrap();

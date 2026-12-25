@@ -16,6 +16,7 @@ A Smithay compositor for the Pixel 7 Pro. The native session drives the DSI pane
 [Layout transactions](docs/0009-layout-transactions.md) coordinate fullscreen, rotation and keyboard insets across client commits.
 [Frame snapshots](docs/0006-frame-snapshots.md) describe how rendering and client input share geometry across display submissions.
 [Gesture ownership](docs/0013-input-routing.md) describes press targets, touch routing and cancellation.
+[Notifications](docs/0027-notifications.md) covers what rings, lights the cover and shows a banner, and the list in the shade.
 [Frame inspection](docs/0018-frame-inspection.md) shows hit regions, surface trees and damage.
 [Gesture replay](docs/0017-gesture-replay.md) records timed input from a test session or the nested playground.
 [Wayland access](docs/0015-wayland-access.md) lists connection roles and how to configure trusted layer clients.
@@ -36,7 +37,7 @@ Run `nix develop` from the repository root on a fresh checkout. It links the pat
 
 Home shows the clock, wallpaper and your shortcuts. Pull up on the workspace or drag the suggested apps row up from below the overview cards to open All Apps. Drag the drawer down or press Escape to return to the screen you opened it from. The shelf grip also toggles the drawer. An upward swipe starting in the bottom 34 logical pixels goes straight Home from the drawer or the shade, including when either was opened over recents. A tap or an interrupted swipe in the drawer leaves it open.
 
-All Apps reads installed XDG desktop entries. Tap an icon to launch it on the private Wayland display. Tap Search to filter by name, purpose and keywords in English and Russian using Squeekboard on the phone or the host keyboard on the desktop, or browse pages with a sideways swipe or the page arrows. Press and hold an icon, then release to pin or unpin it. The home row holds five shortcuts and remembers them across restarts. The separate suggestions row prioritizes apps launched in this session.
+All Apps reads installed XDG desktop entries and follows changes in their directories. Tap an icon to launch it on the private Wayland display. Tap Search to filter by name, purpose and keywords in English and Russian using Squeekboard on the phone or the host keyboard on the desktop, or browse pages with a sideways swipe or the page arrows. Press and hold an icon, then release to pin or unpin it. The home row holds five shortcuts and remembers them across restarts. The separate suggestions row prioritizes apps launched in this session.
 
 On a new launch the tile grows from its location into the work area. Its icon pulses until the first mapped window and fades into the live content. Tap to dismiss the waiting screen. If the wait times out, a later window stays in Overview. Tapping the icon again returns to the window or resumes waiting for the same running child.
 
@@ -46,7 +47,9 @@ If a shell-launched app exits unexpectedly, its last card can offer **Tap to reo
 
 The native Chromium, Google Chrome and VS Code launchers use Wayland and keep separate persistent user data under `$XDG_DATA_HOME/cheetah-shell/profiles/<socket>/` (default base `~/.local/share`). This lets them run alongside a desktop instance.
 
-Drag down from the status bar to open quick settings over an app, recents or home. On Home, drag down from anywhere. The tiles are Wi-Fi, sound, do not disturb, auto-rotate, night light and the flashlight, which needs write access to the `:torch` LED. Release midway to settle, or flick to open or close. Swipe up, tap the bottom handle or press Escape to dismiss. The Wi-Fi tile controls NetworkManager over D-Bus. The sound tile toggles the default PipeWire sink through its PulseAudio-compatible API. Both report availability from the machine running the shell. The [notification list](#wake-screen-sound-and-notifications) shows messages and actions from the shell’s session bus.
+Drag down from the status bar to open quick settings over an app, recents or home. On Home, drag down from anywhere. The tiles are Wi-Fi, Bluetooth, sound, do not disturb, auto-rotate, night light and the flashlight, which needs write access to the `:torch` LED. Release midway to settle, or flick to open or close. Swipe up, tap the bottom handle or press Escape to dismiss. The Wi-Fi tile controls NetworkManager over D-Bus. The sound tile toggles the default PipeWire sink through its PulseAudio-compatible API. Both report availability from the machine running the shell. The Bluetooth tile switches the adapter and names what is connected. The [notification list](#wake-screen-sound-and-notifications) shows messages and actions from the shell’s session bus.
+
+Signs in the status bar: a bell for waiting notifications, do not disturb, and a key while a VPN is up (WireGuard, or a tun device that a program holds). At the other end are Wi-Fi with its strength, the battery with a bolt while a charger is connected (green while it charges), and the percent. An exclamation mark at the Wi-Fi sign means that NetworkManager found no way to the internet or a login page. It only looks if its [connectivity check](https://networkmanager.dev/docs/api/latest/NetworkManager.conf.html) has an address to ask. `cheetahctl status 12:00 80 plugged wifi2 offline vpn` shows any of them in test mode.
 
 `nix develop -c just demo` opens two Wayland toplevels with distinct colours. Pull up from the bottom edge and release to enter recents. A fast upward flick from an app goes home. You can also pause during the lift and slide sideways with the same finger to browse cards. A horizontal drag on the bottom handle switches directly to an adjacent app. On Home, a swipe from the bottom edge opens recents and a swipe higher on the wallpaper opens All Apps.
 
@@ -58,7 +61,7 @@ The clock, battery and Wi-Fi indicators use the machine running the shell. The c
 
 The deck centers each card in the space above suggestions. A cached, downsampled blur of the static wallpaper stays behind the live surface trees. On tall screens the shelf rises by 48 logical pixels in Overview. Its gauges show memory in use (total minus available) and occupied slots in active zram swap devices. The zram figure is logical swap usage. Physical storage for compressed pages already counts towards RAM usage.
 
-On cheetah the haptic driver (CS40L26) clicks when an upward drag pauses with the finger still down, when a back gesture arms, and when a held power key opens its menu. The click is the waveform Android uses; a kernel without waveform effects gets a 7 ms buzz instead. It is off in feedbackd's `silent` profile, like the vibration of applications. Set `CHEETAH_NO_HAPTICS=1` in the session environment to disable it.
+On cheetah the haptic driver (CS40L26) clicks when an upward drag pauses with the finger still down, when a back gesture arms, when a held power key opens its menu, and when a held gesture handle calls the keyboard. The click is the waveform Android uses; a kernel without waveform effects gets a 7 ms buzz instead. It is off in feedbackd's `silent` profile, like the vibration of applications. Set `CHEETAH_NO_HAPTICS=1` in the session environment to disable it.
 
 ## Brightness and Settings
 
@@ -85,7 +88,7 @@ PNG captures have the size of the panel mode in use, 1440×3120 or 1080×2340. M
 
 Open Settings from All Apps or the gear in the shade. It has a single card in recents. The icon can be pinned like any other launcher entry. Swipe in from a side or use the back arrow to return to the previous section. On the desktop, Escape also goes back.
 
-Wi-Fi lists nearby networks and saved connections through NetworkManager. Select a network and confirm to connect. New networks support open, WPA/WPA2 Personal and SAE connections. Sound controls mute, the volume of the default output and the default output selection. Display controls automatic rotation and landscape status bar placement. Device details are read-only. [Battery](docs/battery.md) shows live power and health data, selects a power profile and controls charging on Cheetah. Rows marked “In development” are placeholders.
+Wi-Fi lists nearby networks and saved connections through NetworkManager. Select a network and confirm to connect. New networks support open, WPA/WPA2 Personal and SAE connections. The page of the connected network has the phone's address and the link speed. A saved network can get a new password, which replaces the old one once the access point has taken it, and can be forgotten. Sound controls mute, the volume of the default output and the default output selection. Display controls automatic rotation and landscape status bar placement. Device details are read-only. [Bluetooth](docs/0025-bluetooth.md) connects, pairs, renames and forgets devices through BlueZ. It searches, and lets others find the phone, only while its page is open. A pairing that another device starts has to be accepted on that page and is refused otherwise. [Battery](docs/battery.md) shows live power and health data, selects a power profile and controls charging on Cheetah. Rows marked “In development” are placeholders.
 
 The rotation tile and the Display page share a single preference. Turning
 off auto-rotate locks the angle of the displayed frame. The choice
@@ -392,7 +395,7 @@ display power, sensors and real authentication require the device.
 
 The nested output advertises its scale through wl_output and fractional-scale-v1. Windows with a minimum size wider than the phone receive a larger logical work area with the same aspect ratio and a corresponding surface scale. Window placement and hit testing use the xdg window geometry.
 
-App content receives native Wayland touch and keyboard events. A desktop mouse uses the same shell gestures. The shell starts Squeekboard on its own socket for text-input-v3 clients. Swipe inward from either edge for Back. Release when the arrow lights up and the phone ticks, or drag back to the edge to cancel. The default key is Escape. Set `CHEETAH_BACK_KEY=Alt+Left` for browser-style navigation. [Android applications](docs/0024-android-windows.md) get Android's own Back key. A short Power press only toggles the display, on release. Hold the key for half a second to open the centered power menu with Sleep, Restart and Power off. Tap outside the menu, press Escape or press Power again to leave it. On the phone, Sleep requests suspend through logind after the panel turns off. Disconnect USB and lift the phone off the pad first. Wireless detection can remain enabled. Restart and Power off go to logind as well, once, and their row shows the progress or a refusal. A nested shell shows the menu and closes it without acting on its host. With the panel off or a session locker on screen, the key acts on the press and opens no menu. The volume buttons change the default sink.
+App content receives native Wayland touch and keyboard events. A desktop mouse uses the same shell gestures. The shell starts Squeekboard on its own socket for text-input-v3 clients. It opens [when a text field is tapped](docs/0023-keyboard.md), or by a long press on the gesture handle in any app. Swipe inward from either edge for Back. Release when the arrow lights up and the phone ticks, or drag back to the edge to cancel. With the keyboard up, Back closes that first. The default key is Escape. Set `CHEETAH_BACK_KEY=Alt+Left` for browser-style navigation. [Android applications](docs/0024-android-windows.md) get Android's own Back key. A short Power press only toggles the display, on release. Hold the key for half a second to open the centered power menu with Sleep, Restart and Power off. Tap outside the menu, press Escape or press Power again to leave it. Held for about five seconds in the NixOS configuration, the key switches the phone off through logind, menu or not. On the phone, Sleep requests suspend through logind after the panel turns off. Disconnect USB and lift the phone off the pad first. Wireless detection can remain enabled. Restart and Power off go to logind as well, once, and their row shows the progress or a refusal. A nested shell shows the menu and closes it without acting on its host. With the panel off or a session locker on screen, the key acts on the press and opens no menu. The volume buttons change the default sink.
 
 ## Native phone session
 
@@ -408,7 +411,7 @@ services.cheetah-shell = {
 };
 ```
 
-With Phosh also installed, `systemctl start phosh.service` switches to Phosh. Start `cheetah-shell.service` to return. Switching compositor sessions closes their Wayland connections. The native backend selects the connected DSI panel on `/dev/dri/card2`; `CHEETAH_DRM_DEVICE` overrides the card path. Run `cargo run --features phone -- --drm` from an available seat for development.
+With Phosh also installed, `systemctl start phosh.service` switches to Phosh. Start `cheetah-shell.service` to return. Switching compositor sessions closes their Wayland connections. The native backend selects the connected DSI panel of the card behind `/dev/dri/by-path/platform-1c240000.display-controller-card`; `CHEETAH_DRM_DEVICE` overrides the path. Run `cargo run --features phone -- --drm` from an available seat for development.
 
 A maximized window reserves the status bar and navigation inset. An explicitly fullscreen client can use the entire panel. With an opaque linear DMA-BUF of exactly the current mode size, the upright phone can put the client directly on the primary KMS plane. Showing the shade, recents, a dialog or a keyboard restores GPU composition. To exercise that route, build the `frame-client` example with the `phone` feature and pass `--scanout` to it. It allocates for the mode announced by wl_output and again after a resolution switch. Native KMS flip completion supplies presentation feedback.
 
@@ -421,7 +424,10 @@ In landscape the status bar occupies the camera inset. Tap it to open quick sett
 Settings → Display controls the panel backlight, ambient light, colors,
 Night Light, resolution and refresh rate. Preferences live in
 `$XDG_CONFIG_HOME/cheetah-shell/display` (defaults to `~/.config`).
-Adaptive refresh selects 120 Hz on activity and 60 Hz after two idle seconds.
+Adaptive refresh selects 120 Hz on activity. Two seconds after it a video of
+at most 60 frames per second gets 60 Hz, and so does a still picture, unless
+the driver lets the panel lower its own rate. Then the 120 Hz mode stays,
+which costs less at rest. See [cadence.rs](src/cadence.rs).
 The 10-bit preference takes effect at login, falls back to 8-bit and leaves
 the link at 8 bits per component. HDR brightness preferences are saved for
 a future HDR path. All current composition is SDR.
@@ -463,11 +469,16 @@ from earlier versions may contain `reduced`. That key only asked
 applications for smaller buffers on the same panel mode. It is ignored and
 disappears at the next save.
 
-Brightness uses the panel sysfs interface. Auto mode claims Light on
+Brightness uses the panel sysfs interface. While the display is lit, auto mode claims Light on
 SensorProxy and falls back to the slider if lux is unavailable. The optional
 sunlight boost requires the matching S6E3HC4 driver, ambient light of at
 least 5725 lux and kernel temperature/time checks. Do not grant the shell
 access to fingerprint illumination.
+
+Without a touch the display dims and goes dark after a minute.
+Settings → Display → Screen timeout changes that. Sleep when idle, below
+it, is off by default: a sleeping phone gets no messages. See
+[when nobody is there](docs/0025-idle.md).
 
 ## Wake screen, sound and notifications
 
@@ -485,8 +496,8 @@ Nested sessions default to off. Set `CHEETAH_COVER=1` to force the
 startup cover in a nested test.
 
 Swipe up at least 68 logical pixels to dismiss the cover. It consumes
-contacts, drops client focus, disables direct scanout and shows a
-notification count without message contents. On its own it does not
+contacts, drops client focus, disables direct scanout and shows the
+number of notifications for each application without message contents. On its own it does not
 authenticate the user. **Settings → Security → PIN** makes it ask for six
 digits, if the system has a [service that checks them](docs/0022-pin.md). The independent ext-session-lock path continues to require
 an unlock from the protocol owner regardless of this preference.
@@ -506,13 +517,26 @@ works at a cover with a PIN.
 
 The shell owns `org.freedesktop.Notifications` on the session bus in DRM
 mode. Pull a banner down to see the list. Swipe it sideways to dismiss it
-or up to hide just the banner. Tap it for the default action. Use the
-arrows in the shade to page through notifications. The Notifications
-switch in Settings controls banners independently of the list. Low
-urgency messages skip the banner. The last 64 entries live in memory
-until dismissal, explicit expiry, eviction or session exit. Transient
-messages skip the list. Cards render plain text and up to two extra
-actions. Inline replies, custom icons and sound hints are not implemented.
+or up to hide just the banner. It then stays away when the application
+replaces the notification, unless that becomes critical. The progress of a
+download does not hold its banner either: a new version is news after ten
+seconds without one. Tap it for the default action.
+
+The list in the shade scrolls. Swipe a card sideways to dismiss it, tap the
+mark in its corner for the whole text. An application with three or more
+notifications shows the newest one and a line that opens the rest. From the
+end of the list a swipe up closes the shade.
+
+A new notification rings and vibrates through feedbackd and lights the
+cover of a dark display for six seconds, unless the proximity sensor says
+that the phone is in a pocket. The cover shows which applications have how
+many, never a text, and nothing on it can be tapped. Do not disturb, in the
+shade or in Settings → Notifications, leaves only critical ones. Low urgency
+messages only wait in the list. The last 64 entries live in memory until
+dismissal, explicit expiry, eviction or session exit. Transient messages
+skip the list. Inline replies are not implemented. See
+[Notifications](docs/0027-notifications.md) for the rules, the hints and
+how the list moves.
 
 Use `nix develop -c env LIBGL_ALWAYS_SOFTWARE=1 scripts/check-pointer
 "$PWD/target/system-check" system` for the private nested test. It starts

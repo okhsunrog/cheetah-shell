@@ -3,9 +3,11 @@ mod applications;
 mod events;
 mod frame;
 mod helpers;
+mod keyboard;
 mod locker;
 mod output;
 mod probes;
+mod rest;
 mod submit;
 
 use crate::{
@@ -37,6 +39,7 @@ use std::{
 pub struct Compositor {
     // Drop children before their Wayland server, and GL resources before the backend.
     _helpers: Vec<Helper>,
+    keyboard: Option<keyboard::Keyboard>,
     protocol_events: EventLoop<'static, Server>,
     listener: ListeningSocket,
     socket: OsString,
@@ -48,6 +51,12 @@ pub struct Compositor {
     media: crate::media::Media,
     screenshots: crate::screenshot::Screenshots,
     sleep: sleep::ManualSleep,
+    idle_sleep: sleep::IdleSleep,
+    low_battery: crate::low_battery::LowBattery,
+    idle: crate::idle::Idle,
+    /// The display may go dark by itself.
+    resting: bool,
+    accelerometer: Option<tokio::sync::watch::Sender<bool>>,
     shutdown: crate::power_menu::Shutdown,
     /// What the cover shows of it, and the page size that was painted for.
     pin_shown: (crate::pin::View, (i32, i32)),
@@ -124,9 +133,9 @@ impl Compositor {
         } else {
             backend::Backend::nested(attributes, &handle)?
         };
-        if native && forced_rotation.is_none() {
-            sensor::listen(&handle, &services)?;
-        }
+        let accelerometer = (native && forced_rotation.is_none())
+            .then(|| sensor::listen(&handle, &services))
+            .transpose()?;
         let rotation_mode = crate::display::RotationMode::load();
         let output = OutputState::new(&backend, native, forced_rotation, rotation_mode);
         let beside_camera = settings::load_side_bar();
@@ -159,7 +168,11 @@ impl Compositor {
                 render::Composer::Gles(Box::new(render::Composition::new(gles)?))
             }
         };
-        let session = session::Session::new(beside_camera);
+        let mut session = session::Session::new(beside_camera);
+        // Another session leaves the Bluetooth of its computer alone.
+        if native || std::env::var_os("CHEETAH_BLUETOOTH").is_some() {
+            session.bluetooth.start(&services);
+        }
 
         bar.bar.set_beside_camera(beside_camera);
         #[cfg(feature = "phone")]
@@ -186,8 +199,9 @@ impl Compositor {
         {
             server.set_edge_apps(rules);
         }
+        let keyboard = keyboard::Keyboard::new(native, test_mode);
         #[cfg(feature = "phone")]
-        if native {
+        if keyboard.is_some() {
             bar.editor().connect(server.editor_socket()?, &handle)?;
         }
         if native {
@@ -208,12 +222,6 @@ impl Compositor {
         output.wayland.create_global::<Server>(&dh);
         server.output = Some(output.wayland.clone());
         let mut helpers = Vec::new();
-        if native {
-            match server.spawn_keyboard("squeekboard".as_ref(), &socket) {
-                Ok(child) => helpers.push(Helper::watch(child, &handle)),
-                Err(e) => tracing::warn!(%e, "start on-screen keyboard"),
-            }
-        }
         if native && let Some(paths) = std::env::var_os("CHEETAH_LAYER_CLIENTS") {
             for path in std::env::split_paths(&paths) {
                 if !path.is_absolute() {
@@ -274,9 +282,11 @@ impl Compositor {
         bar.bar
             .global::<shell_ui::Preferences>()
             .set_wake_screen(wake_screen);
-        let notify = native || std::env::var_os("CHEETAH_NOTIFICATIONS").is_some();
-        let notices = notifications::Hub::new(&handle, &services, notify)?;
-        let screenshots = crate::screenshot::Screenshots::new(&services, notify);
+        let own_notices = native
+            || ((!playground || test_mode) && std::env::var_os("CHEETAH_NOTIFICATIONS").is_some());
+        let notices = notifications::Hub::new(&handle, &services, own_notices)?;
+        let low_battery = crate::low_battery::LowBattery::new(&services, own_notices);
+        let screenshots = crate::screenshot::Screenshots::new(&services, own_notices);
         // Another session leaves the players of its computer alone.
         let media = if native || std::env::var_os("CHEETAH_MEDIA").is_some() {
             crate::media::Media::start(&handle, &services)?
@@ -291,6 +301,7 @@ impl Compositor {
         let start = Instant::now();
         Ok(Self {
             _helpers: helpers,
+            keyboard,
             events,
             services,
             protocol_events,
@@ -304,6 +315,11 @@ impl Compositor {
             media,
             screenshots,
             sleep: Default::default(),
+            idle_sleep: Default::default(),
+            low_battery,
+            idle: Default::default(),
+            resting: Self::rests(native),
+            accelerometer,
             shutdown: Default::default(),
             pin_shown: Default::default(),
             #[cfg(feature = "phone")]

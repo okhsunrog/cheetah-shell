@@ -37,6 +37,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 
 #[derive(Default)]
 struct Client {
+    clipboard: clipboard::Clipboard,
     /// xdg_wm_base pings, which this client leaves without an answer.
     pings: Vec<u32>,
     globals: Vec<String>,
@@ -64,6 +65,11 @@ struct Client {
     contexts: Option<access::Manager>,
     compositor: Option<wl_compositor::WlCompositor>,
     layers: Option<layer_shell::ZwlrLayerShellV1>,
+    /// Bound with both versions
+    fields: Option<[keyboard::Fields; 2]>,
+    panels: Option<keyboard::Panels>,
+    dismissals: Vec<u32>,
+    methods: Option<keyboard::Methods>,
     layer_configures: Vec<(u32, i32, i32)>,
     synced: bool,
     serials: Vec<u32>,
@@ -117,6 +123,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Client {
         {
             s.globals.push(interface.clone());
             match interface.as_str() {
+                "wl_data_device_manager" => s.clipboard.manager = Some(r.bind(name, 3, q, ())),
                 "wp_presentation" => s.presentation = Some(r.bind(name, 1, q, ())),
                 "wl_subcompositor" => s.subcompositor = Some(r.bind(name, 1, q, ())),
                 "xdg_wm_dialog_v1" => s.dialogs = Some(r.bind(name, 1, q, ())),
@@ -132,6 +139,11 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Client {
                     s.compositor = Some(compositor);
                 }
                 "zwlr_layer_shell_v1" => s.layers = Some(r.bind(name, 4, q, ())),
+                "zwp_text_input_manager_v3" => {
+                    s.fields = Some([1, 2].map(|version| r.bind(name, version, q, ())));
+                }
+                "denial_text_input_panel_manager_v1" => s.panels = Some(r.bind(name, 2, q, ())),
+                "zwp_input_method_manager_v2" => s.methods = Some(r.bind(name, 1, q, ())),
                 "wl_seat" => {
                     let seat = r.bind::<wl_seat::WlSeat, _, _>(name, 1, q, ());
                     seat.get_touch(q, ());
@@ -362,9 +374,13 @@ impl Fixture {
                 .layout_ready(&self.input, &mut Default::default(), self.start)
         );
         let active = self.input.wm.active().unwrap().surface().unwrap();
+        assert!(self.server.layout.fullscreen(active));
+        self.compose(true)
+    }
+
+    fn compose(&mut self, fullscreen: bool) -> FrameId {
         let plan = self.input.focus_plan(self.server.dialogs(), None);
         self.server.apply_focus(&plan, 0);
-        assert!(self.server.layout.fullscreen(active));
         let scene = SceneSnapshot::build(
             crate::layout::ShellFrame::new(
                 &self.input,
@@ -373,7 +389,7 @@ impl Fixture {
                 0,
                 0,
                 0,
-                true,
+                fullscreen,
             ),
             self.server.dialogs(),
             self.server.placed_layers(),
@@ -566,7 +582,7 @@ fn a_pending_or_rejected_banner_cannot_steal_touch() {
     f.map_fullscreen();
     let first = f.submit();
     assert!(f.server.frames.borrow_mut().complete(first));
-    f.input.notices.banner = Some(crate::notifications::NoticeId(42));
+    f.input.notices.banner = Some((crate::notifications::NoticeId(42), Default::default()));
     let pending = f.submit();
     let slot = Some(0).into();
     let point = [0.5, 0.10];
@@ -590,7 +606,7 @@ fn a_pending_or_rejected_banner_cannot_steal_touch() {
     ));
     f.input.router.events.clear();
     // Do not click either the replacement banner or the client behind it.
-    f.input.notices.banner = Some(crate::notifications::NoticeId(43));
+    f.input.notices.banner = Some((crate::notifications::NoticeId(43), Default::default()));
     let _next = f.submit();
     f.send(5, Touch::Down(slot, point));
     f.send(6, Touch::Up(slot));
@@ -621,6 +637,10 @@ impl Dispatch<layer::ZwlrLayerSurfaceV1, ()> for Client {
 }
 
 impl Fixture {
+    fn show_keyboard(&mut self) {
+        self.server.toggle_keyboard();
+        self.server.refresh_keyboard(Instant::now());
+    }
     fn layout_ready(&mut self, ms: u64) -> bool {
         self.server.layout_ready(
             &self.input,
@@ -676,6 +696,7 @@ fn rotation_waits_for_keyboard_and_application_commits() {
     f.map_fullscreen();
     let frame = f.submit();
     assert!(f.server.frames.borrow_mut().complete(frame));
+    f.show_keyboard();
     let q = f.queue.handle();
     let surface = f.client.compositor.as_ref().unwrap().create_surface(&q, ());
     let keyboard = f.client.layers.as_ref().unwrap().get_layer_surface(
@@ -747,9 +768,11 @@ mod locking;
 mod lifecycle;
 
 mod dialogs;
+mod keyboard;
 mod layers;
 mod popups;
 
+mod clipboard;
 mod frames;
 mod hung;
 

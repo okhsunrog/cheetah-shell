@@ -61,6 +61,7 @@ pub struct ShellFrame {
     pub shade_light: i32,
     pub layers: crate::system::Stack,
     pub notices: crate::notifications::Revision,
+    pub list: crate::notifications::list::Shown,
     pub immersive: bool,
     /// White over everything, of a picture that was taken.
     pub flash: f32,
@@ -150,6 +151,11 @@ impl ShellFrame {
                     * (1. + 0.16 * fade)) as f32,
             }
         });
+        let list = if shade.size.h > 0 && cover.is_none() {
+            s.list.sample(shade.size.h, s.motion_time(Instant::now()))
+        } else {
+            Default::default()
+        };
         Self {
             panel,
             work,
@@ -187,9 +193,21 @@ impl ShellFrame {
             } else {
                 Default::default()
             },
+            list,
             immersive,
             flash: s.flash.white(),
         }
+    }
+
+    /// The cards of the open shade: where the atlas has them, and the output.
+    pub fn notice_cards(&self) -> impl Iterator<Item = (Rect, Rect, f32)> + '_ {
+        let strip = self.atlas.strip().loc;
+        self.list.sprites.iter().map(move |s| {
+            let (mut src, mut dst) = (s.source, s.dest);
+            src.loc += strip;
+            dst.loc += self.panel.app.loc;
+            (src, dst, s.alpha)
+        })
     }
 
     pub fn pixel(&self, p: [f64; 2]) -> smithay::utils::Point<f64, smithay::utils::Physical> {

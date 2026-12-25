@@ -10,7 +10,8 @@ connection shares the socket. Concurrent first requests serialize connection
 setup only. A closed connection is replaced on the next request. Do not
 retry an ambiguous write automatically. The shared connection has a
 three-second method timeout. NetworkManager activation has a separate
-overall wait for the connection state.
+overall wait for the connection state. [Bluetooth](0025-bluetooth.md) has a
+connection of its own, because its agent and its search end with it.
 
 Requests return owned values to the UI thread via a per-request channel.
 The service posts a calloop ping after sending the result or dropping the
@@ -48,7 +49,12 @@ disabled in the playground.
 An inotify watch follows the edge-to-edge file across atomic replacements.
 If a directory is missing, the watch starts at the nearest existing parent.
 The worker installs the watch before reading the file and retries failed
-subscriptions after five seconds.
+subscriptions after five seconds. The directories of desktop entries have
+such watches too. Half a second after a change the worker reads all entries,
+and the [catalog](../src/lifecycle/catalog.rs) takes over the difference
+without changing the key of an application. A directory behind a symbolic
+link that then points elsewhere is not noticed, as after a switch of the
+NixOS system profile.
 
 A single [preference writer](../src/services/preferences.rs) serializes
 display, language, wake cover, status bar, quiet mode, shortcut and inset
@@ -114,7 +120,10 @@ the affected tiles dirty. SVGs are rasterized with a 192-pixel long edge.
 
 For Wi-Fi activation subscribe to the active connection's
 [StateChanged signal](https://networkmanager.pages.freedesktop.org/NetworkManager/NetworkManager/gdbus-org.freedesktop.NetworkManager.Connection.Active.html)
-before reading its state. Keep the 35-second timeout. The visible network
+before reading its state. The device's own StateChanged signal has the reason of a failure and comes
+before the connection gives up. The timeout of 75 seconds is longer than
+NetworkManager's own for the access point and the address, so its reason
+arrives. The visible network
 list has its own refresh interval. Telemetry on visible Battery pages still
 samples powerd once a second when available.
 
@@ -129,3 +138,5 @@ replies and never suspend the host. Restart and Power off are one logind
 `Reboot` or `PowerOff` call each, not interactive and never repeated. An
 accepted call keeps the menu busy for at most 30 seconds, a refusal shows
 for three. Only the native session sends any of the three.
+[Sleep when idle](0025-idle.md#sleep-when-idle) has a state machine of its own, which does
+ask again.

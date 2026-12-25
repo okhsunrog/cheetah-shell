@@ -22,6 +22,8 @@ pub struct Session {
     controls: controls::Controls,
     wifi: crate::wifi::Controller,
     power: crate::battery::Controller,
+    android: crate::android::Controller,
+    pub bluetooth: crate::bluetooth::Controller,
     list_drag: Option<([f64; 2], bool)>,
     message_until: Option<Instant>,
     burst: crate::burst::Burst,
@@ -33,6 +35,10 @@ impl Session {
             ..Default::default()
         }
     }
+    /// The set of IDs that a shortcut may have is made when it is needed.
+    pub fn forget_installed(&mut self) {
+        self.installed = None;
+    }
     pub fn timeout(&self, now: Instant) -> Option<Duration> {
         let timeout = self.message_until.map(|t| t.saturating_duration_since(now));
         timeout
@@ -40,6 +46,7 @@ impl Session {
             .chain(self.controls.timeout(now))
             .chain(self.wifi.timeout(now))
             .chain(self.power.timeout(now))
+            .chain(self.android.timeout(now))
             .min()
     }
 
@@ -74,6 +81,12 @@ impl Session {
         if input.playground.is_none() {
             settings_dirty |= self.power.update(services, ui, visible);
             settings_dirty |= self.wifi.update(services, ui, visible);
+            settings_dirty |= self.android.update(services, ui, visible);
+        }
+        let bluetooth = self.bluetooth.update(ui, visible);
+        settings_dirty |= bluetooth.page;
+        if bluetooth.shade {
+            ui.invalidate_shade();
         }
         if dirty {
             ui.invalidate_chrome();

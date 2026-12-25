@@ -85,6 +85,10 @@ impl Compositor {
         );
         self.shell.configure_geometry(&panel, self.bar.atlas);
         self.shell.media.line = self.bar.media_line();
+        let shade =
+            self.shell.shade.position > 0. && !self.shell.covered() && !self.server.lock.held();
+        let now = self.shell.motion_time(started);
+        self.bar.place_notices(&mut self.shell.list, shade, now);
         let prefs = self.bar.bar.global::<shell_ui::Preferences>();
         self.shell.light.settings_y =
             (prefs.get_section() == shell_ui::Section::Display).then(|| {
@@ -166,7 +170,7 @@ impl Compositor {
         }
         #[cfg(feature = "phone")]
         {
-            self.shell.editing = self.output.native && self.bar.editing();
+            self.shell.editing = self.keyboard.is_some() && self.bar.editing();
         }
         let plan = self
             .shell

@@ -246,6 +246,9 @@ impl Lift {
     pub fn arena(&self) -> Option<arena::Arena> {
         self.grab.as_ref().map(|g| g.arena)
     }
+    pub fn arena_mut(&mut self) -> Option<&mut arena::Arena> {
+        self.grab.as_mut().map(|g| &mut g.arena)
+    }
     pub fn motion(&mut self, x: f64, y: f64, now: Instant) {
         let stride = self.stride();
         let travel = self.travel();
