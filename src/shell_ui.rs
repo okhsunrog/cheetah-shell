@@ -495,6 +495,7 @@ impl ShellUi {
         self.order = self.apps.installed().collect();
         self.recent.retain(|&i| self.apps.has(crate::wm::AppKey(i)));
         self.headers.clear();
+        self.notices.refresh();
         self.sort_apps();
         self.update_rows();
         self.update_page(self.bar.get_page());

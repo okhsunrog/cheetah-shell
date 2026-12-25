@@ -154,7 +154,8 @@ export component Cover inherits Rectangle {
             number := Text { x: parent.width - self.width - 16px; height: parent.height; vertical-alignment: center;
                 text: app.count; color: #b7ebd8; font-size: 15px; font-weight: 600; }
         }
-        if SystemUi.cover-rest > 0 : Text {
+        // Lying down the player needs its place.
+        if SystemUi.cover-rest > 0 && !(root.wide && MediaUi.view.shown) : Text {
             y: parent.height + 6px; width: parent.width; horizontal-alignment: center;
             text: @tr("{} more", SystemUi.cover-rest); color: #bcd6d5; font-size: 13px;
         }
