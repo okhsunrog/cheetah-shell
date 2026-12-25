@@ -229,6 +229,9 @@ impl ShellState {
     pub fn audio_held(&self) -> bool {
         matches!(self.router.contact, Some(Contact::Audio(_)))
     }
+    pub fn settings_held(&self) -> bool {
+        matches!(self.router.contact, Some(Contact::Settings))
+    }
     fn over_app(&self, p: [f64; 2]) -> bool {
         self.over_app_in(p, self.shown().as_deref())
     }

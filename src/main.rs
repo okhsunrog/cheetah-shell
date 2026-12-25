@@ -27,6 +27,7 @@ mod pin;
 mod policy;
 mod power_menu;
 mod presentation;
+mod pulse;
 mod recents;
 mod render;
 mod scene;
