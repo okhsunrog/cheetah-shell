@@ -1420,7 +1420,7 @@ msgstr "Другая система"
 msgid "Restart into {}"
 msgstr "Перезагрузить в {}"
 
-msgid "{} has a system of its own on this phone. Running applications will close."
+msgid "{} is installed on this phone beside this system. Running applications will close."
 msgstr "На этом телефоне стоит ещё {}, отдельной системой. Открытые приложения закроются."
 
 msgid "It is a visit: the next restart there starts this system again."

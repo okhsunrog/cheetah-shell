@@ -1136,7 +1136,7 @@ export component SettingsPage inherits Rectangle {
             }
             if root.page == Section.other-system : VerticalLayout {
                 spacing: 12px;
-                Hint { text: @tr("{} has a system of its own on this phone. Running applications will close.", Preferences.other-system); }
+                Hint { text: @tr("{} is installed on this phone beside this system. Running applications will close.", Preferences.other-system); }
                 Hint { text: @tr("It is a visit: the next restart there starts this system again."); }
                 FilledButton {
                     enabled: Preferences.other-step != OtherStep.restarting;
