@@ -14,7 +14,8 @@ attribute grants no additional access.
 | Configured panel | no | yes | no | no |
 | Configured locker on the native output | no | no | no | yes |
 
-Ordinary clients still receive XDG shell, text-input-v3 and the seat.
+Ordinary clients still receive XDG shell, text-input-v3, the seat and
+`denial_text_input_panel_v1`, which only reports back to its own client.
 The shell hands each trusted helper a connected Unix socket via
 [WAYLAND_SOCKET](https://wayland.freedesktop.org/docs/html/apb.html)
 on standard input. A second connection through WAYLAND_DISPLAY carries

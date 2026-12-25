@@ -30,6 +30,9 @@ pub struct Field {
     pub terminal: bool,
     /// The application brings its own keys, as a calculator does.
     pub quiet: bool,
+    /// The client says in words when it wants the keyboard, so its silence means
+    /// that it does not.
+    pub outspoken: bool,
     /// Top and bottom of the caret in the surface that has the focus, if known.
     pub caret: Option<[f64; 2]>,
 }
@@ -189,6 +192,34 @@ impl<K: Eq + Hash + Clone> Osk<K> {
         }
     }
 
+    /// The client asks for the keyboard for the field it has. Qt does that for
+    /// every field that gets the focus, so it still takes a tap.
+    pub fn wanted(&mut self, now: Instant) {
+        if self.field.is_none_or(|f| f.quiet) || !self.tapped() {
+            return;
+        }
+        match self
+            .tap
+            .as_mut()
+            .map(|tap| (tap.released, &mut tap.answered))
+        {
+            Some((None, answered)) => *answered = true,
+            Some((Some(at), _)) if now.saturating_duration_since(at) <= ANSWER => self.open("tap"),
+            _ => {}
+        }
+    }
+
+    /// The client has no more use for the keyboard.
+    pub fn unwanted(&mut self) {
+        if let Some(window) = self.root.as_ref().and_then(|k| self.windows.get_mut(k))
+            && *window == Window::Open
+        {
+            *window = Window::Closed;
+        }
+        self.tap = None;
+        self.trial = None;
+    }
+
     /// The client gave up its field, or left it for the next one.
     pub fn no_field(&mut self, now: Instant) {
         self.field = None;
@@ -196,12 +227,9 @@ impl<K: Eq + Hash + Clone> Osk<K> {
         self.gap = Some((now + GAP, true));
     }
 
-    /// Open or close at the wish of the user. `up` is what is on the screen: the
-    /// keyboard's process may still have to draw one that is meant to be there.
-    pub fn toggle(&mut self, up: bool) {
-        if up {
-            self.dismiss();
-        } else if let Some(root) = &self.root {
+    /// The user wants it, whatever the client says.
+    pub fn ask(&mut self) {
+        if let Some(root) = &self.root {
             let window = match self.field {
                 Some(field) if !field.quiet => Window::Open,
                 _ => Window::Asked,
@@ -276,7 +304,7 @@ impl<K: Eq + Hash + Clone> Osk<K> {
         self.tapped()
             && self
                 .field
-                .filter(|f| !f.quiet)
+                .filter(|f| !f.quiet && !f.outspoken)
                 .zip(self.tap.as_ref())
                 .is_some_and(|(field, tap)| {
                     field.caret.is_none_or(|[top, bottom]| {

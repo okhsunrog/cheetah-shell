@@ -787,6 +787,7 @@ dependencies = [
  "wayland-protocols",
  "wayland-protocols-misc",
  "wayland-protocols-wlr",
+ "wayland-scanner",
  "wgpu 31.0.1",
  "zbus",
  "zeroize",
