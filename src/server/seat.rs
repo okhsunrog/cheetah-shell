@@ -458,9 +458,6 @@ impl Server {
         revoke
     }
 }
-impl SelectionHandler for Server {
-    type SelectionUserData = ();
-}
 impl DataDeviceHandler for Server {
     fn data_device_state(&self) -> &DataDeviceState {
         &self.data_device

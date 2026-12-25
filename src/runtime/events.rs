@@ -486,6 +486,7 @@ impl Compositor {
             self.shell.router.forget_client_touch();
         }
         self.server.end_hung(Instant::now());
+        self.server.keep_clipboard();
         let lost = self.server.reap_locker();
         self.sync_lock(lost);
         self.sync_layer_focus();

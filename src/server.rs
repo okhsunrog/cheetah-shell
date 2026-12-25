@@ -4,6 +4,7 @@ mod activation;
 mod activity;
 mod buffers;
 mod clients;
+mod clipboard;
 mod hung;
 mod keyboard;
 pub(crate) mod layers;
@@ -59,6 +60,7 @@ pub struct Server {
     pub layout: crate::layout_transaction::LayoutTransaction<WlSurface>,
     windows: windows::Windows,
     questions: hung::Questions,
+    clipboard: clipboard::Clipboard,
     focus: Option<WlSurface>,
     popup_grab: Option<smithay::desktop::PopupGrab<Self>>,
     idle: smithay::wayland::idle_notify::IdleNotifierState<Self>,
@@ -134,6 +136,7 @@ impl Server {
             layout: Default::default(),
             windows: Default::default(),
             questions: Default::default(),
+            clipboard: Default::default(),
             focus: None,
             popup_grab: None,
             idle: smithay::wayland::idle_notify::IdleNotifierState::new(dh, timers),

@@ -37,6 +37,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 
 #[derive(Default)]
 struct Client {
+    clipboard: clipboard::Clipboard,
     /// xdg_wm_base pings, which this client leaves without an answer.
     pings: Vec<u32>,
     globals: Vec<String>,
@@ -119,6 +120,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Client {
         {
             s.globals.push(interface.clone());
             match interface.as_str() {
+                "wl_data_device_manager" => s.clipboard.manager = Some(r.bind(name, 3, q, ())),
                 "wp_presentation" => s.presentation = Some(r.bind(name, 1, q, ())),
                 "wl_subcompositor" => s.subcompositor = Some(r.bind(name, 1, q, ())),
                 "xdg_wm_dialog_v1" => s.dialogs = Some(r.bind(name, 1, q, ())),
@@ -760,6 +762,7 @@ mod keyboard;
 mod layers;
 mod popups;
 
+mod clipboard;
 mod frames;
 mod hung;
 
