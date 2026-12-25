@@ -120,6 +120,12 @@ impl Inbox {
             let _ = self.out.send(Signal::Closed(id, reason));
         }
     }
+    /// The answer to a notification that nobody will see.
+    fn refuse(&mut self) -> u32 {
+        self.next = self.next % (i32::MAX as u32) + 1;
+        let _ = self.out.send(Signal::Closed(self.next, 4));
+        self.next
+    }
     fn put(&mut self, mut entry: Entry, replace: u32, popup: bool) -> u32 {
         if let Some(i) = self
             .entries
@@ -241,6 +247,11 @@ impl Service {
         expire_timeout: i32,
         #[zbus(header)] header: Header<'_>,
     ) -> u32 {
+        let entry = hints.get("desktop-entry");
+        let entry = entry.and_then(|v| <&str>::try_from(v).ok());
+        if crate::applications::silenced(app_name, entry.unwrap_or_default()) {
+            return self.0.lock().unwrap().refuse();
+        }
         let hint = |k: &str| {
             hints
                 .get(k)
@@ -514,6 +525,15 @@ mod tests {
         i.expire(Instant::now());
         assert!(matches!(rx.try_recv().unwrap(),Signal::Closed(n,1) if n==id));
         assert!(i.entries.is_empty());
+    }
+    #[test]
+    fn a_refused_notification_is_over_at_once() {
+        let (mut i, mut rx) = inbox();
+        let first = i.put(entry("a"), 0, false);
+        let id = i.refuse();
+        assert_ne!(id, first);
+        assert_eq!(i.entries.len(), 1);
+        assert!(matches!(rx.try_recv().unwrap(),Signal::Closed(n,4) if n==id));
     }
     #[test]
     fn bounded_and_clearable() {

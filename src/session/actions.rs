@@ -237,6 +237,9 @@ impl Session {
                 }
                 Action::Power(key, value) => self.power.change(key, value),
                 Action::Toggle(kind) => self.controls.push(kind),
+                Action::Application(command) => {
+                    actions.extend(self.applications.act(command, ui, input, services));
+                }
                 Action::CountStorage => self.storage.count(services),
                 Action::Bluetooth(command) => self.bluetooth.act(command),
             }

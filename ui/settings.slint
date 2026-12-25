@@ -2,6 +2,7 @@ import { FilledButton, TonalButton, Slider, Switch, MaterialWindowAdapter } from
 import { SystemUi } from "system.slint";
 import { BluetoothUi, BluetoothDevice, BluetoothPower, BluetoothState, BluetoothAsk, BluetoothQuestion } from "bluetooth.slint";
 import { StorageUi } from "storage.slint";
+import { AppsUi, ApplicationRow } from "applications.slint";
 import { Palette } from "std-widgets.slint";
 
 export enum NetworkState { connected, saved, open, psk, sae, other }
@@ -13,7 +14,7 @@ export struct NetworkRow {
     key: string, name: string, state: NetworkState, strength: int, connected: bool, password: bool, supported: bool,
 }
 export struct OutputRow { key: string, name: string, active: bool, speakers: bool }
-export enum Section { main, wifi, password, sound, display, battery, charge, pd, cable, health, readings, about, language, colors, night, motion, security, timeout, sleep, android, bluetooth, bluetooth-device, storage }
+export enum Section { main, wifi, password, sound, display, battery, charge, pd, cable, health, readings, about, language, colors, night, motion, security, timeout, sleep, android, bluetooth, bluetooth-device, storage, apps, app }
 export struct ScreenPrefs {
     profile: int, kelvin: int, saturation: int, correction: int,
     night: int, start: int, end: int, warmth: int,
@@ -200,6 +201,8 @@ export global Preferences {
             self.section = Section.display;
         } else if self.section == Section.password {
             self.section = Section.wifi;
+        } else if self.section == Section.app {
+            self.section = Section.apps;
         } else if self.section == Section.bluetooth-device {
             self.section = Section.bluetooth;
         } else {
@@ -694,6 +697,48 @@ component BluetoothPanel inherits VerticalLayout {
     }
 }
 
+component ApplicationIcon inherits Rectangle {
+    in property <ApplicationRow> app;
+    width: 42px; height: 42px; border-radius: 13px; background: #d3ebe4;
+    if root.app.has-icon : Image { width: parent.width * 0.75; height: self.width; source: root.app.icon; }
+    if !root.app.has-icon : Text { text: root.app.initial; color: #173c36; font-size: 20px; font-weight: 650; }
+}
+component ApplicationButton inherits Rectangle {
+    in property <ApplicationRow> app;
+    function open() { AppsUi.selected = root.app; Preferences.section = Section.app; }
+    height: 62px; border-radius: 17px; background: touch.pressed ? #384c50 : #213137;
+    accessible-role: button; accessible-label: root.app.title + " " + AppsUi.state-of(root.app);
+    accessible-action-default => { root.open(); }
+    ApplicationIcon { x: 13px; app: root.app; }
+    VerticalLayout {
+        x: 68px; width: parent.width - self.x - 40px; alignment: center; spacing: 2px;
+        Text { text: root.app.title; color: #f0f7f5; font-size: 16px; font-weight: 500; overflow: elide; }
+        if AppsUi.state-of(root.app) != "" : Text { text: AppsUi.state-of(root.app); color: #b7c9c9; font-size: 13px; overflow: elide; }
+    }
+    Image { x: parent.width - 34px; width: 20px; height: 20px; colorize: #a9c2c2;
+        source: @image-url("icons/material/navigation_chevron_right.svg"); }
+    touch := TouchArea { clicked => { root.open(); } }
+}
+component ApplicationPanel inherits VerticalLayout {
+    private property <ApplicationRow> app: AppsUi.selected;
+    spacing: 5px;
+    HorizontalLayout {
+        spacing: 10px; padding-bottom: 8px;
+        ApplicationIcon { app: root.app; }
+        TonalButton { horizontal-stretch: 1; text: @tr("Open app"); clicked => { AppsUi.launch(root.app.index); } }
+        TonalButton { horizontal-stretch: 1; text: root.app.android ? @tr("Close app") : @tr("Stop app"); enabled: root.app.running;
+            clicked => { AppsUi.stop(root.app.index); } }
+    }
+    Row { title: @tr("Notifications"); subtitle: root.app.muted ? @tr("Thrown away") : @tr("Shown"); toggle: true; checked: !root.app.muted;
+        clicked => { AppsUi.mute(root.app.index); } }
+    Row { title: @tr("In the drawer"); subtitle: root.app.hidden ? @tr("Only the search finds it") : ""; toggle: true; checked: !root.app.hidden;
+        clicked => { AppsUi.hide(root.app.index); } }
+    Row { title: @tr("Under the gesture bar"); subtitle: root.app.extended ? @tr("Its windows reach the lower edge") : @tr("Its windows end above the bar"); toggle: true; checked: root.app.extended;
+        clicked => { AppsUi.extend(root.app.index); } }
+    if !root.app.android : Hint { text: @tr("Stop ends it at once, also what it has not saved."); }
+    Hint { text: root.app.android ? @tr("Android applications are removed in Android's own settings.") : @tr("It belongs to the configuration of the system, so it cannot be removed here."); }
+}
+
 component StoragePanel inherits VerticalLayout {
     spacing: 5px;
     Rectangle {
@@ -767,6 +812,8 @@ export component SettingsPage inherits Rectangle {
         root.page == Section.security ? @tr("Security") :
         root.page == Section.android ? "Android" :
         root.page == Section.storage ? @tr("Storage") :
+        root.page == Section.apps ? @tr("Apps") :
+        root.page == Section.app ? AppsUi.selected.title :
         root.page == Section.timeout ? @tr("Screen timeout") :
         root.page == Section.sleep ? @tr("Sleep when idle") :
         root.page == Section.bluetooth ? "Bluetooth" :
@@ -809,7 +856,7 @@ export component SettingsPage inherits Rectangle {
                     glyph: @image-url("icons/material/device_storage.svg"); clicked => {Preferences.section = Section.storage;} }
                 Label { text: @tr("System"); }
                 Row { title: @tr("Shell language"); subtitle: root.language-name; glyph: @image-url("icons/material/action_language.svg"); clicked => {Preferences.section = Section.language;} }
-                Pending { title: @tr("Apps"); glyph: @image-url("icons/material/navigation_apps.svg"); }
+                Row { title: @tr("Apps"); subtitle: @tr("Notifications, drawer, stop"); glyph: @image-url("icons/material/navigation_apps.svg"); clicked => {Preferences.section = Section.apps;} }
                 if Preferences.android != AndroidState.missing : Row { title: "Android"; subtitle: Preferences.android-text;
                     glyph: @image-url("icons/material/action_android.svg"); accent: #9be7a8; clicked => {Preferences.section = Section.android;} }
                 Row { title: @tr("Notifications"); subtitle: SystemUi.quiet ? @tr("Do not disturb") : @tr("Show banners");
@@ -940,6 +987,11 @@ export component SettingsPage inherits Rectangle {
                 Hint { text: @tr("Saved for HDR playback. The current session outputs SDR only."); }
             }
             if root.page == Section.storage : StoragePanel {}
+            if root.page == Section.apps : VerticalLayout {
+                spacing: 5px;
+                for app in AppsUi.applications : ApplicationButton { app: app; }
+            }
+            if root.page == Section.app : ApplicationPanel {}
             if root.page == Section.android : VerticalLayout {
                 spacing: 5px;
                 Row {

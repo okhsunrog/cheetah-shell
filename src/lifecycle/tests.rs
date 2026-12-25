@@ -570,3 +570,33 @@ proptest::proptest! {
         }
     }
 }
+
+#[test]
+fn stopping_ends_a_program_but_never_the_one_with_androids_windows() {
+    use std::{os::unix::process::ExitStatusExt, process::Command};
+    let t = Instant::now();
+    let sleeper = || Command::new("sleep").arg("60").spawn().unwrap();
+    let mut child = sleeper();
+    let mut apps = model(t);
+    apps.runs[0].process = Process::Running {
+        pid: child.id(),
+        exit: mpsc::channel().1,
+    };
+    apps.refresh_windows(roots(&peer(child.id(), t), &[1]), t);
+    assert!(apps.running(AppKey(1)) && !apps.running(AppKey(2)));
+    assert!(apps.stop(AppKey(2), t).is_empty());
+    assert!(child.try_wait().unwrap().is_none());
+    assert!(apps.stop(AppKey(1), t).is_empty());
+    assert_eq!(child.wait().unwrap().signal(), Some(9));
+
+    let mut droidloom = sleeper();
+    let mut apps = android_model(t);
+    let windows = [(1, "org.example.maps"), (2, "org.example.chat")];
+    let roots = android(&peer(droidloom.id(), t), &windows, &apps.catalog);
+    apps.refresh_windows(roots, t);
+    assert_eq!(apps.stop(AppKey(1), t), [WindowId(2)]);
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(droidloom.try_wait().unwrap().is_none());
+    droidloom.kill().unwrap();
+    droidloom.wait().unwrap();
+}

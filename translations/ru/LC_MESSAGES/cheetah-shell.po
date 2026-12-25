@@ -166,6 +166,54 @@ msgstr "Хранилище"
 msgid "System"
 msgstr "Система"
 
+msgid "Notifications, drawer, stop"
+msgstr "Уведомления, меню, остановка"
+
+msgid "Open app"
+msgstr "Открыть"
+
+msgid "Close app"
+msgstr "Закрыть"
+
+msgid "Stop app"
+msgstr "Остановить"
+
+msgid "Stop ends it at once, also what it has not saved."
+msgstr "Остановка завершает приложение сразу. Несохранённое пропадёт."
+
+msgid "Thrown away"
+msgstr "Не показываются"
+
+msgid "Shown"
+msgstr "Показываются"
+
+msgid "In the drawer"
+msgstr "В списке приложений"
+
+msgid "Only the search finds it"
+msgstr "Находится только поиском"
+
+msgid "Under the gesture bar"
+msgstr "Под панелью жестов"
+
+msgid "Its windows reach the lower edge"
+msgstr "Окна доходят до нижнего края"
+
+msgid "Its windows end above the bar"
+msgstr "Окна заканчиваются над панелью"
+
+msgid "Android applications are removed in Android's own settings."
+msgstr "Приложения Android удаляются в настройках самого Android."
+
+msgid "It belongs to the configuration of the system, so it cannot be removed here."
+msgstr "Приложение задано в конфигурации системы, поэтому здесь его не удалить."
+
+msgid "Hidden"
+msgstr "Скрыто"
+
+msgid "No notifications from it"
+msgstr "Без уведомлений"
+
 msgid "Apps"
 msgstr "Приложения"
 

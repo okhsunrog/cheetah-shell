@@ -1,5 +1,6 @@
 mod accessibility;
 mod android;
+mod applications;
 mod backend;
 mod battery;
 mod bluetooth;

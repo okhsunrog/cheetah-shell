@@ -24,6 +24,7 @@ pub struct Session {
     power: crate::battery::Controller,
     android: crate::android::Controller,
     storage: crate::storage::Controller,
+    pub applications: crate::applications::Controller,
     pub bluetooth: crate::bluetooth::Controller,
     list_drag: Option<([f64; 2], bool)>,
     message_until: Option<Instant>,
@@ -81,6 +82,7 @@ impl Session {
             settings_dirty |= self.android.update(services, ui, visible);
         }
         settings_dirty |= self.storage.update(services, ui, visible);
+        settings_dirty |= self.applications.update(ui, input, visible);
         let bluetooth = self.bluetooth.update(ui, visible);
         settings_dirty |= bluetooth.page;
         if bluetooth.shade {

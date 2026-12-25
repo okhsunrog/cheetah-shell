@@ -88,6 +88,8 @@ Wi-Fi lists nearby networks and saved connections through NetworkManager. Select
 
 Storage shows the disk as one bar: the system in `/nix/store`, the files of the home, Android's data if they may be read, the rest and what is free. Below it are the largest folders of the home. A thread of low priority counts the files when the page opens and the last count is older than an hour, and keeps the result in `$XDG_CACHE_HOME/cheetah-shell/storage.json`. The page deletes nothing.
 
+Apps lists what the drawer has. An application can be opened and stopped, its notifications turned off, its icon left out of the drawer (the search still finds it) and its windows extended under the gesture bar. Stop ends the scope in which the shell has started the application, and otherwise the program behind its windows. Of an Android application it closes the windows, because one program shows all of them. A notification that is not wanted is refused when it arrives, by its desktop entry or, if it has none, by the name of the application. The lists are `muted-apps`, `hidden-apps` and `edge-to-edge` in `$XDG_CONFIG_HOME/cheetah-shell`, one ID in a line.
+
 The rotation tile and the Display page share a single preference. Turning
 off auto-rotate locks the angle of the displayed frame. The choice
 survives restarts in `$XDG_CONFIG_HOME/cheetah-shell/rotation-mode`

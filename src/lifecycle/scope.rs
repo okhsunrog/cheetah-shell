@@ -152,6 +152,11 @@ impl Group {
             .collect()
     }
 
+    /// End all of it at once. Nothing in it can start another process first.
+    pub(super) fn kill(&self) -> Result<()> {
+        Ok(self.open("cgroup.kill", OFlags::WRONLY)?.write_all(b"1")?)
+    }
+
     /// Ask the kernel for a bounded amount of cold file cache. No process
     /// signals, memory.high, hard limits, anonymous swapping or global reclaim.
     pub fn reclaim(

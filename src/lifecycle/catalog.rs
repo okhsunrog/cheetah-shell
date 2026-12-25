@@ -22,7 +22,7 @@ impl Catalog {
         Self::new(App::installed())
     }
 
-    pub(super) fn new(apps: Vec<App>) -> Self {
+    pub(crate) fn new(apps: Vec<App>) -> Self {
         let mut catalog = Self::default();
         for (index, app) in apps.iter().enumerate() {
             catalog.insert(AppKey(index), &app.id, app.startup_class.as_deref());

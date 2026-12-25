@@ -4,7 +4,7 @@ use crate::shell_ui::Language;
 use anyhow::{Result, anyhow, ensure};
 use smithay::reexports::calloop::ping::Ping;
 use std::{
-    collections::HashSet,
+    collections::{BTreeSet, HashSet},
     fs::{self, File, TryLockError},
     io::{self, Write},
     path::{Path, PathBuf},
@@ -38,6 +38,8 @@ pub enum Edit {
         installed: Arc<HashSet<String>>,
     },
     Inset(String),
+    /// A whole list of applications, by the name of its file.
+    List(&'static str, BTreeSet<String>),
 }
 pub enum PinChange {
     Added,
@@ -153,6 +155,10 @@ fn save(dir: Option<&Path>, edit: Edit) -> Option<Saved> {
         Edit::Display(value) => scalar("display", &value),
         Edit::Quiet(value) => scalar("quiet", flag(value)),
         Edit::Inset(id) => prepare().and_then(|dir| toggle_inset(dir, &id)),
+        Edit::List(name, ids) => {
+            let ids: Vec<_> = ids.into_iter().filter(|id| valid_id(id)).collect();
+            scalar(name, &ids.join("\n"))
+        }
         Edit::Wake(value) => {
             return Some(Saved::Wake(
                 scalar("wake-screen", flag(value)).map(|_| value),
@@ -247,6 +253,7 @@ mod tests {
             Edit::Inset("app".into()),
             Edit::Language(Language::Russian),
             Edit::Quiet(true),
+            Edit::List("hidden-apps", ["b".into(), "a".into(), "#c".into()].into()),
         ] {
             send.send(edit).unwrap();
         }
@@ -282,6 +289,7 @@ mod tests {
             ("rotation-mode", "90\n"),
             ("home-apps", ""),
             ("edge-to-edge", "# keep\nother\n"),
+            ("hidden-apps", "a\nb\n"),
         ] {
             assert_eq!(contents(&root.join(name))?, value);
         }

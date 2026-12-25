@@ -294,6 +294,14 @@ impl App {
         }
     }
 
+    /// What it calls itself, in the languages of the shell.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        [Some(self.name.as_str()), self.russian_name.as_deref()]
+            .into_iter()
+            .flatten()
+            .filter(|name| !name.is_empty())
+    }
+
     /// Whether every word of a search in lower case is somewhere in this
     /// application, and how good a hit it is: smaller is better.
     pub fn found(&self, query: &str, title: &str) -> Option<u8> {

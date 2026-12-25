@@ -19,8 +19,12 @@ use crate::{
     services::Services,
     wm::{AppKey, Recovery, Reopen, TaskId, WindowId, WindowManager},
 };
-use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use smithay::reexports::{
+    rustix::process::{Pid, Signal, kill_process},
+    wayland_server::protocol::wl_surface::WlSurface,
+};
 use std::{
+    collections::HashSet,
     ffi::OsStr,
     process::ExitStatus,
     rc::Rc,
@@ -286,6 +290,55 @@ impl Applications {
         if let Some(w) = self.windows.roots.iter_mut().find(|w| w.id == window) {
             w.close = Some(now);
         }
+    }
+
+    /// It has a window, or a program that the shell has started.
+    pub fn running(&self, key: AppKey) -> bool {
+        let started = |r: &Run| {
+            r.app == key && r.package.is_none() && matches!(r.process, Process::Running { .. })
+        };
+        self.windows
+            .roots
+            .iter()
+            .any(|w| w.app(&self.runs) == Some(key))
+            || self.runs.iter().any(started)
+    }
+
+    /// Ends an application without asking it. One program has the windows of
+    /// all Android applications, so those are only named, to be closed.
+    pub fn stop(&mut self, key: AppKey, now: Instant) -> Vec<WindowId> {
+        let mut android = Vec::new();
+        let mut programs = HashSet::new();
+        for w in &mut self.windows.roots {
+            if w.app(&self.runs) != Some(key) {
+                continue;
+            }
+            // Its card must not come back as a crash.
+            w.close = Some(now);
+            if w.package.is_some() {
+                android.push(w.id);
+            } else {
+                programs.extend(w.peer.as_ref().map(|peer| peer.pid));
+            }
+        }
+        for run in &self.runs {
+            if run.app != key || run.package.is_some() {
+                continue;
+            }
+            if let Some(Err(e)) = run.group.as_ref().map(scope::Group::kill) {
+                tracing::warn!(%e, "end the scope of an application");
+            }
+            if let Process::Running { pid, .. } = run.process {
+                programs.insert(pid);
+            }
+        }
+        for pid in programs {
+            tracing::info!(pid, "stopping an application");
+            let pid = i32::try_from(pid).ok().and_then(Pid::from_raw);
+            // The scope may have ended it already.
+            let _ = pid.map(|pid| kill_process(pid, Signal::KILL));
+        }
+        android
     }
 
     fn pending(&self, key: AppKey, intent: Intent, now: Instant) -> Option<RunId> {
