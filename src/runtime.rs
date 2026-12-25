@@ -3,6 +3,7 @@ mod applications;
 mod events;
 mod frame;
 mod helpers;
+mod keyboard;
 mod locker;
 mod output;
 mod probes;
@@ -37,6 +38,7 @@ use std::{
 pub struct Compositor {
     // Drop children before their Wayland server, and GL resources before the backend.
     _helpers: Vec<Helper>,
+    keyboard: Option<keyboard::Keyboard>,
     protocol_events: EventLoop<'static, Server>,
     listener: ListeningSocket,
     socket: OsString,
@@ -184,8 +186,9 @@ impl Compositor {
         {
             server.set_edge_apps(rules);
         }
+        let keyboard = keyboard::Keyboard::new(native, test_mode);
         #[cfg(feature = "phone")]
-        if native {
+        if keyboard.is_some() {
             bar.editor().connect(server.editor_socket()?, &handle)?;
         }
         if native {
@@ -206,12 +209,6 @@ impl Compositor {
         output.wayland.create_global::<Server>(&dh);
         server.output = Some(output.wayland.clone());
         let mut helpers = Vec::new();
-        if native {
-            match server.spawn_keyboard("squeekboard".as_ref(), &socket) {
-                Ok(child) => helpers.push(Helper::watch(child, &handle)),
-                Err(e) => tracing::warn!(%e, "start on-screen keyboard"),
-            }
-        }
         if native && let Some(paths) = std::env::var_os("CHEETAH_LAYER_CLIENTS") {
             for path in std::env::split_paths(&paths) {
                 if !path.is_absolute() {
@@ -285,6 +282,7 @@ impl Compositor {
         let start = Instant::now();
         Ok(Self {
             _helpers: helpers,
+            keyboard,
             events,
             services,
             protocol_events,

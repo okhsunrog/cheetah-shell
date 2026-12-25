@@ -60,6 +60,8 @@ struct Client {
     contexts: Option<access::Manager>,
     compositor: Option<wl_compositor::WlCompositor>,
     layers: Option<layer_shell::ZwlrLayerShellV1>,
+    fields: Option<keyboard::Fields>,
+    methods: Option<keyboard::Methods>,
     layer_configures: Vec<(u32, i32, i32)>,
     synced: bool,
     serials: Vec<u32>,
@@ -113,6 +115,8 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Client {
                     s.compositor = Some(compositor);
                 }
                 "zwlr_layer_shell_v1" => s.layers = Some(r.bind(name, 4, q, ())),
+                "zwp_text_input_manager_v3" => s.fields = Some(r.bind(name, 1, q, ())),
+                "zwp_input_method_manager_v2" => s.methods = Some(r.bind(name, 1, q, ())),
                 "wl_seat" => {
                     let seat = r.bind::<wl_seat::WlSeat, _, _>(name, 1, q, ());
                     seat.get_touch(q, ());
@@ -602,6 +606,10 @@ impl Dispatch<layer::ZwlrLayerSurfaceV1, ()> for Client {
 }
 
 impl Fixture {
+    fn show_keyboard(&mut self) {
+        self.server.toggle_keyboard();
+        self.server.refresh_keyboard(Instant::now());
+    }
     fn layout_ready(&mut self, ms: u64) -> bool {
         self.server.layout_ready(
             &self.input,
@@ -657,6 +665,7 @@ fn rotation_waits_for_keyboard_and_application_commits() {
     f.map_fullscreen();
     let frame = f.submit();
     assert!(f.server.frames.borrow_mut().complete(frame));
+    f.show_keyboard();
     let q = f.queue.handle();
     let surface = f.client.compositor.as_ref().unwrap().create_surface(&q, ());
     let keyboard = f.client.layers.as_ref().unwrap().get_layer_surface(
@@ -728,6 +737,7 @@ mod locking;
 mod lifecycle;
 
 mod dialogs;
+mod keyboard;
 mod layers;
 mod popups;
 

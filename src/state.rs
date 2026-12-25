@@ -18,6 +18,13 @@ enum Screen {
     Blank { require_swipe: bool },
 }
 
+/// Where the shell has text fields.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldPage {
+    Drawer,
+    Settings,
+}
+
 pub struct ShellState {
     pub updates: crate::monitor::Updates,
     pub frames: Option<crate::presentation::DisplayedScene>,
@@ -44,6 +51,9 @@ pub struct ShellState {
     #[cfg(feature = "phone")]
     pub presented: Option<crate::phone::Flip>,
     pub layer_focus: Option<WlSurface>,
+    /// The on-screen keyboard is up. A wish to change that goes to the server.
+    pub keyboard_up: bool,
+    pub keyboard_request: Option<crate::osk::Request>,
     pub editing: bool,
     pub lock: crate::server::LockView,
     /// logind asks for the session to be locked or unlocked.
@@ -88,6 +98,8 @@ impl ShellState {
             #[cfg(feature = "phone")]
             presented: None,
             layer_focus: None,
+            keyboard_up: false,
+            keyboard_request: None,
             editing: false,
             lock: Default::default(),
             lock_requested: false,
@@ -235,6 +247,13 @@ impl ShellState {
         self.wm
             .active()
             .is_some_and(|t| matches!(t.content, crate::wm::Content::Settings))
+    }
+    pub fn field_page(&self) -> Option<FieldPage> {
+        if self.drawer.engaged() {
+            Some(FieldPage::Drawer)
+        } else {
+            self.settings_active().then_some(FieldPage::Settings)
+        }
     }
     pub fn show_settings(&mut self, now: Instant) {
         self.drawer = Sheet::default();

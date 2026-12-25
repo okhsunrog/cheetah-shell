@@ -119,7 +119,10 @@ impl Server {
     }
 
     pub fn spawn_keyboard(&mut self, program: &OsStr, display: &OsStr) -> io::Result<Child> {
-        self.helper(Role::Keyboard, program, display)?.spawn()
+        // Squeekboard has a dark style for this theme, to go with the shell.
+        self.helper(Role::Keyboard, program, display)?
+            .env("GTK_THEME", "Adwaita:dark")
+            .spawn()
     }
 
     pub fn spawn_layer(&mut self, program: &OsStr, display: &OsStr) -> io::Result<Child> {

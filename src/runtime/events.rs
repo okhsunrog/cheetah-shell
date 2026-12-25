@@ -63,6 +63,8 @@ impl Compositor {
                 self.shell.animating(&self.bar),
             ),
             self.shell.hold_wait(now),
+            self.server.keyboard_timeout(now),
+            self.keyboard.as_ref().and_then(|k| k.timeout(now)),
             self.probes.capture.as_ref().map(|_| Duration::from_secs(1)),
             (!self.shell.lock.held())
                 .then(slint::platform::duration_until_next_timer_update)
@@ -146,7 +148,9 @@ impl Compositor {
         self.update_pin();
         self.update_power();
         self.sync_layer_focus();
-        self.route_events()
+        self.route_events()?;
+        self.sync_keyboard();
+        Ok(())
     }
     /// Whatever held a finger or the keyboard on the desktop lets go.
     fn leave_desktop(&mut self) {
@@ -378,9 +382,15 @@ impl Compositor {
         {
             self.scheduler.request(Reason::Shell);
         }
+        self.bar.show_fields(self.shell.field_page());
+        #[cfg(feature = "phone")]
+        if self.bar.take_tapped() {
+            self.server.editor_tapped();
+        }
         self.notices
             .update(&mut self.shell, &mut self.bar, &self.services);
         let now = Instant::now();
+        self.shell.poll_handle(now);
         if (animate || self.shell.hold_wait(now) == Some(Duration::ZERO))
             && self.shell.wm.lift.animate(self.shell.motion_time(now))
         {
@@ -464,6 +474,7 @@ impl Compositor {
         let lost = self.server.reap_locker();
         self.sync_lock(lost);
         self.sync_layer_focus();
+        self.sync_keyboard();
         if let Some(locker) = &mut self.locker {
             locker.update(&mut self.server, lost, &self.socket, &self.services);
         }

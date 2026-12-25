@@ -160,6 +160,7 @@ export component GestureBar inherits Window {
     in property <int> radio: -1;
     in property <int> audible: -1;
     callback search(string); callback turn(int); callback launch(AppTile, length, length, length);
+    public function focus-search() { drawer.focus-search(); }
     in property <AppTile> launch-tile;
     Rectangle {
         x: 196px; y: 1px; width: 42px; height: 42px;
@@ -204,7 +205,7 @@ export component GestureBar inherits Window {
             app: app; activated(x,y,size) => {root.launch(app,x,y,size);}
         }
     }
-    AppDrawer {
+    drawer := AppDrawer {
         x: 0px; y: root.page-y; width: root.page-w; height: root.page-h;
         apps:root.apps; suggestions:root.suggestions; shelf-height:root.shelf-height; expand => {root.expand();} columns:root.columns; page:root.page; pages:root.pages;
         query <=> root.query; message:root.launch-message;

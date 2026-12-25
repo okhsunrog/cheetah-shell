@@ -1,6 +1,6 @@
 //! Pulses of the CS40L26 for gestures: a settled pause under a held finger
-//! confirms entry to Overview, an armed back gesture and a held power key
-//! answer the finger before it lifts.
+//! confirms entry to Overview, an armed back gesture, a held power key and a
+//! held navigation handle answer the finger before it lifts.
 use crate::{services::Services, state::ShellState};
 use evdev::{
     Device, EventType, FFEffect, FFEffectCode, FFEffectData, FFEffectKind, FFReplay, InputEvent,
@@ -89,6 +89,7 @@ pub struct Haptics {
     paused: bool,
     menu: bool,
     back_pulses: u64,
+    keyboard_holds: u64,
     pin: (u64, u64),
 }
 
@@ -164,6 +165,7 @@ impl Haptics {
             paused: false,
             menu: false,
             back_pulses: 0,
+            keyboard_holds: 0,
             pin: (0, 0),
         })
     }
@@ -182,9 +184,12 @@ impl Haptics {
         let paused = input.wm.lift.paused();
         let menu = input.overlays.power.is_some();
         let back = input.router.back.pulses;
+        let holds = input.router.keyboard_holds;
         if menu && !self.menu {
             self.play(Pulse::Menu);
-        } else if paused && !self.paused && !input.lock.held() && input.opening.is_none() {
+        } else if paused && !self.paused && !input.lock.held() && input.opening.is_none()
+            || holds != self.keyboard_holds
+        {
             self.play(Pulse::Overview);
         } else if back != self.back_pulses && !input.dark() && !input.lock.held() {
             self.play(Pulse::Back);
@@ -195,6 +200,7 @@ impl Haptics {
         }
         self.pin = (input.pin.keys, input.pin.refusals);
         self.back_pulses = back;
+        self.keyboard_holds = holds;
         self.paused = paused;
         self.menu = menu;
     }

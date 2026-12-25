@@ -1,0 +1,229 @@
+//! One client plays both the application and the on-screen keyboard. The
+//! server tells them apart by window and role, never by process.
+use super::layers::PanelClient;
+use super::*;
+use wayland_protocols::wp::text_input::zv3::client::{
+    zwp_text_input_manager_v3 as manager, zwp_text_input_v3 as field,
+};
+use wayland_protocols_misc::zwp_input_method_v2::client::{
+    zwp_input_method_manager_v2 as methods, zwp_input_method_v2 as method,
+};
+
+pub(super) type Fields = manager::ZwpTextInputManagerV3;
+pub(super) type Methods = methods::ZwpInputMethodManagerV2;
+delegate_noop!(Client: ignore manager::ZwpTextInputManagerV3);
+delegate_noop!(Client: ignore field::ZwpTextInputV3);
+delegate_noop!(Client: ignore methods::ZwpInputMethodManagerV2);
+delegate_noop!(Client: ignore method::ZwpInputMethodV2);
+
+const HEIGHT: u32 = 240;
+const MIDDLE: [f64; 2] = [0.5, 0.5];
+
+struct Typist {
+    f: Fixture,
+    field: field::ZwpTextInputV3,
+    keyboard: PanelClient,
+    ms: u64,
+}
+
+impl Typist {
+    fn new() -> Self {
+        let mut f = Fixture::with_role(Role::Keyboard);
+        f.map_fullscreen();
+        let q = f.queue.handle();
+        let seat = f.client.seat.clone().unwrap();
+        f.client
+            .methods
+            .as_ref()
+            .unwrap()
+            .get_input_method(&seat, &q, ());
+        let field = f
+            .client
+            .fields
+            .as_ref()
+            .unwrap()
+            .get_text_input(&seat, &q, ());
+        let keyboard = f.panel_client(
+            layer_shell::Layer::Top,
+            layer::Anchor::Left | layer::Anchor::Right | layer::Anchor::Bottom,
+            (0, HEIGHT),
+            HEIGHT as i32,
+            layer::KeyboardInteractivity::None,
+        );
+        let frame = f.submit();
+        assert!(f.server.frames.borrow_mut().complete(frame));
+        f.sync();
+        Self {
+            f,
+            field,
+            keyboard,
+            ms: 0,
+        }
+    }
+
+    fn enable(&mut self) {
+        self.field.enable();
+        self.field.commit();
+        self.f.sync();
+    }
+
+    /// The keyboard as the next frame would have it.
+    fn placed(&mut self) -> bool {
+        self.f.server.refresh_keyboard(Instant::now());
+        let mut panel = self.f.server.panel.unwrap();
+        self.f.server.layout_layers(&mut panel);
+        let reserved = panel.output_size.h - panel.layer_zone.size.h;
+        let placed = self.f.server.placed_layers().len() == 1;
+        assert_eq!(reserved, if placed { 840 } else { 0 });
+        assert_eq!(self.f.server.keyboard_up(), placed);
+        placed
+    }
+
+    fn drag(&mut self, points: &[[f64; 2]]) {
+        let slot = Some(0).into();
+        for (i, p) in points.iter().enumerate() {
+            self.ms += 10;
+            let sample = if i == 0 {
+                Touch::Down(slot, *p)
+            } else {
+                Touch::Motion(slot, *p)
+            };
+            self.f.send(self.ms, sample);
+        }
+        self.ms += 10;
+        self.f.send(self.ms, Touch::Up(slot));
+    }
+
+    fn back(&mut self) -> bool {
+        self.f.client.keys.clear();
+        self.drag(&[[0.005, 0.3], [0.1, 0.3], [0.4, 0.3]]);
+        // evdev's Escape
+        self.f
+            .client
+            .keys
+            .iter()
+            .any(|e| matches!(e, wl_keyboard::Event::Key { key: 1, .. }))
+    }
+
+    fn focus_plan(&mut self) {
+        let plan = self.f.input.focus_plan(self.f.server.dialogs(), None);
+        self.f.server.apply_focus(&plan, 0);
+        self.f.sync();
+    }
+}
+
+#[test]
+fn a_field_with_focus_leaves_the_keyboard_ready_but_out_of_the_layout() {
+    let mut t = Typist::new();
+    assert!(!t.placed());
+    assert_eq!(t.f.client.layer_configures.len(), 1);
+    t.enable();
+    assert!(!t.placed());
+    // Its place belongs to the application.
+    t.drag(&[[0.25, 0.9]]);
+    let app = t.f.client.surface.clone().unwrap();
+    assert!(
+        matches!(t.f.client.touch.first(), Some(wl_touch::Event::Down { surface, .. }) if *surface == app)
+    );
+}
+
+#[test]
+fn a_tap_with_an_answer_opens_the_keyboard_and_back_closes_it_first() {
+    let mut t = Typist::new();
+    t.enable();
+    t.drag(&[MIDDLE]);
+    assert!(!t.placed());
+    t.enable();
+    // The field may be about to lose the focus.
+    assert!(!t.placed());
+    std::thread::sleep(Duration::from_millis(160));
+    assert!(t.placed());
+    assert!(!t.back());
+    assert!(!t.placed());
+    assert!(t.back());
+    // Typing on a real keyboard is no reason to come back.
+    t.field.set_surrounding_text("a".into(), 1, 1);
+    t.field.commit();
+    t.f.sync();
+    assert!(!t.placed());
+}
+
+#[test]
+fn a_scroll_over_a_field_opens_nothing() {
+    let mut t = Typist::new();
+    t.drag(&[MIDDLE, [0.5, 0.49], [0.5, 0.4]]);
+    t.enable();
+    assert!(!t.placed());
+}
+
+#[test]
+fn the_shade_takes_the_keyboard_and_gives_it_back() {
+    let mut t = Typist::new();
+    t.drag(&[MIDDLE]);
+    t.enable();
+    assert!(t.placed());
+    t.f.input.shade.open(t.f.start);
+    t.focus_plan();
+    assert!(!t.placed());
+    t.f.input.shade = Default::default();
+    t.focus_plan();
+    t.enable();
+    assert!(t.placed());
+}
+
+#[test]
+fn a_request_opens_it_without_a_field_and_a_lost_surface_leaves_back_alone() {
+    let mut t = Typist::new();
+    std::thread::sleep(Duration::from_millis(260));
+    t.f.server.toggle_keyboard();
+    assert!(t.placed());
+    assert_eq!(t.f.server.keyboard_missing(), None);
+    t.keyboard.root.attach(None, 0, 0);
+    t.keyboard.root.commit();
+    t.f.sync();
+    assert_eq!(t.f.server.keyboard_missing(), Some(true));
+    assert!(!t.placed());
+    assert!(t.back());
+}
+
+#[test]
+fn a_finger_on_a_key_lets_go_when_the_keyboard_leaves() {
+    let mut t = Typist::new();
+    t.f.show_keyboard();
+    assert!(t.placed());
+    let mut panel = t.f.server.panel.unwrap();
+    t.f.server.layout_layers(&mut panel);
+    t.f.server.configure_work_area(&panel);
+    t.f.sync();
+    t.f.commit_top(*t.f.client.serials.last().unwrap());
+    let frame = t.f.submit();
+    assert!(t.f.server.frames.borrow_mut().complete(frame));
+    t.f.send(500, Touch::Down(Some(0).into(), [0.25, 0.9]));
+    assert_eq!(t.f.server.client_contacts(), 1);
+    t.f.server.toggle_keyboard();
+    assert!(!t.placed());
+    t.f.sync();
+    assert_eq!(t.f.server.client_contacts(), 0);
+    assert!(matches!(
+        t.f.client.touch.last(),
+        Some(wl_touch::Event::Cancel)
+    ));
+    // The last frame still shows it. That does not make it touchable.
+    t.f.client.touch.clear();
+    t.f.send(600, Touch::Down(Some(1).into(), [0.25, 0.9]));
+    assert!(t.f.client.touch.is_empty());
+}
+
+#[test]
+fn a_hint_from_the_future_is_ignored() {
+    let mut t = Typist::new();
+    t.drag(&[MIDDLE]);
+    t.field.enable();
+    t.field.set_content_type(
+        field::ContentHint::from_bits_retain(1 << 30),
+        field::ContentPurpose::Normal,
+    );
+    t.field.commit();
+    t.f.sync();
+    assert!(t.placed());
+}
