@@ -36,7 +36,8 @@ impl Session {
         if let Some(app) = ui.apps.get(index) {
             self.message_until = None;
             let ids = self.installed.get_or_insert_with(|| {
-                std::sync::Arc::new(ui.apps.iter().map(|app| app.id.clone()).collect())
+                let ids = ui.apps.installed().map(|i| ui.apps[i].id.clone());
+                std::sync::Arc::new(ids.collect())
             });
             services.save(Edit::Pin {
                 id: app.id.clone(),

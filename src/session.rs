@@ -35,6 +35,10 @@ impl Session {
             ..Default::default()
         }
     }
+    /// The set of IDs that a shortcut may have is made when it is needed.
+    pub fn forget_installed(&mut self) {
+        self.installed = None;
+    }
     pub fn timeout(&self, now: Instant) -> Option<Duration> {
         let timeout = self.message_until.map(|t| t.saturating_duration_since(now));
         timeout

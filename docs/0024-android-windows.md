@@ -43,3 +43,8 @@ again later. So the shell is careful with it ([activity.rs](../src/lifecycle/act
 - In Overview an Android application that has been left stays stopped until it is chosen. Its card shows the last picture.
 - A window that waits to come to the front is not told that it is hidden before it gets there.
 - The lock, the cover and a dark display stop everything.
+
+## New applications
+
+droidloom writes a desktop entry for each launcher icon of Android. The shell watches the
+[directories of entries](0012-service-runtime.md), so an application that Android has installed is in All Apps a second later.

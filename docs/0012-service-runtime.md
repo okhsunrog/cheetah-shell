@@ -49,7 +49,12 @@ disabled in the playground.
 An inotify watch follows the edge-to-edge file across atomic replacements.
 If a directory is missing, the watch starts at the nearest existing parent.
 The worker installs the watch before reading the file and retries failed
-subscriptions after five seconds.
+subscriptions after five seconds. The directories of desktop entries have
+such watches too. Half a second after a change the worker reads all entries,
+and the [catalog](../src/lifecycle/catalog.rs) takes over the difference
+without changing the key of an application. A directory behind a symbolic
+link that then points elsewhere is not noticed, as after a switch of the
+NixOS system profile.
 
 A single [preference writer](../src/services/preferences.rs) serializes
 display, language, wake cover, status bar, quiet mode, shortcut and inset

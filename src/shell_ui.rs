@@ -442,6 +442,21 @@ fn apply_status(bar: &GestureBar, status: &crate::status::Status, locale: Langua
     bar.set_wifi(status.wifi);
 }
 impl ShellUi {
+    /// Another list of installed applications. Tells whether it is another.
+    pub fn set_installed(&mut self, apps: Vec<crate::launcher::App>) -> bool {
+        let Some(next) = self.apps.replaced(apps) else {
+            return false;
+        };
+        self.apps = Rc::new(next);
+        self.order = self.apps.installed().collect();
+        self.recent.retain(|&i| self.apps.has(crate::wm::AppKey(i)));
+        self.headers.clear();
+        self.sort_apps();
+        self.update_rows();
+        self.update_page(self.bar.get_page());
+        self.tiles.invalidate(&[Tile::Sprites, Tile::Drawer]);
+        true
+    }
     // Keep task indices stable when the translated app names change order.
     fn sort_apps(&mut self) {
         let settings = self.bar.get_settings_title();
@@ -630,11 +645,14 @@ impl ShellUi {
         let tiles: Vec<_> = indices.iter().map(|&i| self.tile(i)).collect();
         Rc::new(slint::VecModel::from(tiles)).into()
     }
+    fn installed(&self, id: &str) -> Option<usize> {
+        self.apps.installed().find(|&i| self.apps[i].id == id)
+    }
     fn update_rows(&mut self) {
         let pins: Vec<_> = self
             .pins
             .iter()
-            .filter_map(|id| self.apps.iter().position(|a| a.id == *id))
+            .filter_map(|id| self.installed(id))
             .collect();
         let tiles = self.tiles(&pins);
         self.bar.set_shortcuts(tiles);
@@ -650,7 +668,7 @@ impl ShellUi {
         ];
         for i in defaults
             .iter()
-            .filter_map(|id| self.apps.iter().position(|a| a.id == *id))
+            .filter_map(|id| self.installed(id))
             .chain(self.order.iter().copied())
         {
             if suggestions.len() >= 5 {
