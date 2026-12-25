@@ -5,6 +5,7 @@ mod activity;
 mod buffers;
 mod clients;
 mod hung;
+mod keyboard;
 pub(crate) mod layers;
 mod lock;
 mod protocols;
@@ -54,6 +55,7 @@ pub struct Server {
     foreign: smithay::wayland::xdg_foreign::XdgForeignState,
     pub active: Option<WlSurface>,
     pub editor_surface: Option<WlSurface>,
+    keyboard: keyboard::Keyboard,
     pub layout: crate::layout_transaction::LayoutTransaction<WlSurface>,
     windows: windows::Windows,
     questions: hung::Questions,
@@ -128,6 +130,7 @@ impl Server {
             pointer,
             active: None,
             editor_surface: None,
+            keyboard: Default::default(),
             layout: Default::default(),
             windows: Default::default(),
             questions: Default::default(),

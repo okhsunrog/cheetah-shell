@@ -19,6 +19,7 @@ mod haptics;
 mod kms;
 mod monitor;
 mod notifications;
+mod osk;
 mod panel;
 #[cfg(feature = "phone")]
 mod phone;

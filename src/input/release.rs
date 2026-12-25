@@ -75,6 +75,10 @@ impl Finish {
 impl ShellState {
     pub(super) fn release(&self, contact: Contact, now: Instant) -> Finish {
         let p = self.router.pointer;
+        if self.gesture().winner() == Some(Kind::Keyboard) {
+            // The hold has done its work. Leave the scene where it was.
+            return Finish::cancel(contact, p, now);
+        }
         let moved = !self.gesture().accepts(Kind::Tap);
         let action = match contact {
             Contact::Cover(start) => {

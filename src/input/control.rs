@@ -503,6 +503,7 @@ impl Control {
             "task_id":input.wm.active().map(|t|t.id.0),
             "active":server.active.as_ref().and_then(crate::server::app_id),
             "keyboard":server.seat_handle.get_keyboard().unwrap().current_focus().as_ref().and_then(crate::server::app_id),
+            "on_screen_keyboard":server.keyboard_up(),
             "contacts":self.fingers.iter().filter(|v|**v).count(),
             "client_contacts":server.client_contacts(),
             "pointer_down":self.pressed,

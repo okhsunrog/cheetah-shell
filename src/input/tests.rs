@@ -524,3 +524,105 @@ fn power_menu_is_modal_and_only_a_lift_on_the_pressed_row_chooses() {
         assert!(input.overlays.power.is_none());
     }
 }
+
+/// A field of Settings has the focus.
+fn typing(t: Instant) -> ShellState {
+    let mut input = ShellState::new(false);
+    input.height_dp = 850.;
+    input.handle_top = 0.96;
+    input.handle_x = [0.35, 0.65];
+    input.show_settings(t);
+    input.wm.lift.animate(t + Duration::from_secs(2));
+    input.editing = true;
+    input
+}
+
+#[test]
+fn a_still_finger_on_the_handle_asks_for_the_keyboard_once() {
+    use crate::osk::Request;
+    let t = Instant::now();
+    let mut input = typing(t);
+    let slot = Some(0).into();
+    input.touch(Touch::Down(slot, [0.5, 0.98]), 0, t);
+    assert_eq!(input.hold_wait(t), Some(Duration::from_millis(450)));
+    let held = t + Duration::from_millis(449);
+    input.poll_handle(held);
+    assert_eq!(input.keyboard_request, None);
+    input.poll_handle(held + Duration::from_millis(1));
+    assert_eq!(input.keyboard_request.take(), Some(Request::Toggle));
+    assert_eq!(input.hold_wait(held), None);
+    // The same finger can no longer go home.
+    let end = t + Duration::from_millis(700);
+    input.touch(Touch::Motion(slot, [0.5, 0.4]), 600_000, end);
+    input.touch(Touch::Up(slot), 700_000, end);
+    input.poll_handle(end);
+    input.wm.lift.animate(end + Duration::from_secs(1));
+    assert!(input.settings_active());
+    assert_eq!((input.wm.lift.progress, input.keyboard_request), (0., None));
+}
+
+#[test]
+fn a_short_press_or_a_swipe_from_the_handle_leaves_the_keyboard_alone() {
+    for swipe in [true, false] {
+        let t = Instant::now();
+        let mut input = typing(t);
+        let slot = Some(0).into();
+        input.touch(Touch::Down(slot, [0.5, 0.98]), 0, t);
+        let next = t + Duration::from_millis(200);
+        if swipe {
+            input.touch(Touch::Motion(slot, [0.5, 0.7]), 200_000, next);
+        } else {
+            input.touch(Touch::Up(slot), 200_000, next);
+        }
+        input.poll_handle(t + Duration::from_millis(500));
+        assert_eq!(input.keyboard_request, None);
+        assert_eq!(input.wm.lift.progress > 0., swipe);
+        assert_eq!(input.hold_wait(t).is_some(), swipe);
+    }
+}
+
+#[test]
+fn a_held_handle_searches_the_drawer_and_does_nothing_at_home() {
+    for drawer in [true, false] {
+        let t = Instant::now();
+        let mut input = typing(t);
+        input.editing = false;
+        if drawer {
+            input.drawer.open(t);
+            input.drawer.tick(t + Duration::from_secs(1));
+        }
+        input.touch(Touch::Down(Some(0).into(), [0.5, 0.98]), 0, t);
+        input.router.events.clear();
+        input.poll_handle(t + Duration::from_millis(500));
+        assert_eq!(input.keyboard_request, None);
+        assert_eq!(
+            matches!(input.router.events.as_slice(), [ShellEvent::Search]),
+            drawer
+        );
+        // Lifting the finger is not a swipe.
+        input.touch(Touch::Up(Some(0).into()), 600_000, t);
+        input.drawer.tick(t + Duration::from_secs(2));
+        assert_eq!(input.drawer.position, if drawer { 1. } else { 0. });
+    }
+}
+
+#[test]
+fn escape_closes_the_keyboard_before_the_page_under_it() {
+    let t = Instant::now();
+    let mut input = typing(t);
+    input.editing = false;
+    input.keyboard_up = true;
+    let escape = 9u32.into();
+    input.forward_key(escape, KeyState::Pressed, 1);
+    assert!(input.router.events.is_empty());
+    assert_eq!(
+        input.keyboard_request.take(),
+        Some(crate::osk::Request::Dismiss)
+    );
+    input.keyboard_up = false;
+    input.forward_key(escape, KeyState::Pressed, 2);
+    assert!(matches!(
+        input.router.events.as_slice(),
+        [ShellEvent::SettingsBack]
+    ));
+}

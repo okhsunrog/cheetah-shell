@@ -785,6 +785,7 @@ dependencies = [
  "usbpd",
  "wayland-client",
  "wayland-protocols",
+ "wayland-protocols-misc",
  "wayland-protocols-wlr",
  "wgpu 31.0.1",
  "zbus",

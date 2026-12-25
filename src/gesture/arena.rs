@@ -19,10 +19,11 @@ pub enum Kind {
     Settings,
     Cover,
     Banner,
+    Keyboard,
 }
 
 impl Kind {
-    const ALL: [Self; 16] = [
+    const ALL: [Self; 17] = [
         Self::Tap,
         Self::Client,
         Self::Back,
@@ -39,6 +40,7 @@ impl Kind {
         Self::Settings,
         Self::Cover,
         Self::Banner,
+        Self::Keyboard,
     ];
     fn bit(self) -> u32 {
         1 << (self as u8)
@@ -61,6 +63,7 @@ impl Kind {
             Self::Settings => "settings",
             Self::Cover => "cover",
             Self::Banner => "banner",
+            Self::Keyboard => "keyboard",
         }
     }
 }
@@ -109,6 +112,13 @@ impl Arena {
         match self.phase {
             Phase::Claimed(k) | Phase::Completed(k) => Some(k),
             _ => None,
+        }
+    }
+    /// One more candidate for a contest that has just begun.
+    pub fn offer(&mut self, kind: Kind) {
+        if self.pending() {
+            self.offered |= kind.bit();
+            self.live |= kind.bit();
         }
     }
     pub fn reject(&mut self, kind: Kind) {

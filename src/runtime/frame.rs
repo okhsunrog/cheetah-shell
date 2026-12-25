@@ -165,7 +165,7 @@ impl Compositor {
         }
         #[cfg(feature = "phone")]
         {
-            self.shell.editing = self.output.native && self.bar.editing();
+            self.shell.editing = self.keyboard.is_some() && self.bar.editing();
         }
         let plan = self
             .shell

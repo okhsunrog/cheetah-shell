@@ -40,6 +40,7 @@ export component AppDrawer inherits Rectangle {
     callback search(string);
     callback launch(AppTile, length, length, length);
     callback turn(int);
+    public function focus-search() { input.focus(); }
     // The compositor lays frosted glass under the sheet.
     border-radius: 16px; clip: true;
     private property <length> margin: Theme.page-margin;

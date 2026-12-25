@@ -31,6 +31,9 @@ pub struct InputRouter {
     pub(super) pointer: [f64; 2],
     pub(super) contact: Option<Contact>,
     pub(super) arena: Arena,
+    /// When a still finger on the handle asks for the keyboard.
+    pub(super) handle_hold: Option<Instant>,
+    pub keyboard_holds: u64,
     pub events: Vec<ShellEvent>,
     pub client_events: Vec<ClientEvent>,
     pub access: Vec<crate::accessibility::Event>,

@@ -25,6 +25,7 @@ pub enum ShellEvent {
     SettingsBack,
     Tap([f64; 2], Layer, bool),
     Page(i32),
+    Search,
     Volume(i32),
     VolumeTo(u32),
     Mute,
@@ -124,6 +125,7 @@ pub mod diagnostics;
 mod playground;
 pub use playground::Playground;
 
+mod keyboard;
 mod recognition;
 mod record;
 mod release;
@@ -425,6 +427,7 @@ impl ShellState {
         };
         self.router.arena = Arena::for_contact(&contact);
         self.router.contact = Some(contact);
+        self.offer_keyboard(p, now);
     }
     fn press_pad(&mut self, key: crate::pin::Key) {
         // The chip's pause does not follow the clock of a slowed motion.
@@ -457,6 +460,11 @@ impl ShellState {
             Some(Contact::Banner(..) | Contact::Power(_) | Contact::Pad) => return,
             Some(Contact::Light { .. }) => {
                 self.light.slide(p[0]);
+            }
+            Some(Contact::HomeEdge { .. })
+                if self.router.arena.winner() == Some(Kind::Keyboard) =>
+            {
+                return;
             }
             Some(Contact::HomeEdge { start, shade }) => {
                 let sheet = if shade {
@@ -740,6 +748,8 @@ impl ShellState {
             self.cards.selected = None;
         } else if self.shade.engaged() {
             self.shade.close(now);
+        } else if self.keyboard_up {
+            self.keyboard_request = Some(crate::osk::Request::Dismiss);
         } else if self.drawer.engaged() {
             self.drawer.close(now);
         } else if self.settings_active() {
