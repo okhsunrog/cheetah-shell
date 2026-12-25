@@ -251,9 +251,18 @@ mod tests {
                     break;
                 }
             }
-            signal(path, "Unlock").await?;
-            signal("/org/freedesktop/login1/session/other", "Lock").await?;
+            let other = "/org/freedesktop/login1/session/other";
+            signal(other, "Lock").await?;
+            signal(other, "Unlock").await?;
             tokio::time::sleep(Duration::from_millis(50)).await;
+            // A slow bus may have delivered several of the first ones.
+            while let Ok(got) = receive.try_recv() {
+                assert!(matches!(got, Signal::Lock), "another session's");
+            }
+            signal(other, "Lock").await?;
+            signal(path, "Unlock").await?;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert!(matches!(receive.try_recv(), Ok(Signal::Unlock)));
             assert!(receive.try_recv().is_err());
             Ok::<_, anyhow::Error>(())
         };

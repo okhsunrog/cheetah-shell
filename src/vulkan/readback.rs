@@ -209,7 +209,7 @@ mod tests {
         use smithay::{
             backend::{
                 allocator::{
-                    Allocator,
+                    Allocator, Modifier,
                     dmabuf::AsDmabuf,
                     gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
                 },
@@ -228,7 +228,13 @@ mod tests {
         let mut allocator = GbmAllocator::new(gbm, GbmBufferFlags::RENDERING);
         let (w, h) = (1440, 3120);
         for code in [Fourcc::Xrgb8888, Fourcc::Abgr8888, Fourcc::Xrgb2101010] {
-            let formats = renderer.dev.rendered.iter().filter(|f| f.code == code);
+            // The display never gets ten bits compressed (kms::candidates).
+            let compressed = code != Fourcc::Xrgb2101010;
+            let formats = renderer
+                .dev
+                .rendered
+                .iter()
+                .filter(|f| f.code == code && (compressed || f.modifier == Modifier::Linear));
             let modifiers: Vec<_> = formats.map(|f| f.modifier).collect();
             let buffer = allocator.create_buffer(w, h, code, &modifiers)?;
             let mut screen = buffer.export()?;
