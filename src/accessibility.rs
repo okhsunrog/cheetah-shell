@@ -48,7 +48,7 @@ impl AccessKitHost for Host {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 struct View {
     cards: crate::recents::Overlay,
     panel: Panel,
@@ -61,6 +61,8 @@ struct View {
     settings: bool,
     locked: bool,
     power: Option<[crate::panel::Rect; 3]>,
+    /// Cards of notifications in the atlas and on the output.
+    notices: Vec<(crate::panel::Rect, crate::panel::Rect)>,
 }
 impl View {
     fn from_scene(frame: &crate::layout::ShellFrame) -> Self {
@@ -76,6 +78,10 @@ impl View {
             settings: frame.settings_active,
             locked: frame.cover.is_some() || (frame.immersive && frame.layers.power().is_none()),
             power: frame.layers.power().map(|(_, cells)| cells),
+            notices: frame
+                .notice_cards()
+                .map(|(src, dst, _)| (src, dst))
+                .collect(),
         }
     }
     // Slint draws into an atlas. Expose bounds in physical output coordinates.
@@ -107,6 +113,12 @@ impl View {
                     f64::from(p.indicators.loc.y),
                 )
             }
+        } else if let Some((src, dst)) = self
+            .notices
+            .iter()
+            .find(|(src, _)| src.contains((x as i32, y as i32)))
+        {
+            xy(dst.loc.x - src.loc.x, dst.loc.y - src.loc.y)
         } else if x >= f64::from(a.shade_x)
             && y >= f64::from(a.shade_y)
             && y < f64::from(a.shade_y + self.shade)
@@ -232,7 +244,7 @@ impl Accessibility {
         let shown = shell.shown();
         let mut view = if let Some(frame) = shown.as_ref().and_then(|s| s.shell.as_ref()) {
             View::from_scene(frame)
-        } else if let Some(old) = self.view {
+        } else if let Some(old) = self.view.clone() {
             View {
                 locked: true,
                 ..old
@@ -245,10 +257,10 @@ impl Accessibility {
         view.locked |= live.view().is_none()
             || matches!(live.scope(), crate::policy::Scope::Power(_)) != view.power.is_some();
         let panel = view.panel;
-        if !self.host.dirty.replace(false) && self.view == Some(view) {
+        if !self.host.dirty.replace(false) && self.view.as_ref() == Some(&view) {
             return;
         }
-        self.view = Some(view);
+        self.view = Some(view.clone());
         let bounds = Rect::new(
             0.,
             0.,

@@ -98,7 +98,12 @@ impl Catalog {
     }
 
     pub fn resolve(&self, reported: &str) -> Option<AppKey> {
-        let name = reported.strip_suffix(".desktop").unwrap_or(reported);
+        // The file name, or an ID that ends like one: org.telegram.desktop.
+        self.find(reported)
+            .or_else(|| self.find(reported.strip_suffix(".desktop")?))
+    }
+
+    fn find(&self, name: &str) -> Option<AppKey> {
         if name.is_empty() || name.eq_ignore_ascii_case(SETTINGS_ID) || name.contains('/') {
             return None;
         }
@@ -165,6 +170,18 @@ mod tests {
         assert_eq!(back.resolve("b"), Some(AppKey(1)));
         assert_eq!((back[1].name.as_str(), back.len()), ("B", 4));
         assert!(back.replaced(vec![app("a")]).unwrap().has(AppKey(0)));
+    }
+
+    #[test]
+    fn an_id_may_end_like_a_file_name() {
+        let mut c = Catalog::default();
+        c.insert(AppKey(1), "org.telegram.desktop", None);
+        c.insert(AppKey(2), "org.example.Mail", None);
+        for name in ["org.telegram.desktop", "org.telegram.desktop.desktop"] {
+            assert_eq!(c.resolve(name), Some(AppKey(1)));
+        }
+        assert_eq!(c.resolve("org.example.Mail.desktop"), Some(AppKey(2)));
+        assert_eq!(c.resolve("org.telegram"), None);
     }
 
     #[test]

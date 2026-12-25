@@ -582,7 +582,7 @@ fn a_pending_or_rejected_banner_cannot_steal_touch() {
     f.map_fullscreen();
     let first = f.submit();
     assert!(f.server.frames.borrow_mut().complete(first));
-    f.input.notices.banner = Some(crate::notifications::NoticeId(42));
+    f.input.notices.banner = Some((crate::notifications::NoticeId(42), Default::default()));
     let pending = f.submit();
     let slot = Some(0).into();
     let point = [0.5, 0.10];
@@ -606,7 +606,7 @@ fn a_pending_or_rejected_banner_cannot_steal_touch() {
     ));
     f.input.router.events.clear();
     // Do not click either the replacement banner or the client behind it.
-    f.input.notices.banner = Some(crate::notifications::NoticeId(43));
+    f.input.notices.banner = Some((crate::notifications::NoticeId(43), Default::default()));
     let _next = f.submit();
     f.send(5, Touch::Down(slot, point));
     f.send(6, Touch::Up(slot));

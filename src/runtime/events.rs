@@ -29,7 +29,7 @@ impl Compositor {
         self.events.dispatch(timeout, &mut self.shell)?;
         self.after_dispatch()
     }
-    fn next_timeout(&self, now: Instant) -> Option<Duration> {
+    fn next_timeout(&mut self, now: Instant) -> Option<Duration> {
         [
             self.sleep
                 .timeout(now, self.session.power_requested.is_some()),
@@ -75,6 +75,10 @@ impl Compositor {
                 .flatten(),
             self.notices.timeout(),
             self.media.timeout(now),
+            self.shell.light_up.then_some(Duration::ZERO),
+            self.shell
+                .glance_end(now)
+                .map(|t| t.saturating_duration_since(now)),
             self.shell
                 .router
                 .volume_key
@@ -203,11 +207,16 @@ impl Compositor {
         }
     }
     fn update_power(&mut self) {
-        use crate::power_menu::Choice;
+        use crate::{power_menu::Choice, state::Switch};
         let now = Instant::now();
         self.shell.poll_power_key(now);
         let rest = self.rest(now);
         let power = std::mem::take(&mut self.shell.router.power_toggle);
+        let stays = power && self.shell.stay();
+        if stays {
+            self.scheduler.request(Reason::Shell);
+        }
+        let power = power && !stays;
         // Only the phone's own session sleeps, restarts or powers off. A
         // nested shell closes the menu and leaves its host alone.
         let choice = self.session.power_requested.take();
@@ -256,7 +265,23 @@ impl Compositor {
             self.bar.invalidate_sprites();
             self.scheduler.request(Reason::Shell);
         }
-        if toggle {
+        // A notification lights the cover, and then it goes dark again.
+        let lit = std::mem::take(&mut self.shell.light_up)
+            && self.shell.dark()
+            && !toggle
+            && !self.server.lock.held()
+            && self.sleep.idle();
+        let over = self.shell.glance_end(now).is_some_and(|t| now >= t);
+        let why = if rest {
+            Some(Switch::Timeout)
+        } else if toggle {
+            Some(Switch::Key)
+        } else if lit {
+            Some(Switch::Notice)
+        } else {
+            over.then_some(Switch::GlanceOver)
+        };
+        if let Some(why) = why {
             if !self.shell.dark() && !self.server.lock.held() {
                 self.leave_desktop();
             }
@@ -268,11 +293,7 @@ impl Compositor {
             self.server.layout.cancel_wait();
             self.backend.toggle_power();
             self.frames.borrow_mut().invalidate();
-            if rest {
-                self.shell.time_out(crate::idle::boot_time());
-            } else {
-                self.shell.toggle_screen_power();
-            }
+            self.shell.switch(why, now, crate::idle::boot_time());
             // The panel came back because sleep failed: show the reason
             // where it was asked for.
             if self.sleep.failed() && !self.shell.dark() && !self.server.lock.held() {
@@ -381,6 +402,15 @@ impl Compositor {
             self.shell.router.back.tick(now);
             self.shell.drawer.tick_on_output(now, self.bar.atlas.ph);
             self.shell.shade.tick_on_output(now, self.bar.atlas.ph);
+            if let Some(id) = self.shell.list.tick(now) {
+                let action = crate::notifications::Action::Dismiss(id);
+                self.shell
+                    .notice_actions
+                    .push(crate::notifications::Request::At(
+                        self.shell.notices.revision,
+                        action,
+                    ));
+            }
         }
         if !self.shell.drawer.engaged() {
             self.bar.leave_drawer();

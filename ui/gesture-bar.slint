@@ -1,5 +1,5 @@
-import {Cover, VolumePanel, NoticeCard, PowerButton, SystemUi} from "system.slint";
-export {Notice, PadView, PadTitle, PadNote, SystemUi} from "system.slint";
+import {Cover, VolumePanel, NoticeCard, NoticeLine, NoticeRuler, PowerButton, SystemUi} from "system.slint";
+export {Notice, NoticeAction, CoverApp, PadView, PadTitle, PadNote, SystemUi} from "system.slint";
 import {AppDrawer, AppButton, ShadePage, AppTile} from "pages.slint";
 import {SettingsPage, Preferences} from "settings.slint";
 import {CardControls, Header, CardAction} from "recents.slint";
@@ -46,7 +46,7 @@ export component GestureBar inherits Window {
     in property <int> torch: -1;
     callback toggle-torch();
     in property <string> stacked-clock;
-    if !root.side-status && SystemUi.notices.length > 0 : Image {
+    if !root.side-status && SystemUi.notice-count > 0 : Image {
         x: 56px; y: 8px; width: 16px; height: 16px;
         source: @image-url("icons/material/social_notifications.svg"); colorize: #e7f8f3;
     }
@@ -272,6 +272,24 @@ export component GestureBar inherits Window {
         x: max(root.page-w,240px) + 70px; y: 298px; width: min(root.page-w - 24px, 396px); height: 98px;
         item: SystemUi.banner; floating: true;
     }
+    // The cards of the shade, in a strip of their own beside Settings.
+    Rectangle {
+        x: root.page-w; y: root.shade-y + root.page-h; width: shade.notices-width; height: root.page-h;
+        accessible-role: list; accessible-label: @tr("Notifications");
+        for card in SystemUi.cards : Rectangle {
+            x: 0; y: card.top * 1px; width: parent.width; height: card.height * 1px;
+            if card.hidden == 0 : NoticeCard { width: 100%; height: 100%; item: card; }
+            if card.hidden > 0 : NoticeLine { width: 100%; height: 100%; item: card; }
+        }
+    }
+    in property <string> ruler-title;
+    in property <string> ruler-body;
+    in property <length> ruler-width;
+    out property <length> title-line: ruler.title-line;
+    out property <length> title-height: ruler.title-height;
+    out property <length> body-lines: ruler.body-lines;
+    out property <length> body-height: ruler.body-height;
+    ruler := NoticeRuler { visible: false; title: root.ruler-title; body: root.ruler-body; room: root.ruler-width; }
     if SystemUi.covered : Cover {
         x: root.shade-x; y: root.shade-y; width: root.page-w; height: root.page-h;
         clock: root.clock; date: root.date;
@@ -281,6 +299,9 @@ export component GestureBar inherits Window {
     out property <length> media-y: shade.media-y;
     out property <length> media-width: shade.media-width;
     out property <length> media-height: shade.media-height;
+    out property <length> notices-x: shade.notices-x;
+    out property <length> notices-y: shade.notices-y;
+    out property <length> notices-width: shade.notices-width;
     shade := ShadePage {
         visible: !SystemUi.covered;
         settings => { Preferences.show(); }

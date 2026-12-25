@@ -53,21 +53,17 @@ impl Stack {
     pub fn sample(s: &ShellState, app: Rect, work: Rect, scale: f64) -> Self {
         let px = |dp: f64| (dp * scale).round() as i32;
         let mut stack = Self::default();
-        let banner = s.notices.banner.filter(|_| !s.covered()).map(|id| {
+        let banner = s.notices.banner.filter(|_| !s.covered());
+        let banner = banner.map(|(id, revision)| {
             let w = px((s.light.width - 24.).clamp(1., 396.));
+            let [dx, dy] = s.banner_pull();
             let bounds = rect(
-                app.loc.x + (app.size.w - w) / 2,
-                app.loc.y + px(8.),
+                app.loc.x + (app.size.w - w) / 2 + px(dx),
+                app.loc.y + px(8. + dy),
                 w,
                 px(98.),
             );
-            (
-                Banner {
-                    id,
-                    revision: s.notices.revision,
-                },
-                bounds,
-            )
+            (Banner { id, revision }, bounds)
         });
         if let Some((id, bounds)) = banner {
             stack.0.push(Layer::Banner(id, bounds));

@@ -283,7 +283,9 @@ impl Compositor {
         let notices = notifications::Hub::new(
             &handle,
             &services,
-            native || (!playground && std::env::var_os("CHEETAH_NOTIFICATIONS").is_some()),
+            native
+                || ((!playground || test_mode)
+                    && std::env::var_os("CHEETAH_NOTIFICATIONS").is_some()),
         )?;
         // Another session leaves the players of its computer alone.
         let media = if native || std::env::var_os("CHEETAH_MEDIA").is_some() {

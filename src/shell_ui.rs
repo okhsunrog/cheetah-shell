@@ -12,8 +12,10 @@ use crate::{input::Layer, lifecycle::Catalog, panel::Panel, settings::Toggle, st
 use i_slint_core::window::WindowInner;
 mod icons;
 mod media;
+mod notices;
 mod painter;
 mod tiles;
+pub use icons::decode as load_image;
 pub use painter::Painter;
 use tiles::{Tile, Tiles};
 /// Physical boundaries in the Settings page. Only the middle slice
@@ -70,6 +72,8 @@ pub struct Atlas {
     pub settings_y: i32,
     pub settings_open: bool,
     pub list: SettingsViewport,
+    /// The size of the strip with the cards of the notifications.
+    pub cards: (i32, i32),
 }
 impl Atlas {
     pub fn new(p: &Panel) -> Self {
@@ -92,7 +96,12 @@ impl Atlas {
             settings_y: 0,
             settings_open: false,
             list: SettingsViewport::default(),
+            cards: (0, 0),
         }
+    }
+    /// Where the cards are painted: beside Settings.
+    pub fn strip(&self) -> crate::panel::Rect {
+        crate::panel::rect(self.pw, self.height, self.cards.0, self.cards.1)
     }
     pub fn overscan(&self) -> i32 {
         if !self.settings_open {
@@ -156,7 +165,8 @@ impl Atlas {
 }
 pub enum Action {
     Notification(crate::notifications::Action),
-    ToggleQuiet,
+    ToggleNotices(crate::notifications::Setting),
+    ToggleNotice(crate::notifications::list::Spot),
     Card(crate::wm::TaskId, CardAction),
     Settings,
     LeaveSettings,
@@ -288,7 +298,7 @@ pub fn render_bar(
     }
     let sys = bar.global::<SystemUi>();
     let queue = actions.clone();
-    use crate::notifications::{Action as NoticeAction, NoticeId};
+    use crate::notifications::{Action as NoticeAction, NoticeId, Setting, list::Spot};
     sys.on_invoke_notice(move |id, key| {
         queue
             .borrow_mut()
@@ -311,8 +321,13 @@ pub fn render_bar(
             .borrow_mut()
             .push(Action::Notification(NoticeAction::Clear))
     });
-    let queue = actions.clone();
-    sys.on_toggle_quiet(move || queue.borrow_mut().push(Action::ToggleQuiet));
+    let toggle = |setting| {
+        let queue = actions.clone();
+        move || queue.borrow_mut().push(Action::ToggleNotices(setting))
+    };
+    sys.on_toggle_quiet(toggle(Setting::Quiet));
+    sys.on_toggle_wake_notices(toggle(Setting::Wake));
+    sys.on_toggle_cover_names(toggle(Setting::Names));
     let queue = actions.clone();
     sys.on_power_choice(move |row| {
         if let Some(choice) = crate::power_menu::Choice::ALL.get(row as usize) {
@@ -328,6 +343,16 @@ pub fn render_bar(
             MediaKey::Next => Command::Next,
         };
         queue.borrow_mut().push(Action::Media(command));
+    });
+    let queue = actions.clone();
+    sys.on_expand_notice(move |id| {
+        let spot = Spot::Expand(NoticeId(id as u32));
+        queue.borrow_mut().push(Action::ToggleNotice(spot))
+    });
+    let queue = actions.clone();
+    sys.on_spread_notices(move |group| {
+        let spot = Spot::More(group.to_string());
+        queue.borrow_mut().push(Action::ToggleNotice(spot))
     });
     on!(on_expand() => Action::Expand);
     on!(on_card_action(task, action) => Action::Card(crate::wm::TaskId(task), action));
@@ -369,6 +394,7 @@ pub fn render_bar(
     let window: Rc<dyn WindowAdapter> = adapter.clone();
     let access = crate::accessibility::Accessibility::new(Rc::downgrade(&window), handle)?;
     let apps = Rc::new(Catalog::load());
+    let notices = notices::Notices::new(&sys);
     let mut ui = ShellUi {
         headers: Vec::new(),
         revision: 0,
@@ -401,6 +427,7 @@ pub fn render_bar(
             })
             .unwrap_or_default(),
         recent: Vec::new(),
+        notices,
     };
     ui.sort_apps();
     ui.configure();
@@ -426,6 +453,7 @@ pub struct ShellUi {
     icons: icons::Icons,
     pub pins: Vec<String>,
     recent: Vec<usize>,
+    notices: notices::Notices,
     adapter: Rc<Adapter>,
     fields: Option<FieldPage>,
     pub bar: GestureBar,
@@ -468,6 +496,7 @@ impl ShellUi {
         apply_status(&self.bar, &self.status, self.locale);
         self.bar.set_settings_error(SettingsError::None);
         self.headers.clear();
+        self.notices.refresh();
         self.sort_apps();
         self.update_rows();
         self.update_page(0);
@@ -538,9 +567,10 @@ impl ShellUi {
     fn configure(&mut self) {
         let a = self.atlas;
         let logical = |n: i32| (n as f64 / a.scale) as f32;
+        // With room for the strip of cards, however long it gets.
         self.adapter.size.set(PhysicalSize::new(
-            a.width as _,
-            (a.height + a.settings_height()) as _,
+            a.width.max(2 * a.pw) as _,
+            (a.height + a.with_settings(true).settings_height()) as _,
         ));
         self.adapter
             .window
@@ -612,6 +642,7 @@ impl ShellUi {
         self.headers.clear();
         self.update_rows();
         self.update_page(self.bar.get_page());
+        self.notices.refresh();
         self.tiles.invalidate(&[Tile::Sprites, Tile::Drawer]);
         true
     }
@@ -743,12 +774,12 @@ impl ShellUi {
         self.tiles
             .invalidate(&[Tile::Sprites, Tile::Drawer, Tile::Shade]);
     }
+    /// The tiles of the shade, and the icons of the status bar that go with them.
+    pub fn invalidate_shade(&mut self) {
+        self.tiles.invalidate(&[Tile::Status, Tile::Shade]);
+    }
     pub fn invalidate_sprites(&mut self) {
         self.tiles.invalidate(&[Tile::Sprites]);
-    }
-    pub fn invalidate_notices(&mut self) {
-        self.tiles
-            .invalidate(&[Tile::Status, Tile::Shade, Tile::Sprites]);
     }
     /// Whether the texture of Settings shows what Slint would paint now. False
     /// if that is not known.
@@ -766,6 +797,7 @@ impl ShellUi {
             prefs.get_header_height(),
             prefs.get_bottom_inset(),
         );
+        a.cards = self.atlas.cards;
         let old = self.atlas;
         if old == a {
             return;
@@ -776,7 +808,7 @@ impl ShellUi {
             self.tiles.resize(a);
         }
         if !a.settings_open {
-            self.tiles.release_settings();
+            self.tiles.release(Tile::Settings);
             self.list_inset = 0;
         } else {
             self.invalidate_settings();

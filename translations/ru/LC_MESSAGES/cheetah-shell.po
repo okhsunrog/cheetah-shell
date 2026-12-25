@@ -652,9 +652,6 @@ msgstr "Очистить"
 msgid "Do not disturb"
 msgstr "Не беспокоить"
 
-msgid "Show banners"
-msgstr "Показывать баннеры"
-
 msgid "Variable"
 msgstr "Переменное"
 
@@ -1057,8 +1054,8 @@ msgstr "Сменить PIN"
 msgid "After five wrong PINs you have to wait, each time longer. A security chip does the counting, a restart does not end it."
 msgstr "После пяти неверных PIN придётся ждать, каждый раз дольше. Попытки считает чип безопасности, перезагрузка ожидание не прерывает."
 
-msgid "Banners hidden"
-msgstr "Баннеры скрыты"
+msgid "Critical only"
+msgstr "Только важные"
 
 msgid "Flashlight"
 msgstr "Фонарик"
@@ -1070,6 +1067,42 @@ msgstr "Вкл."
 msgctxt "tile"
 msgid "Off"
 msgstr "Выкл."
+
+msgid "Lock screen, do not disturb"
+msgstr "Экран блокировки, «Не беспокоить»"
+
+msgid "Only critical ones ring and show up"
+msgstr "Слышны и видны только важные"
+
+msgid "Lock screen"
+msgstr "Экран блокировки"
+
+msgid "Light up"
+msgstr "Включать экран"
+
+msgid "For a few seconds, not in a pocket"
+msgstr "На несколько секунд, но не в кармане"
+
+msgid "Application names"
+msgstr "Названия приложений"
+
+msgid "Without the text of a message"
+msgstr "Без текста сообщений"
+
+msgid "Only the number of notifications"
+msgstr "Только количество уведомлений"
+
+msgid "{} more"
+msgstr "Ещё {}"
+
+msgid "Show less"
+msgstr "Свернуть"
+
+msgid "Show more"
+msgstr "Показать полностью"
+
+msgid "Close"
+msgstr "Закрыть"
 
 msgid "Never"
 msgstr "Никогда"

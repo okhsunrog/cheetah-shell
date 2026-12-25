@@ -86,7 +86,7 @@ impl Session {
         let bluetooth = self.bluetooth.update(ui, visible);
         settings_dirty |= bluetooth.page;
         if bluetooth.shade {
-            ui.invalidate_notices();
+            ui.invalidate_shade();
         }
         if dirty {
             ui.invalidate_chrome();

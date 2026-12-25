@@ -18,6 +18,18 @@ enum Screen {
     Blank { require_swipe: bool },
 }
 
+/// Why the panel goes on or off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Switch {
+    /// Also for sleep, and for a display that comes back because it failed.
+    Key,
+    Timeout,
+    Notice,
+    GlanceOver,
+}
+
+/// How long a notification lights the cover.
+const GLANCE: Duration = Duration::from_secs(6);
 /// Where the shell has text fields.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FieldPage {
@@ -70,6 +82,14 @@ pub struct ShellState {
     pub pull: f64,
     pub overlays: crate::system::Overlays,
     pub notices: crate::notifications::Model,
+    /// A notification asks for a glance at the cover.
+    pub light_up: bool,
+    /// One arrived while the cover was lit. It gets the cover's whole time.
+    pub noticed: bool,
+    /// Until when the cover of a blank display is lit for a notification. The
+    /// session stays as closed as the dark display has left it.
+    glance: Option<Instant>,
+    pub list: crate::notifications::list::List,
     pub notice_actions: Vec<crate::notifications::Request>,
     pub media: crate::media::Model,
     pub media_orders: Vec<crate::media::Order>,
@@ -123,6 +143,10 @@ impl ShellState {
             pull: 0.,
             overlays: Default::default(),
             notices: Default::default(),
+            light_up: false,
+            noticed: false,
+            glance: None,
+            list: Default::default(),
             notice_actions: vec![],
             media: Default::default(),
             media_orders: vec![],
@@ -170,7 +194,7 @@ impl ShellState {
         ];
     }
     pub fn dark(&self) -> bool {
-        matches!(self.screen, Screen::Blank { .. })
+        matches!(self.screen, Screen::Blank { .. }) && self.glance.is_none()
     }
 
     /// Nothing of the session may be seen or touched.
@@ -181,7 +205,8 @@ impl ShellState {
                 | Screen::Blank {
                     require_swipe: true
                 }
-        ) || (self.screen == Screen::Workspace && self.pin.changing())
+        ) || self.glance.is_some()
+            || (self.screen == Screen::Workspace && self.pin.changing())
     }
 
     /// Whether a card with the media player is on the screen: on the shade, or
@@ -194,6 +219,7 @@ impl ShellState {
 
     /// The swipe. With a PIN it only brings the keys.
     pub fn uncover(&mut self) {
+        self.stay();
         if self.screen != Screen::Cover || self.lock.held() {
         } else if self.pin.required() {
             self.pin.show();
@@ -259,13 +285,39 @@ impl ShellState {
         Some(self.returns_until?.saturating_sub(now))
     }
 
+    /// How long the display stays lit by itself. `seconds` is the setting. A
+    /// glance has its own end.
+    pub fn display_limit(&self, seconds: i32) -> Option<Duration> {
+        if self.dark() || self.glancing() {
+            return None;
+        }
+        crate::idle::limit(seconds, self.at_cover())
+    }
+
     /// Whether the display shows a cover or a locker instead of the session.
     /// A PIN that is being changed is work in Settings.
     pub fn at_cover(&self) -> bool {
         self.screen == Screen::Cover || self.lock.held()
     }
 
+    /// The panel goes on or off, and `dark` with it.
+    pub fn switch(&mut self, why: Switch, now: Instant, boot: Duration) {
+        let dark = self.dark();
+        match why {
+            Switch::Key => self.toggle_screen_power(),
+            Switch::Timeout => self.time_out(boot),
+            Switch::Notice => self.glance(now),
+            Switch::GlanceOver => self.end_glance(),
+        }
+        debug_assert_ne!(dark, self.dark(), "{why:?}");
+    }
+
     pub fn toggle_screen_power(&mut self) {
+        // The menu can ask for sleep during a glance. The session keeps the
+        // time that it has left to come back.
+        if self.glancing() {
+            return self.end_glance();
+        }
         self.returns_until = None;
         self.dimmed = false;
         self.pin.close();
@@ -285,13 +337,60 @@ impl ShellState {
         self.overlays = Default::default();
     }
 
+    /// Lights the cover of the dark display for a moment.
+    pub fn glance(&mut self, now: Instant) {
+        if self.dark() {
+            self.pin.close();
+            self.pin.refresh();
+            self.overlays = Default::default();
+            self.glance = Some(now + GLANCE);
+        }
+    }
+
+    pub fn glancing(&self) -> bool {
+        self.glance.is_some()
+    }
+
+    /// Another notification while the cover is lit.
+    pub fn prolong_cover(&mut self) {
+        if self.glancing() {
+            self.glance = Some(Instant::now() + GLANCE);
+        } else {
+            self.noticed |= self.at_cover();
+        }
+    }
+
+    /// When the display goes dark again. A finger on it and an open menu hold it.
+    pub fn glance_end(&mut self, now: Instant) -> Option<Instant> {
+        if self.router.touching() || self.overlays.power.is_some() {
+            self.glance = self.glance.map(|_| now + GLANCE);
+        }
+        self.glance
+    }
+
+    pub fn end_glance(&mut self) {
+        self.glance = None;
+        self.overlays = Default::default();
+    }
+
+    /// The power key during a glance, or a swipe, does what it would have done
+    /// in the dark, only that the display is on already.
+    pub fn stay(&mut self) -> bool {
+        let glanced = self.glance.take().is_some();
+        if glanced {
+            self.toggle_screen_power();
+        }
+        glanced
+    }
+
     pub fn animating(&self, ui: &crate::shell_ui::ShellUi) -> bool {
         !self.lock.held()
             && ((self.motion_running()
                 && (self.router.back.animating()
                     || self.wm.lift.animating()
                     || self.drawer.animating()
-                    || self.shade.animating()))
+                    || self.shade.animating()
+                    || self.list.animating()))
                 || (self.settings_active() && ui.animating())
                 || self
                     .opening
@@ -336,5 +435,211 @@ impl ShellState {
     }
     pub fn volume_top(&self) -> f64 {
         ((self.height_dp - 166.) / 2.).max(0.)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::strategy::Strategy;
+
+    #[test]
+    fn a_glance_opens_nothing_and_goes_dark_by_itself() {
+        let now = Instant::now();
+        for wake_screen in [true, false] {
+            let mut s = ShellState::new(wake_screen);
+            s.toggle_screen_power();
+            assert!(s.dark());
+            s.glance(now);
+            assert!(s.covered() && !s.dark() && s.policy().view().is_none());
+            assert!(!s.policy().accepts_notices() && !s.policy().accepts_layers());
+            assert_eq!(s.glance_end(now), Some(now + GLANCE));
+            s.end_glance();
+            assert!(s.dark() && s.covered());
+            s.toggle_screen_power();
+            assert_eq!(s.covered(), wake_screen);
+        }
+    }
+
+    #[test]
+    fn the_power_key_keeps_a_glance_and_a_lit_display_has_none() {
+        let now = Instant::now();
+        for wake_screen in [true, false] {
+            let mut s = ShellState::new(wake_screen);
+            s.glance(now);
+            assert_eq!(s.glance_end(now), None);
+            s.toggle_screen_power();
+            s.glance(now);
+            assert!(s.stay() && !s.stay());
+            assert!(!s.dark());
+            assert_eq!(s.covered(), wake_screen);
+            assert_eq!(s.glance_end(now), None);
+        }
+    }
+
+    #[test]
+    fn a_session_is_as_open_after_a_glance_as_before() {
+        let now = Instant::now();
+        let mut s = ShellState::new(true);
+        s.toggle_screen_power();
+        s.open();
+        s.glance(now);
+        assert!(s.covered());
+        // logind closes it during the glance.
+        s.cover();
+        s.end_glance();
+        s.toggle_screen_power();
+        assert!(s.covered());
+        s.toggle_screen_power();
+        s.open();
+        s.glance(now);
+        s.end_glance();
+        s.toggle_screen_power();
+        assert!(!s.covered());
+        s.toggle_screen_power();
+        s.glance(now);
+        s.uncover();
+        assert!(!s.covered() && !s.dark(), "a swipe without a PIN");
+    }
+
+    /// A session with a PIN, which has been entered.
+    fn working() -> ShellState {
+        let mut s = ShellState::new(true);
+        s.pin = crate::pin::tests::with_pin(crate::pin::Known::On);
+        s.screen = Screen::Workspace;
+        s
+    }
+
+    #[test]
+    fn a_message_after_a_timeout_does_not_keep_the_session_open() {
+        const S: fn(u64) -> Duration = Duration::from_secs;
+        let now = Instant::now();
+        let boot = S(1000);
+        // Whether the time to come back runs out during the glance or after it.
+        for (ends, back, open) in [(3, 4, true), (3, 20, false), (11, 20, false)] {
+            let mut s = working();
+            s.switch(Switch::Timeout, now, boot);
+            assert!(s.dark() && !s.covered());
+            s.switch(Switch::Notice, now, boot + S(2));
+            assert!(s.covered() && s.policy().view().is_none());
+            s.close_late(boot + S(ends));
+            s.switch(Switch::GlanceOver, now, boot + S(ends));
+            s.close_late(boot + S(back));
+            s.switch(Switch::Key, now, boot + S(back));
+            assert_eq!(!s.covered(), open, "glance to {ends}, back at {back}");
+        }
+        // The key and the swipe during the glance ask as they would without it.
+        for (late, open) in [(3, true), (6, false)] {
+            for swipe in [true, false] {
+                let mut s = working();
+                s.switch(Switch::Timeout, now, boot);
+                s.switch(Switch::Notice, now, boot + S(2));
+                s.close_late(boot + S(late));
+                if swipe {
+                    s.uncover();
+                } else {
+                    s.stay();
+                }
+                assert!(!s.dark());
+                assert_eq!(!s.covered(), open, "{late} {swipe}");
+                assert_eq!(s.pin.open(), swipe && !open);
+            }
+        }
+    }
+
+    #[test]
+    fn sleep_from_the_menu_ends_a_glance_with_a_dark_display() {
+        let now = Instant::now();
+        let mut s = working();
+        s.switch(Switch::Key, now, Duration::ZERO);
+        s.switch(Switch::Notice, now, Duration::ZERO);
+        s.show_power_menu(now);
+        assert!(s.overlays.power.is_some());
+        s.switch(Switch::Key, now, Duration::ZERO);
+        assert!(s.dark() && s.covered() && s.overlays.power.is_none());
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Op {
+        Wait(u64),
+        Message,
+        Key,
+        Swipe,
+    }
+
+    proptest::proptest! {
+        /// The order of `Compositor::update_power`, with a panel that only
+        /// knows on and off.
+        #[test]
+        fn panel_and_session_agree_and_only_the_pin_opens(
+            ops in proptest::collection::vec(
+                proptest::prop_oneof![
+                    4 => (100..9000u64).prop_map(Op::Wait),
+                    3 => proptest::strategy::Just(Op::Message),
+                    1 => proptest::strategy::Just(Op::Key),
+                    1 => proptest::strategy::Just(Op::Swipe),
+                ],
+                1..60,
+            ),
+        ) {
+            let mut s = working();
+            let mut idle = crate::idle::Idle::default();
+            let (mut now, mut boot) = (Instant::now(), Duration::from_secs(50));
+            let mut lit = true;
+            // Until when the session may be open without the PIN.
+            let mut allowed = Some(Duration::MAX);
+            for op in ops {
+                let mut key = false;
+                match op {
+                    Op::Wait(ms) => {
+                        now += Duration::from_millis(ms);
+                        boot += Duration::from_millis(ms);
+                    }
+                    Op::Message if s.dark() => s.light_up = true,
+                    Op::Message => {
+                        if s.glancing() {
+                            s.glance = Some(now + GLANCE);
+                        } else {
+                            s.prolong_cover();
+                        }
+                    }
+                    Op::Key => key = true,
+                    Op::Swipe => s.uncover(),
+                }
+                s.close_late(boot);
+                if allowed.is_some_and(|until| boot >= until) {
+                    allowed = None;
+                }
+                let needed = std::mem::take(&mut s.noticed) || matches!(op, Op::Key | Op::Swipe);
+                let rest = idle.step(now, s.display_limit(15), needed) == crate::idle::Light::Dark;
+                let key = key && !s.stay();
+                let lights = std::mem::take(&mut s.light_up) && s.dark() && !key && !rest;
+                let over = s.glance_end(now).is_some_and(|t| now >= t);
+                let why = if rest {
+                    Some(Switch::Timeout)
+                } else if key {
+                    Some(Switch::Key)
+                } else if lights {
+                    Some(Switch::Notice)
+                } else {
+                    over.then_some(Switch::GlanceOver)
+                };
+                if let Some(why) = why {
+                    if why == Switch::Timeout && !s.covered() {
+                        allowed = Some(boot + crate::idle::RETURN);
+                    } else if why == Switch::Key && lit {
+                        allowed = None;
+                    }
+                    lit = !lit;
+                    s.switch(why, now, boot);
+                }
+                proptest::prop_assert_eq!(lit, !s.dark(), "{:?} {:?}", op, why);
+                if lit && !s.covered() {
+                    proptest::prop_assert!(allowed.is_some(), "{:?} {:?}", op, why);
+                    // Back in time: the session is open again as before.
+                    allowed = Some(Duration::MAX);
+                }
+            }
+        }
     }
 }
