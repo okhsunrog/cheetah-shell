@@ -85,7 +85,7 @@ PNG captures have the size of the panel mode in use, 1440×3120 or 1080×2340. M
 
 Open Settings from All Apps or the gear in the shade. It has a single card in recents. The icon can be pinned like any other launcher entry. Swipe in from a side or use the back arrow to return to the previous section. On the desktop, Escape also goes back.
 
-Wi-Fi lists nearby networks and saved connections through NetworkManager. Select a network and confirm to connect. New networks support open, WPA/WPA2 Personal and SAE connections. Sound controls mute, the volume of the default output and the default output selection. Display controls automatic rotation and landscape status bar placement. Device details are read-only. [Battery](docs/battery.md) shows live power and health data, selects a power profile and controls charging on Cheetah. Rows marked “In development” are placeholders.
+Wi-Fi lists nearby networks and saved connections through NetworkManager. Select a network and confirm to connect. New networks support open, WPA/WPA2 Personal and SAE connections. The page of the connected network has the phone's address and the link speed. A saved network can get a new password, which replaces the old one once the access point has taken it, and can be forgotten. Sound controls mute, the volume of the default output and the default output selection. Display controls automatic rotation and landscape status bar placement. Device details are read-only. [Battery](docs/battery.md) shows live power and health data, selects a power profile and controls charging on Cheetah. Rows marked “In development” are placeholders.
 
 The rotation tile and the Display page share a single preference. Turning
 off auto-rotate locks the angle of the displayed frame. The choice

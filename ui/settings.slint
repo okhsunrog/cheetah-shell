@@ -3,11 +3,12 @@ import { SystemUi } from "system.slint";
 import { Palette } from "std-widgets.slint";
 
 export enum NetworkState { connected, saved, open, psk, sae, other }
-export enum WifiNotice { none, scanning, missing, connecting, failed, unavailable }
+export enum WifiNotice { none, scanning, missing, connecting, failed, unavailable, password, refused, address, unchanged }
 export enum PinState { missing, off, on, unknown }
 export enum Language { system, english, russian }
 export struct NetworkRow {
     key: string, name: string, state: NetworkState, strength: int, connected: bool, password: bool, supported: bool,
+    known: bool, secured: bool, address: string, speed: int,
 }
 export struct OutputRow { key: string, name: string, active: bool, speakers: bool }
 export enum Section { main, wifi, password, sound, display, battery, charge, pd, cable, health, readings, about, language, colors, night, motion, security, timeout, sleep }
@@ -149,6 +150,10 @@ export global Preferences {
         self.notice == WifiNotice.missing ? @tr("Network no longer in range") :
         self.notice == WifiNotice.connecting ? @tr("Connecting…") :
         self.notice == WifiNotice.failed ? @tr("Could not connect. Check the password and network availability.") :
+        self.notice == WifiNotice.password ? @tr("The password is wrong.") :
+        self.notice == WifiNotice.refused ? @tr("The network does not let the phone in. The password may be wrong or the signal too weak.") :
+        self.notice == WifiNotice.address ? @tr("Connected, but the network gave no address. Restarting the router may help.") :
+        self.notice == WifiNotice.unchanged ? @tr("Could not change setting") :
         self.notice == WifiNotice.unavailable ? @tr("Could not list networks") : "";
     public pure function detail(net: NetworkRow) -> string {
         return @tr("{} · {}%", net.state == NetworkState.connected ? @tr("Connected") :
@@ -164,8 +169,11 @@ export global Preferences {
     in-out property <[PanelSize]> panel-sizes;
     in-out property <PanelSize> panel-size;
     in-out property <string> secret;
-    out property <bool> valid: !self.selected.password || self.secret != "";
-    changed section => { if self.section != Section.password { self.secret = ""; } }
+    // Another password for a network that is saved
+    in-out property <bool> renew;
+    out property <bool> asks: self.selected.password || self.renew;
+    out property <bool> valid: !self.asks || self.secret != "";
+    changed section => { if self.section != Section.password { self.secret = ""; self.renew = false; } }
     public pure function duration(seconds: int) -> string {
         return seconds == 0 ? @tr("Never") : seconds == 15 ? @tr("15 seconds") : seconds == 30 ? @tr("30 seconds") :
             seconds == 60 ? @tr("1 minute") : seconds == 120 ? @tr("2 minutes") : seconds == 300 ? @tr("5 minutes") :
@@ -182,6 +190,8 @@ export global Preferences {
     callback leave();
     callback scan();
     callback connect(string, string);
+    callback disconnect(string);
+    callback forget(string);
     callback set-volume(float);
     callback output(string);
 
@@ -645,7 +655,7 @@ export component SettingsPage inherits Rectangle {
                     visible: root.radio == 1;
                     title: net.name; subtitle: Preferences.detail(net); selected: net.connected;
                     glyph: @image-url("icons/material/notification_wifi.svg");
-                    interactive: !net.connected && net.supported && !Preferences.working;
+                    interactive: net.supported && !Preferences.working;
                     clicked => {
                         Preferences.selected = net;
                         Preferences.section = Section.password;
@@ -655,7 +665,12 @@ export component SettingsPage inherits Rectangle {
             if root.page == Section.password : VerticalLayout {
                 spacing: 12px;
                 Label { text: Preferences.detail(Preferences.selected); }
-                if Preferences.selected.password : Rectangle {
+                if Preferences.selected.connected : VerticalLayout {
+                    spacing: 4px;
+                    if Preferences.selected.address != "" : Fact { title: @tr("IP address"); value: Preferences.selected.address; }
+                    if Preferences.selected.speed > 0 : Fact { title: @tr("Link speed"); value: @tr("{} Mbit/s", Preferences.selected.speed); }
+                }
+                if Preferences.asks : Rectangle {
                     height: 58px; border-radius: 12px; background: #243940; clip: true;
                     border-color: pass.has-focus ? #ade9d9 : #50676d; border-width: 1px;
                     if pass.text == "" : Text { x: 16px; text: @tr("Network password"); color: #b3c7c7; }
@@ -667,11 +682,22 @@ export component SettingsPage inherits Rectangle {
                         accepted => { Preferences.join(); }
                     }
                 }
-                FilledButton {
+                if !Preferences.selected.connected || Preferences.renew : FilledButton {
                     text: @tr("Connect"); enabled: Preferences.valid;
                     clicked => { Preferences.join(); }
                 }
                 if !Preferences.valid : Text { text: @tr("Enter the network password"); color: #c3ded9; }
+                if Preferences.selected.connected && !Preferences.renew : TonalButton {
+                    text: @tr("Disconnect");
+                    clicked => { Preferences.disconnect(Preferences.selected.key); Preferences.section = Section.wifi; }
+                }
+                if Preferences.selected.known : VerticalLayout {
+                    spacing: 5px;
+                    if Preferences.selected.secured && !Preferences.renew : Row { title: @tr("New password"); subtitle: @tr("If it has changed on the router");
+                        clicked => { Preferences.renew = true; } }
+                    Row { title: @tr("Forget network"); subtitle: @tr("Deletes its password from the phone");
+                        clicked => { Preferences.forget(Preferences.selected.key); Preferences.section = Section.wifi; } }
+                }
             }
             if root.page == Section.sound : VerticalLayout {
                 spacing: 8px;

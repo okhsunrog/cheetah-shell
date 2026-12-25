@@ -161,6 +161,8 @@ pub enum Action {
     Language(Language),
     Scan,
     Connect(String, String),
+    Disconnect(String),
+    Forget(String),
     Search,
     Page(i32),
     Launch(AppTile, crate::launcher::Origin, crate::launcher::Intent),
@@ -338,6 +340,8 @@ pub fn render_bar(
     setting!(on_choose_language(language) => Action::Language(language));
     setting!(on_scan() => Action::Scan);
     setting!(on_connect(key,password) => Action::Connect(key.to_string(), password.to_string()));
+    setting!(on_disconnect(key) => Action::Disconnect(key.to_string()));
+    setting!(on_forget(key) => Action::Forget(key.to_string()));
     setting!(on_set_volume(v) => Action::Toggle(Toggle::SetVolume(v.round() as u32)));
     setting!(on_output(key) => Action::Toggle(Toggle::Output(key.to_string())));
     let window: Rc<dyn WindowAdapter> = adapter.clone();

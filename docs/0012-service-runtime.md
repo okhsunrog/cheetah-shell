@@ -112,7 +112,10 @@ the affected tiles dirty. SVGs are rasterized with a 192-pixel long edge.
 
 For Wi-Fi activation subscribe to the active connection's
 [StateChanged signal](https://networkmanager.pages.freedesktop.org/NetworkManager/NetworkManager/gdbus-org.freedesktop.NetworkManager.Connection.Active.html)
-before reading its state. Keep the 35-second timeout. The visible network
+before reading its state. The device's own StateChanged signal has the reason of a failure and comes
+before the connection gives up. The timeout of 75 seconds is longer than
+NetworkManager's own for the access point and the address, so its reason
+arrives. The visible network
 list has its own refresh interval. Telemetry on visible Battery pages still
 samples powerd once a second when available.
 

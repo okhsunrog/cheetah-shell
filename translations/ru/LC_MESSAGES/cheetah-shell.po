@@ -977,3 +977,36 @@ msgstr "Нет интернета"
 
 msgid "Wi-Fi connected, no internet"
 msgstr "Wi-Fi подключён, интернета нет"
+
+msgid "The password is wrong."
+msgstr "Пароль не подходит."
+
+msgid "The network does not let the phone in. The password may be wrong or the signal too weak."
+msgstr "Сеть не принимает телефон. Возможно, пароль неверный или сигнал слишком слабый."
+
+msgid "Connected, but the network gave no address. Restarting the router may help."
+msgstr "Сеть приняла телефон, но не выдала адрес. Может помочь перезапуск роутера."
+
+msgid "IP address"
+msgstr "IP-адрес"
+
+msgid "Link speed"
+msgstr "Скорость соединения"
+
+msgid "{} Mbit/s"
+msgstr "{} Мбит/с"
+
+msgid "Disconnect"
+msgstr "Отключиться"
+
+msgid "New password"
+msgstr "Новый пароль"
+
+msgid "If it has changed on the router"
+msgstr "Если его сменили на роутере"
+
+msgid "Forget network"
+msgstr "Забыть сеть"
+
+msgid "Deletes its password from the phone"
+msgstr "Пароль будет удалён с телефона"
