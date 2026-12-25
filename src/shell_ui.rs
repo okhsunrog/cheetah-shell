@@ -728,6 +728,16 @@ impl ShellUi {
         }
     }
 
+    /// The list of notifications on the shade, in dp of the page.
+    pub fn notice_area(&self) -> smithay::utils::Rectangle<f64, smithay::utils::Logical> {
+        let bar = &self.bar;
+        let dp = |x: f32, y: f32| (f64::from(x), f64::from(y));
+        smithay::utils::Rectangle::new(
+            dp(bar.get_notices_x(), bar.get_notices_y()).into(),
+            dp(bar.get_notices_width(), bar.get_notices_height()).into(),
+        )
+    }
+
     pub fn scroll_px(&self) -> i32 {
         (self.bar.global::<Preferences>().get_scroll_y() as f64 * self.atlas.scale).round() as i32
     }

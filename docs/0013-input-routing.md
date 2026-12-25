@@ -48,8 +48,9 @@ are still valid. A touch that only dismissed a popup has no such route.
 Cancelling never resumes the old client stream. The arrow retracts on
 the motion clock, using static atlas samples throughout.
 
-The notification list freezes its revision on press. A mutation before
-release invalidates that tap. The inbox checks again under its mutex
+A press on the notification list freezes its revision. A mutation before
+release invalidates that tap. The rest of the shade stays in place and does
+not care. The inbox checks again under its mutex
 before issuing a command. Replacing a notification while preserving its
 D-Bus ID still changes the revision. Buttons carry action keys rather
 than positions in the provider's action list.

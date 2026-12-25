@@ -25,7 +25,7 @@ pub(super) enum Target {
         position: f64,
     },
     Light,
-    Shade(f64, crate::notifications::Revision),
+    Shade(f64, Option<crate::notifications::Revision>),
     Card {
         hit: Option<crate::recents::CardHit>,
         modal: bool,
@@ -122,8 +122,10 @@ impl ShellState {
                         && (f.shade_position >= 0.99) == (self.shade.position >= 0.99)
                 })
         };
-        let shade_target =
-            || Target::Shade(shade, frame.map_or(self.notices.revision, |f| f.notices));
+        let shade_target = || {
+            let revision = frame.map_or(self.notices.revision, |f| f.notices);
+            Target::Shade(shade, self.on_notices(p).then_some(revision))
+        };
         let navigation = || {
             let card = frame.and_then(|f| f.card_at(p));
             let index = card.and_then(|id| self.wm.index(id));

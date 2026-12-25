@@ -55,6 +55,8 @@ pub struct ShellState {
     pub pull: f64,
     pub overlays: crate::system::Overlays,
     pub notices: crate::notifications::Model,
+    /// Where the shade has them, in dp of the page.
+    pub notice_area: smithay::utils::Rectangle<f64, smithay::utils::Logical>,
     pub notice_actions: Vec<crate::notifications::Request>,
     pub orientation: crate::panel::Rotation,
     pub rotation_mode: crate::display::RotationMode,
@@ -102,6 +104,7 @@ impl ShellState {
             pull: 0.,
             overlays: Default::default(),
             notices: Default::default(),
+            notice_area: Default::default(),
             notice_actions: vec![],
             orientation: crate::panel::Rotation::Upright,
             rotation_mode: Default::default(),

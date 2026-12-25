@@ -146,6 +146,11 @@ export component ShadePage inherits Rectangle {
     }
     property <int> page-index;
     property <bool> split: self.width >= 600px && self.height < 600px;
+    // Where the notifications are. The compositor treats their taps differently.
+    out property <length> notices-x: notice-area.x;
+    out property <length> notices-y: notice-area.y;
+    out property <length> notices-width: notice-area.width;
+    out property <length> notices-height: notice-area.height;
     notice-area := Rectangle {
         x: root.split ? parent.width / 2 + 8px : root.pad;
         // The brightness rail spans both columns. Its whole row owns input.

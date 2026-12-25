@@ -24,6 +24,12 @@ const LIMIT: usize = 64;
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct Revision(u64);
 
+impl Revision {
+    pub fn next(self) -> Self {
+        Self(self.0.wrapping_add(1))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NoticeId(pub u32);
 
@@ -111,7 +117,7 @@ struct Inbox {
 impl Inbox {
     fn remove(&mut self, id: u32, reason: u32) {
         if let Some(i) = self.entries.iter().position(|e| e.id == id) {
-            self.revision.0 = self.revision.0.wrapping_add(1);
+            self.revision = self.revision.next();
             self.entries.remove(i);
             if self.banner.is_some_and(|(b, _)| b == id) {
                 self.banner = None;
@@ -149,7 +155,7 @@ impl Inbox {
                 Instant::now() + Duration::from_secs(if entry.urgent { 8 } else { 5 }),
             ));
         }
-        self.revision.0 = self.revision.0.wrapping_add(1);
+        self.revision = self.revision.next();
         self.entries.insert(0, entry);
         self.dirty = true;
         id

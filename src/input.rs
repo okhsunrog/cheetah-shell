@@ -105,7 +105,8 @@ enum Contact {
     Shade {
         start: [f64; 2],
         open: bool,
-        revision: crate::notifications::Revision,
+        /// Of the list, for a press on it.
+        revision: Option<crate::notifications::Revision>,
     },
 }
 /// Locations are normalized to the whole, unrotated output, as in libinput.
@@ -267,6 +268,10 @@ impl ShellState {
             && !self.settings_active()
             && !self.drawer.engaged()
             && hit.iter().all(|v| (0. ..=1.).contains(v))
+    }
+    fn on_notices(&self, p: [f64; 2]) -> bool {
+        self.notice_area
+            .contains((p[0] * self.light.width, p[1] * self.height_dp))
     }
     fn on_handle(&self, p: [f64; 2]) -> bool {
         p[1] >= self.handle_top && (self.handle_x[0]..=self.handle_x[1]).contains(&p[0])

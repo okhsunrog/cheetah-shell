@@ -176,7 +176,9 @@ impl ShellState {
             Contact::Shade { open, revision, .. } => {
                 // A tap is synthesized at release. Never let Slint hit a newly
                 // inserted or reordered button at the original coordinates.
-                let action = if open && !moved && p[1] >= 0. && revision == self.notices.revision {
+                // The tiles above the list stay where they are.
+                let same = revision.is_none_or(|r| r == self.notices.revision);
+                let action = if open && !moved && p[1] >= 0. && same {
                     Action::Shell(ShellEvent::Tap(p, Layer::Shade, false))
                 } else {
                     Action::None
@@ -281,6 +283,38 @@ mod tests {
             Instant::now(),
         );
         assert!(matches!(result.action, Action::None));
+    }
+
+    /// A download can change its notification many times during a tap.
+    #[test]
+    fn a_change_of_the_list_drops_only_taps_on_the_list() {
+        let now = Instant::now();
+        let mut input = ShellState::new(false);
+        input.height_dp = 800.;
+        input.light.width = 400.;
+        input.notice_area = smithay::utils::Rectangle::new((20., 400.).into(), (360., 380.).into());
+        input.shade.open(now);
+        let now = now + Duration::from_secs(1);
+        input.shade.tick(now);
+        for (y, changed, works) in [
+            (0.3, true, true),
+            (0.6, false, true),
+            (0.6, true, false),
+            (0.49, true, true),
+        ] {
+            input.router.pointer = [0.5, y];
+            input.down([0.5, y], now);
+            if changed {
+                input.notices.revision = input.notices.revision.next();
+            }
+            input.up(now);
+            let tapped = input
+                .router
+                .events
+                .drain(..)
+                .any(|e| matches!(e, ShellEvent::Tap(_, Layer::Shade, _)));
+            assert_eq!(tapped, works, "{y} {changed}");
+        }
     }
 
     #[test]

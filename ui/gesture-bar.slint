@@ -266,7 +266,12 @@ export component GestureBar inherits Window {
         clock: root.clock; date: root.date;
         battery: root.capacity < 0 ? "" : root.charging ? @tr("Charging · {}%", root.capacity) : @tr("Battery · {}%", root.capacity);
     }
-    if !SystemUi.covered : ShadePage {
+    out property <length> notices-x: shade.notices-x;
+    out property <length> notices-y: shade.notices-y;
+    out property <length> notices-width: shade.notices-width;
+    out property <length> notices-height: shade.notices-height;
+    shade := ShadePage {
+        visible: !SystemUi.covered;
         settings => { Preferences.show(); }
         x:root.shade-x; y:root.shade-y; width:root.page-w; height:root.page-h;
         clock:root.clock; date:root.date; battery:root.capacity < 0 ? "" : root.charging ? @tr("Charging · {}%", root.capacity) : @tr("Battery · {}%", root.capacity);
