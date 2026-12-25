@@ -1,0 +1,17 @@
+// The applications for their page in Settings. src/applications.rs writes them.
+export struct ApplicationRow {
+    index: int, title: string, icon: image, has-icon: bool, initial: string, android: bool,
+    running: bool, hidden: bool, muted: bool, extended: bool,
+}
+export global AppsUi {
+    in property <[ApplicationRow]> applications;
+    in-out property <ApplicationRow> selected;
+    callback launch(int);
+    callback stop(int);
+    callback hide(int);
+    callback mute(int);
+    callback extend(int);
+    public pure function state-of(app: ApplicationRow) -> string {
+        return app.running ? @tr("Running") : app.muted ? @tr("No notifications from it") : app.hidden ? @tr("Hidden") : "";
+    }
+}

@@ -26,7 +26,7 @@ impl Catalog {
         Self::new(App::installed())
     }
 
-    pub(super) fn new(apps: Vec<App>) -> Self {
+    pub(crate) fn new(apps: Vec<App>) -> Self {
         Self::build(apps, HashSet::new())
     }
 

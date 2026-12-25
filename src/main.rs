@@ -1,5 +1,6 @@
 mod accessibility;
 mod android;
+mod applications;
 mod backend;
 mod battery;
 mod bluetooth;
@@ -8,6 +9,7 @@ mod burst;
 #[cfg_attr(not(feature = "phone"), allow(dead_code))]
 mod cadence;
 mod capture;
+mod dconf;
 mod display;
 #[cfg(feature = "phone")]
 mod dqe;
@@ -46,7 +48,9 @@ mod sleep;
 mod snapshot;
 mod state;
 mod status;
+mod storage;
 mod system;
+mod text_size;
 mod timeline;
 mod torch;
 #[cfg(feature = "phone")]
@@ -57,6 +61,7 @@ mod language;
 mod launcher;
 mod layout;
 mod layout_transaction;
+mod layouts;
 mod lifecycle;
 mod low_battery;
 mod runtime;

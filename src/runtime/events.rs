@@ -392,10 +392,11 @@ impl Compositor {
             self.session.forget_installed();
             self.scheduler.request(Reason::Shell);
         }
-        if let Some(rules) = updates.rules
-            && self.server.set_edge_apps(rules)
-        {
-            self.scheduler.request(Reason::Layout);
+        if let Some(rules) = updates.rules {
+            self.session.applications.extended = rules.clone();
+            if self.server.set_edge_apps(rules) {
+                self.scheduler.request(Reason::Layout);
+            }
         }
         let now = Instant::now();
         let animate = self.shell.take_step()

@@ -146,6 +146,7 @@ impl Session {
                         | Action::Card(_, CardAction::Menu | CardAction::Close)
                         | Action::Launch(..)
                         | Action::Bluetooth(_)
+                        | Action::CountStorage
                 )
             {
                 continue;
@@ -281,6 +282,12 @@ impl Session {
                         .change(&ui.bar.global::<crate::shell_ui::PowerUi>(), key, value)
                 }
                 Action::Toggle(kind) => self.controls.push(kind),
+                Action::Application(command) => {
+                    actions.extend(self.applications.act(command, ui, input, services));
+                }
+                Action::Layout(command) => self.layouts.act(command),
+                Action::TextSize(percent) => self.text_size.set(percent),
+                Action::CountStorage => self.storage.count(services),
                 Action::Bluetooth(command) => self.bluetooth.act(command),
                 Action::Media(command) => {
                     input.media_orders.push(crate::media::Order::Card(command))

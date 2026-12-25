@@ -1,6 +1,9 @@
 import { FilledButton, TonalButton, Slider, Switch, MaterialWindowAdapter } from "@material";
 import { SystemUi } from "system.slint";
 import { BluetoothUi, BluetoothDevice, BluetoothPower, BluetoothState, BluetoothAsk, BluetoothQuestion } from "bluetooth.slint";
+import { StorageUi } from "storage.slint";
+import { AppsUi, ApplicationRow } from "applications.slint";
+import { KeyboardUi } from "keyboard.slint";
 import { Palette } from "std-widgets.slint";
 
 export enum NetworkState { connected, saved, open, psk, sae, other }
@@ -13,7 +16,7 @@ export struct NetworkRow {
     known: bool, secured: bool, address: string, speed: int,
 }
 export struct OutputRow { key: string, name: string, active: bool, speakers: bool }
-export enum Section { main, wifi, password, sound, display, battery, charge, pd, cable, health, readings, about, language, colors, night, motion, security, timeout, sleep, android, bluetooth, bluetooth-device, notices }
+export enum Section { main, wifi, password, sound, display, battery, charge, pd, cable, health, readings, about, language, colors, night, motion, security, timeout, sleep, android, bluetooth, bluetooth-device, notices, storage, apps, app, keyboard, accessibility }
 export struct ScreenPrefs {
     profile: int, kelvin: int, saturation: int, correction: int,
     night: int, start: int, end: int, warmth: int,
@@ -173,6 +176,9 @@ export global Preferences {
             net.state == NetworkState.sae ? "WPA3" : @tr("Other security type"), net.strength);
     }
     in-out property <float> volume;
+    // In percent, zero if it cannot be read.
+    in property <int> text-size: 100;
+    callback set-text-size(int);
     in-out property <string> resolution;
     in property <string> graphics: "OpenGL ES";
     // Mode sizes of the connector, largest first, and the one in use.
@@ -218,6 +224,8 @@ export global Preferences {
             self.section = Section.display;
         } else if self.section == Section.password {
             self.section = Section.wifi;
+        } else if self.section == Section.app {
+            self.section = Section.apps;
         } else if self.section == Section.bluetooth-device {
             self.section = Section.bluetooth;
         } else {
@@ -715,6 +723,112 @@ component BluetoothPanel inherits VerticalLayout {
     }
 }
 
+component ApplicationIcon inherits Rectangle {
+    in property <ApplicationRow> app;
+    width: 42px; height: 42px; border-radius: 13px; background: #d3ebe4;
+    if root.app.has-icon : Image { width: parent.width * 0.75; height: self.width; source: root.app.icon; }
+    if !root.app.has-icon : Text { text: root.app.initial; color: #173c36; font-size: 20px; font-weight: 650; }
+}
+component ApplicationButton inherits Rectangle {
+    in property <ApplicationRow> app;
+    function open() { AppsUi.selected = root.app; Preferences.section = Section.app; }
+    height: 62px; border-radius: 17px; background: touch.pressed ? #384c50 : #213137;
+    accessible-role: button; accessible-label: root.app.title + " " + AppsUi.state-of(root.app);
+    accessible-action-default => { root.open(); }
+    ApplicationIcon { x: 13px; app: root.app; }
+    VerticalLayout {
+        x: 68px; width: parent.width - self.x - 40px; alignment: center; spacing: 2px;
+        Text { text: root.app.title; color: #f0f7f5; font-size: 16px; font-weight: 500; overflow: elide; }
+        if AppsUi.state-of(root.app) != "" : Text { text: AppsUi.state-of(root.app); color: #b7c9c9; font-size: 13px; overflow: elide; }
+    }
+    Image { x: parent.width - 34px; width: 20px; height: 20px; colorize: #a9c2c2;
+        source: @image-url("icons/material/navigation_chevron_right.svg"); }
+    touch := TouchArea { clicked => { root.open(); } }
+}
+component ApplicationPanel inherits VerticalLayout {
+    private property <ApplicationRow> app: AppsUi.selected;
+    spacing: 5px;
+    HorizontalLayout {
+        spacing: 10px; padding-bottom: 8px;
+        ApplicationIcon { app: root.app; }
+        TonalButton { horizontal-stretch: 1; text: @tr("Open app"); clicked => { AppsUi.launch(root.app.index); } }
+        TonalButton { horizontal-stretch: 1; text: root.app.android ? @tr("Close app") : @tr("Stop app"); enabled: root.app.running;
+            clicked => { AppsUi.stop(root.app.index); } }
+    }
+    Row { title: @tr("Notifications"); subtitle: root.app.muted ? @tr("Thrown away") : @tr("Shown"); toggle: true; checked: !root.app.muted;
+        clicked => { AppsUi.mute(root.app.index); } }
+    Row { title: @tr("In the drawer"); subtitle: root.app.hidden ? @tr("Only the search finds it") : ""; toggle: true; checked: !root.app.hidden;
+        clicked => { AppsUi.hide(root.app.index); } }
+    Row { title: @tr("Under the gesture bar"); subtitle: root.app.extended ? @tr("Its windows reach the lower edge") : @tr("Its windows end above the bar"); toggle: true; checked: root.app.extended;
+        clicked => { AppsUi.extend(root.app.index); } }
+    if !root.app.android : Hint { text: @tr("Stop ends it at once, also what it has not saved."); }
+    Hint { text: root.app.android ? @tr("Android applications are removed in Android's own settings.") : @tr("It belongs to the configuration of the system, so it cannot be removed here."); }
+}
+
+component KeyButton inherits Rectangle {
+    in property <image> glyph;
+    in property <string> label;
+    in property <bool> enabled: true;
+    callback clicked();
+    width: 54px; border-radius: 17px; background: touch.pressed ? #384c50 : #213137;
+    accessible-role: button; accessible-label: root.label; accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    Image { width: 23px; height: 23px; source: root.glyph; colorize: root.enabled ? #c8dedc : #4d6265; }
+    touch := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+}
+component KeyboardPanel inherits VerticalLayout {
+    spacing: 5px;
+    if KeyboardUi.failed : Hint { text: @tr("The layouts cannot be read or changed now."); }
+    if KeyboardUi.chosen.length > 0 : Label { text: @tr("On-screen keyboard"); }
+    for layout[i] in KeyboardUi.chosen : HorizontalLayout {
+        spacing: 5px;
+        Row { horizontal-stretch: 1; title: layout.name; subtitle: i == 0 ? @tr("In use") : layout.id; selected: i == 0; interactive: false; }
+        KeyButton { label: @tr("Move {} up", layout.name); glyph: @image-url("icons/material/navigation_expand_less.svg"); enabled: i > 0;
+            clicked => { KeyboardUi.raise(layout.id); } }
+        KeyButton { label: @tr("Remove {}", layout.name); glyph: @image-url("icons/material/navigation_close.svg"); enabled: KeyboardUi.chosen.length > 1;
+            clicked => { KeyboardUi.remove(layout.id); } }
+    }
+    if KeyboardUi.chosen.length > 0 : Hint { text: @tr("The globe key of the keyboard switches between them."); }
+    if KeyboardUi.others.length > 0 : Label { text: @tr("Add a layout"); }
+    for layout in KeyboardUi.others : HorizontalLayout {
+        spacing: 5px;
+        Fact { horizontal-stretch: 1; title: layout.name; value: layout.id; }
+        KeyButton { label: @tr("Add {}", layout.name); glyph: @image-url("icons/material/content_add.svg"); clicked => { KeyboardUi.add(layout.id); } }
+    }
+}
+
+component StoragePanel inherits VerticalLayout {
+    spacing: 5px;
+    Rectangle {
+        border-radius: 20px; background: #193c3b;
+        VerticalLayout {
+            padding: 18px; spacing: 11px;
+            Text { text: @tr("{} of {} free", StorageUi.free, StorageUi.total); color: #eef7f1; font-size: 21px; font-weight: 600; wrap: word-wrap; }
+            bar := Rectangle {
+                height: 16px; border-radius: 8px; clip: true; background: #446562;
+                for part in StorageUi.parts : Rectangle {
+                    // A thin gap tells neighbours apart.
+                    x: bar.width * part.start; width: max(0px, bar.width * part.share - 1.5px); background: StorageUi.tint(part.kind);
+                }
+            }
+            for part in StorageUi.parts : HorizontalLayout {
+                spacing: 10px;
+                Rectangle { width: 12px; Rectangle { width: 12px; height: 12px; border-radius: 6px; background: StorageUi.tint(part.kind); } }
+                Text { text: StorageUi.name(part.kind); color: #c2d6d0; font-size: 15px; horizontal-stretch: 1; overflow: elide; }
+                Text { text: part.size; color: #eef7f1; font-size: 15px; font-weight: 550; horizontal-alignment: right; }
+            }
+        }
+    }
+    Row {
+        title: StorageUi.counting ? @tr("Counting…") : @tr("Count again"); arrow: false; interactive: !StorageUi.counting;
+        subtitle: StorageUi.counted == "" ? @tr("This takes a while") : @tr("Last time {}", StorageUi.counted);
+        clicked => { StorageUi.count(); }
+    }
+    if StorageUi.folders.length > 0 : Label { text: @tr("Largest folders of my files"); }
+    for folder in StorageUi.folders : Fact { title: folder.name; value: folder.size; }
+    Hint { text: @tr("Old versions of the system are a part of it. The Nix garbage collector removes them, not this page."); }
+}
+
 export component SettingsPage inherits Rectangle {
     in property <int> radio;
     // The network by name, or why there is none
@@ -756,6 +870,11 @@ export component SettingsPage inherits Rectangle {
         root.page == Section.readings ? @tr("Readings") :
         root.page == Section.security ? @tr("Security") :
         root.page == Section.android ? "Android" :
+        root.page == Section.storage ? @tr("Storage") :
+        root.page == Section.apps ? @tr("Apps") :
+        root.page == Section.app ? AppsUi.selected.title :
+        root.page == Section.keyboard ? @tr("Keyboard") :
+        root.page == Section.accessibility ? @tr("Accessibility") :
         root.page == Section.notices ? @tr("Notifications") :
         root.page == Section.timeout ? @tr("Screen timeout") :
         root.page == Section.sleep ? @tr("Sleep when idle") :
@@ -795,10 +914,11 @@ export component SettingsPage inherits Rectangle {
                 Row { title: @tr("Display"); subtitle: @tr("Auto-rotate, status bar"); glyph: @image-url("icons/material/device_brightness_medium.svg"); accent: #ffc294; clicked => {Preferences.section = Section.display;} }
                 Row { title: @tr("Battery"); subtitle: root.battery; glyph: @image-url("icons/material/device_battery_full.svg"); clicked => {Preferences.section = Section.battery;} }
                 Pending { title: @tr("Wallpaper & style"); glyph: @image-url("icons/material/image_palette.svg"); accent: #ffc294; }
-                Pending { title: @tr("Storage"); glyph: @image-url("icons/material/device_storage.svg"); }
+                Row { title: @tr("Storage"); subtitle: StorageUi.free == "" ? "" : @tr("{} free", StorageUi.free); accent: #a8b8c5;
+                    glyph: @image-url("icons/material/device_storage.svg"); clicked => {Preferences.section = Section.storage;} }
                 Label { text: @tr("System"); }
                 Row { title: @tr("Shell language"); subtitle: root.language-name; glyph: @image-url("icons/material/action_language.svg"); clicked => {Preferences.section = Section.language;} }
-                Pending { title: @tr("Apps"); glyph: @image-url("icons/material/navigation_apps.svg"); }
+                Row { title: @tr("Apps"); subtitle: @tr("Notifications, drawer, stop"); glyph: @image-url("icons/material/navigation_apps.svg"); clicked => {Preferences.section = Section.apps;} }
                 if Preferences.android != AndroidState.missing : Row { title: "Android"; subtitle: Preferences.android-text;
                     glyph: @image-url("icons/material/action_android.svg"); accent: #9be7a8; clicked => {Preferences.section = Section.android;} }
                 Row { title: @tr("Notifications"); subtitle: SystemUi.quiet ? @tr("Do not disturb") : @tr("Lock screen, do not disturb");
@@ -807,8 +927,8 @@ export component SettingsPage inherits Rectangle {
                 Row { title: @tr("Security"); glyph: @image-url("icons/material/action_lock.svg");
                     subtitle: Preferences.pin == PinState.on ? @tr("Screen lock: PIN") : Preferences.wake-screen ? @tr("Screen lock: swipe") : @tr("No screen lock");
                     clicked => {Preferences.section = Section.security;} }
-                Pending { title: @tr("Keyboard"); glyph: @image-url("icons/material/hardware_keyboard.svg"); }
-                Pending { title: @tr("Accessibility"); glyph: @image-url("icons/material/action_accessibility.svg"); }
+                Row { title: @tr("Keyboard"); subtitle: @tr("Layouts on the screen"); glyph: @image-url("icons/material/hardware_keyboard.svg"); clicked => {Preferences.section = Section.keyboard;} }
+                Row { title: @tr("Accessibility"); subtitle: @tr("Text size, color correction"); glyph: @image-url("icons/material/action_accessibility.svg"); clicked => {Preferences.section = Section.accessibility;} }
                 Row { title: @tr("About device"); subtitle: "Cheetah Shell"; glyph: @image-url("icons/material/action_info.svg"); clicked => {Preferences.section = Section.about;} }
             }
             if root.page == Section.language : VerticalLayout {
@@ -943,6 +1063,21 @@ export component SettingsPage inherits Rectangle {
                     clicked => { Preferences.screen.hdr = 1 - Preferences.screen.hdr; } }
                 if Preferences.screen.hdr == 1 : Level { label: @tr("Intensity"); amount: Preferences.screen.intensity; apply(v) => { Preferences.screen.intensity = v; } }
                 Hint { text: @tr("Saved for HDR playback. The current session outputs SDR only."); }
+            }
+            if root.page == Section.storage : StoragePanel {}
+            if root.page == Section.apps : VerticalLayout {
+                spacing: 5px;
+                for app in AppsUi.applications : ApplicationButton { app: app; }
+            }
+            if root.page == Section.app : ApplicationPanel {}
+            if root.page == Section.keyboard : KeyboardPanel {}
+            if root.page == Section.accessibility : VerticalLayout {
+                spacing: 5px;
+                if Preferences.text-size > 0 : Level { label: @tr("Text size in apps"); low: 80; high: 160; step: 5; amount: Preferences.text-size; apply(v) => { Preferences.set-text-size(v); } }
+                Hint { text: @tr("For applications that follow the desktop's setting. Android has its own."); }
+                Row { title: @tr("Display scale"); subtitle: @tr("Makes everything larger, the shell too"); clicked => { Preferences.section = Section.motion; } }
+                Row { title: @tr("Color correction"); subtitle: Preferences.screen.correction == 0 ? @tr("Off") : @tr("On");
+                    clicked => { Preferences.section = Section.colors; } }
             }
             if root.page == Section.android : VerticalLayout {
                 spacing: 5px;

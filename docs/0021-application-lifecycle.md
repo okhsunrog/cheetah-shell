@@ -138,6 +138,12 @@ While an application starts, [the shell asks the kernel](../src/burst.rs) for
 higher CPU clocks, until a second after its window is there. Without
 `/dev/cpu-burst` nothing happens.
 
+**Settings → Apps → Stop** ends an application without asking it. The shell
+writes to `cgroup.kill` of the scopes it has made for its launches, and kills
+the programs behind its other windows. Their cards do not come back as a crash.
+The windows of an Android application are closed instead: they all belong to
+droidloom's one program.
+
 ## Visibility and pressure
 
 [Visibility](../src/lifecycle/activity.rs) protects windows in both the

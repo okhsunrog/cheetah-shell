@@ -190,6 +190,10 @@ pub enum Action {
     Toggle(Toggle),
     Close,
     Bluetooth(crate::bluetooth::Command),
+    CountStorage,
+    Application(crate::applications::Command),
+    Layout(crate::layouts::Command),
+    TextSize(i32),
     Media(crate::media::Command),
     Show(crate::screenshot::Open),
 }
@@ -388,6 +392,7 @@ pub fn render_bar(
     });
     setting!(on_toggle_wake_screen() => Action::ToggleWakeScreen);
     setting!(on_change_pin() => Action::ScreenLock(crate::pin::Change::Set));
+    setting!(on_set_text_size(percent) => Action::TextSize(percent));
     setting!(on_android_run(on) => Action::Android(crate::android::Request::Run(on)));
     setting!(on_android_start_with_phone(on) => Action::Android(crate::android::Request::AtStart(on)));
     setting!(on_remove_pin() => Action::ScreenLock(crate::pin::Change::Remove));
@@ -401,6 +406,11 @@ pub fn render_bar(
     setting!(on_set_volume(v) => Action::Toggle(Toggle::SetVolume(v.round() as u32)));
     setting!(on_output(key) => Action::Toggle(Toggle::Output(key.to_string())));
     crate::bluetooth::listen(&bar, &actions);
+    crate::layouts::listen(&bar.global::<KeyboardUi>(), &actions);
+    crate::applications::listen(&bar.global::<AppsUi>(), &actions);
+    let queue = actions.clone();
+    bar.global::<StorageUi>()
+        .on_count(move || queue.borrow_mut().push(Action::CountStorage));
     let window: Rc<dyn WindowAdapter> = adapter.clone();
     let access = crate::accessibility::Accessibility::new(Rc::downgrade(&window), handle)?;
     let apps = Rc::new(Catalog::load());
@@ -437,6 +447,7 @@ pub fn render_bar(
             })
             .unwrap_or_default(),
         recent: Vec::new(),
+        hidden: crate::applications::load(crate::applications::HIDDEN),
         notices,
     };
     ui.sort_apps();
@@ -463,6 +474,8 @@ pub struct ShellUi {
     icons: icons::Icons,
     pub pins: Vec<String>,
     recent: Vec<usize>,
+    /// Applications that the drawer shows only to a search.
+    pub hidden: std::collections::BTreeSet<String>,
     notices: notices::Notices,
     adapter: Rc<Adapter>,
     fields: Option<FieldPage>,
@@ -630,6 +643,7 @@ impl ShellUi {
         let mut found: Vec<_> = self
             .order
             .iter()
+            .filter(|&&i| !q.is_empty() || !self.hidden.contains(&self.apps[i].id))
             .filter_map(|&i| {
                 let app = &self.apps[i];
                 Some((app.found(&q, app.title(self.locale, &settings))?, i))
@@ -663,6 +677,14 @@ impl ShellUi {
         true
     }
 
+    /// All applications as the drawer has them, by their titles.
+    pub fn ordered(&self) -> Vec<usize> {
+        self.order.clone()
+    }
+    pub fn update_drawer(&mut self) {
+        self.update_rows();
+        self.update_page(self.bar.get_page());
+    }
     pub fn tile(&mut self, i: usize) -> AppTile {
         let app = &self.apps[i];
         let settings = self.bar.get_settings_title();
@@ -705,6 +727,7 @@ impl ShellUi {
         self.bar.set_shortcuts(tiles);
         // Prefer apps used this session, then familiar installed apps on a cold start.
         let mut suggestions = self.recent.clone();
+        suggestions.retain(|&i| !self.hidden.contains(&self.apps[i].id));
         let defaults = [
             "firefox",
             "google-chrome",
@@ -721,7 +744,7 @@ impl ShellUi {
             if suggestions.len() >= 5 {
                 break;
             }
-            if !suggestions.contains(&i) {
+            if !suggestions.contains(&i) && !self.hidden.contains(&self.apps[i].id) {
                 suggestions.push(i);
             }
         }

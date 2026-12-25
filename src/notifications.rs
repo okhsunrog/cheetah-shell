@@ -259,6 +259,12 @@ impl Inbox {
             let _ = self.out.send(Signal::Closed(id, reason));
         }
     }
+    /// The answer to a notification that nobody will see.
+    fn refuse(&mut self) -> u32 {
+        self.next = self.next % (i32::MAX as u32) + 1;
+        let _ = self.out.send(Signal::Closed(self.next, 4));
+        self.next
+    }
     /// The user has dealt with it. `seen` also makes later versions quiet.
     fn put_away(&mut self, id: u32, seen: bool) {
         if let Some(entry) = self.entries.iter().find(|e| e.id == id) {
@@ -434,6 +440,9 @@ impl Service {
         expire_timeout: i32,
         #[zbus(header)] header: Header<'_>,
     ) -> u32 {
+        if crate::applications::silenced(app_name, hints.text("desktop-entry")) {
+            return self.0.lock().unwrap().refuse();
+        }
         let urgency = hints
             .values
             .get("urgency")
@@ -967,6 +976,15 @@ mod tests {
         i.expire(Instant::now());
         assert!(matches!(rx.try_recv().unwrap(),Signal::Closed(n,1) if n==id));
         assert!(i.entries.is_empty());
+    }
+    #[test]
+    fn a_refused_notification_is_over_at_once() {
+        let (mut i, mut rx) = inbox();
+        let first = i.put(entry("a"), 0);
+        let id = i.refuse();
+        assert_ne!(id, first);
+        assert_eq!(i.entries.len(), 1);
+        assert!(matches!(rx.try_recv().unwrap(),Signal::Closed(n,4) if n==id));
     }
     #[test]
     fn bounded_and_clearable() {

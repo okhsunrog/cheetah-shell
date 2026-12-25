@@ -118,17 +118,146 @@ msgstr "Автоповорот, строка состояния"
 msgid "Wallpaper & style"
 msgstr "Обои и стиль"
 
+msgid "Used"
+msgstr "Занято"
+
+msgid "System and applications"
+msgstr "Система и приложения"
+
+msgid "My files"
+msgstr "Мои файлы"
+
+msgid "Other data"
+msgstr "Другие данные"
+
+msgid "Android and other"
+msgstr "Android и другое"
+
+msgid "Free"
+msgstr "Свободно"
+
+msgid "{} free"
+msgstr "Свободно {}"
+
+msgid "{} of {} free"
+msgstr "Свободно {} из {}"
+
+msgid "Counting…"
+msgstr "Считаем…"
+
+msgid "Count again"
+msgstr "Посчитать заново"
+
+msgid "This takes a while"
+msgstr "Это займёт некоторое время"
+
+msgid "Last time {}"
+msgstr "Последний раз {}"
+
+msgid "Largest folders of my files"
+msgstr "Самые большие папки"
+
+msgid "Old versions of the system are a part of it. The Nix garbage collector removes them, not this page."
+msgstr "Старые версии системы входят в её размер. Их удаляет сборщик мусора Nix, а не эта страница."
+
 msgid "Storage"
 msgstr "Хранилище"
 
 msgid "System"
 msgstr "Система"
 
+msgid "Notifications, drawer, stop"
+msgstr "Уведомления, меню, остановка"
+
+msgid "Open app"
+msgstr "Открыть"
+
+msgid "Close app"
+msgstr "Закрыть"
+
+msgid "Stop app"
+msgstr "Остановить"
+
+msgid "Stop ends it at once, also what it has not saved."
+msgstr "Остановка завершает приложение сразу. Несохранённое пропадёт."
+
+msgid "Thrown away"
+msgstr "Не показываются"
+
+msgid "Shown"
+msgstr "Показываются"
+
+msgid "In the drawer"
+msgstr "В списке приложений"
+
+msgid "Only the search finds it"
+msgstr "Находится только поиском"
+
+msgid "Under the gesture bar"
+msgstr "Под панелью жестов"
+
+msgid "Its windows reach the lower edge"
+msgstr "Окна доходят до нижнего края"
+
+msgid "Its windows end above the bar"
+msgstr "Окна заканчиваются над панелью"
+
+msgid "Android applications are removed in Android's own settings."
+msgstr "Приложения Android удаляются в настройках самого Android."
+
+msgid "It belongs to the configuration of the system, so it cannot be removed here."
+msgstr "Приложение задано в конфигурации системы, поэтому здесь его не удалить."
+
+msgid "Hidden"
+msgstr "Скрыто"
+
+msgid "No notifications from it"
+msgstr "Без уведомлений"
+
 msgid "Apps"
 msgstr "Приложения"
 
 msgid "Security"
 msgstr "Безопасность"
+
+msgid "Layouts on the screen"
+msgstr "Раскладки на экране"
+
+msgid "Text size, color correction"
+msgstr "Размер текста, цветокоррекция"
+
+msgid "Text size in apps"
+msgstr "Размер текста в приложениях"
+
+msgid "For applications that follow the desktop's setting. Android has its own."
+msgstr "Для приложений, которые следуют настройке рабочего стола. У Android своя."
+
+msgid "Makes everything larger, the shell too"
+msgstr "Увеличивает всё, и оболочку тоже"
+
+msgid "The layouts cannot be read or changed now."
+msgstr "Сейчас раскладки нельзя прочитать или изменить."
+
+msgid "On-screen keyboard"
+msgstr "Экранная клавиатура"
+
+msgid "In use"
+msgstr "Используется"
+
+msgid "Move {} up"
+msgstr "Переместить {} выше"
+
+msgid "Remove {}"
+msgstr "Убрать {}"
+
+msgid "The globe key of the keyboard switches between them."
+msgstr "Переключает их клавиша с глобусом."
+
+msgid "Add a layout"
+msgstr "Добавить раскладку"
+
+msgid "Add {}"
+msgstr "Добавить {}"
 
 msgid "Keyboard"
 msgstr "Клавиатура"
@@ -1241,9 +1370,6 @@ msgstr "Скорость соединения"
 
 msgid "{} Mbit/s"
 msgstr "{} Мбит/с"
-
-msgid "Disconnect"
-msgstr "Отключиться"
 
 msgid "New password"
 msgstr "Новый пароль"
