@@ -5,6 +5,7 @@ use crate::{
     services::{Services, preferences::Edit},
     shell_ui::{Action, CardAction, LaunchNotice, Preferences, ShellUi},
     state::ShellState,
+    wifi::Request,
     wm::TaskId,
 };
 use slint::ComponentHandle;
@@ -147,8 +148,18 @@ impl Session {
                 Action::Language(language) => services.save(Edit::Language(language)),
                 Action::Scan => self.wifi.scan(services, &ui.bar.global::<Preferences>()),
                 Action::Connect(key, password) => {
-                    self.wifi
-                        .join(services, &ui.bar.global::<Preferences>(), key, password)
+                    let prefs = ui.bar.global::<Preferences>();
+                    self.wifi.act(services, &prefs, &key, |network| {
+                        Request::Connect(network, password)
+                    });
+                }
+                Action::Disconnect(key) => {
+                    let prefs = ui.bar.global::<Preferences>();
+                    self.wifi.act(services, &prefs, &key, Request::Disconnect);
+                }
+                Action::Forget(key) => {
+                    let prefs = ui.bar.global::<Preferences>();
+                    self.wifi.act(services, &prefs, &key, Request::Forget);
                 }
                 Action::Search => ui.update_page(0),
                 Action::Page(n) => ui.update_page(ui.bar.get_page() + n),
@@ -236,7 +247,10 @@ impl Session {
                     services.save(Edit::Rotation(mode));
                     tracing::info!(?mode, "rotation preference changed");
                 }
-                Action::Power(key, value) => self.power.change(key, value),
+                Action::Power(key, value) => {
+                    self.power
+                        .change(&ui.bar.global::<crate::shell_ui::PowerUi>(), key, value)
+                }
                 Action::Toggle(kind) => self.controls.push(kind),
                 Action::Bluetooth(command) => self.bluetooth.act(command),
                 Action::Media(command) => {

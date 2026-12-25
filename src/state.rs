@@ -79,6 +79,8 @@ pub struct ShellState {
     returns_until: Option<Duration>,
     /// The display is about to go dark. A touch only lights it.
     pub dimmed: bool,
+    /// A charger is connected.
+    pub plugged: bool,
     pub pull: f64,
     pub overlays: crate::system::Overlays,
     pub notices: crate::notifications::Model,
@@ -140,6 +142,7 @@ impl ShellState {
             },
             returns_until: None,
             dimmed: false,
+            plugged: false,
             pull: 0.,
             overlays: Default::default(),
             notices: Default::default(),

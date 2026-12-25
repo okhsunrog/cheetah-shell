@@ -285,14 +285,20 @@ impl Control {
             ["pressure", "memory"] => {
                 input.updates.pressure = Some(crate::lifecycle::Pressure::Critical)
             }
-            ["status", clock, battery] => {
+            ["status", clock, battery, signs @ ..] => {
                 let time = chrono::NaiveTime::parse_from_str(clock, "%H:%M")?;
                 let battery = battery.parse::<i32>()?;
                 ensure!(
                     (0..=100).contains(&battery),
                     "expected a percentage from 0 to 100"
                 );
-                ui.test_status(Some((time.format("%H:%M").to_string(), battery)));
+                let mut status = ui.status().clone();
+                status.clock = time.format("%H:%M").to_string();
+                status.battery = battery;
+                for sign in signs {
+                    ensure!(status.simulate(sign), "unknown sign {sign}");
+                }
+                ui.test_status(Some(status));
             }
             ["activate" | "close", raw] => {
                 let id = TaskId(raw.parse()?);

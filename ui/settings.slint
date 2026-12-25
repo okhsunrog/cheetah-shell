@@ -4,12 +4,13 @@ import { BluetoothUi, BluetoothDevice, BluetoothPower, BluetoothState, Bluetooth
 import { Palette } from "std-widgets.slint";
 
 export enum NetworkState { connected, saved, open, psk, sae, other }
-export enum WifiNotice { none, scanning, missing, connecting, failed, unavailable }
+export enum WifiNotice { none, scanning, missing, connecting, failed, unavailable, password, refused, address, unchanged }
 export enum AndroidState { missing, stopped, starting, running, stopping, failed }
 export enum PinState { missing, off, on, unknown }
 export enum Language { system, english, russian }
 export struct NetworkRow {
     key: string, name: string, state: NetworkState, strength: int, connected: bool, password: bool, supported: bool,
+    known: bool, secured: bool, address: string, speed: int,
 }
 export struct OutputRow { key: string, name: string, active: bool, speakers: bool }
 export enum Section { main, wifi, password, sound, display, battery, charge, pd, cable, health, readings, about, language, colors, night, motion, security, timeout, sleep, android, bluetooth, bluetooth-device, notices }
@@ -72,6 +73,8 @@ export struct BatteryData {
     cable-vdo2: string,
     rdo: string,
     soc: int,
+    // Minutes until empty, or until the target while charging. -1 is unknown.
+    left: int,
     profile: int,
     limit: int,
     gap: int,
@@ -110,8 +113,14 @@ export global PowerUi {
     in-out property <[PowerOffer]> sinks;
     in-out property <bool> ready;
     in-out property <bool> failed;
-    in-out property <bool> busy;
     callback change(string,int);
+    public pure function span(minutes: int) -> string {
+        return minutes < 60 ? @tr("{} min", minutes) : @tr("{} h {} min", floor(minutes / 60), mod(minutes, 60));
+    }
+    // The words of the warnings in src/low_battery.rs
+    public pure function battery() -> string { return @tr("Battery"); }
+    public pure function low-title(level: int) -> string { return level <= 5 ? @tr("Battery almost empty") : @tr("Battery low"); }
+    public pure function low-body(level: int) -> string { return @tr("{}% or less. Connect a charger.", level); }
 }
 
 export global Preferences {
@@ -151,6 +160,10 @@ export global Preferences {
         self.notice == WifiNotice.missing ? @tr("Network no longer in range") :
         self.notice == WifiNotice.connecting ? @tr("Connecting…") :
         self.notice == WifiNotice.failed ? @tr("Could not connect. Check the password and network availability.") :
+        self.notice == WifiNotice.password ? @tr("The password is wrong.") :
+        self.notice == WifiNotice.refused ? @tr("The network does not let the phone in. The password may be wrong or the signal too weak.") :
+        self.notice == WifiNotice.address ? @tr("Connected, but the network gave no address. Restarting the router may help.") :
+        self.notice == WifiNotice.unchanged ? @tr("Could not change setting") :
         self.notice == WifiNotice.unavailable ? @tr("Could not list networks") : "";
     public pure function detail(net: NetworkRow) -> string {
         return @tr("{} · {}%", net.state == NetworkState.connected ? @tr("Connected") :
@@ -161,13 +174,17 @@ export global Preferences {
     }
     in-out property <float> volume;
     in-out property <string> resolution;
+    in property <string> graphics: "OpenGL ES";
     // Mode sizes of the connector, largest first, and the one in use.
     // The desktop preview has none.
     in-out property <[PanelSize]> panel-sizes;
     in-out property <PanelSize> panel-size;
     in-out property <string> secret;
-    out property <bool> valid: !self.selected.password || self.secret != "";
-    changed section => { if self.section != Section.password { self.secret = ""; } }
+    // Another password for a network that is saved
+    in-out property <bool> renew;
+    out property <bool> asks: self.selected.password || self.renew;
+    out property <bool> valid: !self.asks || self.secret != "";
+    changed section => { if self.section != Section.password { self.secret = ""; self.renew = false; } }
     public pure function duration(seconds: int) -> string {
         return seconds == 0 ? @tr("Never") : seconds == 15 ? @tr("15 seconds") : seconds == 30 ? @tr("30 seconds") :
             seconds == 60 ? @tr("1 minute") : seconds == 120 ? @tr("2 minutes") : seconds == 300 ? @tr("5 minutes") :
@@ -184,6 +201,8 @@ export global Preferences {
     callback leave();
     callback scan();
     callback connect(string, string);
+    callback disconnect(string);
+    callback forget(string);
     callback set-volume(float);
     callback output(string);
 
@@ -286,10 +305,10 @@ component PowerChoice inherits Rectangle {
     height: 48px; border-radius: 12px;
     background: root.selected ? #b7ebd8 : touch.pressed ? #384c50 : #293c43;
     accessible-role: button; accessible-label: root.title;
-    accessible-action-default => { if !PowerUi.busy { root.choose(); } }
+    accessible-action-default => { root.choose(); }
     Text { text: root.title; font-size: 13px; color: root.selected ? #13392f : #eef7f1;
         wrap: word-wrap; horizontal-alignment: center; vertical-alignment: center; }
-    touch := TouchArea { enabled: !PowerUi.busy; clicked => { root.choose(); } }
+    touch := TouchArea { clicked => { root.choose(); } }
 }
 
 component Fact inherits Rectangle {
@@ -334,6 +353,9 @@ component BatteryPanel inherits VerticalLayout {
         root.d.thermal >= 26 && root.connected ? @tr("Cooling down") :
         root.d.irq-wait ? @tr("Waiting for Qi") : root.d.charging ? @tr("Charging") :
         root.d.reason == 1 ? @tr("Full") : root.d.reason == 2 ? @tr("Discharging") : @tr("Not charging");
+    private property <int> target: root.d.enabled && !root.d.once ? root.d.limit : 100;
+    private property <string> left: root.d.left < 0 ? "" :
+        root.connected ? @tr("{} to {}%", PowerUi.span(root.d.left), root.target) : @tr("{} left", PowerUi.span(root.d.left));
     spacing: 5px;
     if !PowerUi.ready : Hint { text: PowerUi.failed ? @tr("Power service unavailable") : @tr("Reading battery…"); }
     if PowerUi.ready && PowerUi.failed : Hint { text: @tr("Could not apply the change. Check the current setting."); }
@@ -355,8 +377,8 @@ component BatteryPanel inherits VerticalLayout {
                     }
                 }
                 HorizontalLayout {
-                    Text { text: root.status; color: #eef7f1; font-size: 14px; wrap: word-wrap; }
-                    Text { text: @tr("Target {}%", root.d.enabled && !root.d.once ? root.d.limit : 100); horizontal-alignment: right;
+                    Text { text: root.left == "" ? root.status : root.status + " · " + root.left; color: #eef7f1; font-size: 14px; wrap: word-wrap; }
+                    Text { text: @tr("Target {}%", root.target); horizontal-alignment: right; horizontal-stretch: 0;
                         font-size: 13px; color: #c2d6d0; }
                 }
                 Rectangle { height: 1px; background: #40615c; }
@@ -389,14 +411,14 @@ component BatteryPanel inherits VerticalLayout {
         Row { title: @tr("Battery health"); glyph: @image-url("icons/material/device_battery_full.svg"); accent: #ffd1ab;
             subtitle: root.d.soh; clicked => { Preferences.section = Section.health; } }
         Row { title: @tr("Pause charging"); glyph: @image-url("icons/power/bolt.svg"); accent: #ffe09c;
-            interactive: !PowerUi.busy && !root.d.once && (root.connected || root.d.paused);
+            interactive: !root.d.once && (root.connected || root.d.paused);
             subtitle: root.connected ? @tr("Until disconnected") : @tr("No external power"); toggle: true; checked: root.d.paused;
             clicked => {PowerUi.change("pause",root.d.paused ? 0 : 1);} }
     }
     if PowerUi.ready && root.page == Section.charge : VerticalLayout {
         spacing: 5px;
         Row { title: @tr("Limit charging"); subtitle: @tr("Kept across restarts"); checked: root.d.enabled; toggle: true;
-            interactive: !PowerUi.busy; clicked => { PowerUi.change("enabled",root.d.enabled ? 0 : 1); } }
+            clicked => { PowerUi.change("enabled",root.d.enabled ? 0 : 1); } }
         if root.d.enabled : VerticalLayout {
             spacing: 5px;
             Label { text: @tr("Stop at {}%",root.d.limit); }
@@ -413,14 +435,14 @@ component BatteryPanel inherits VerticalLayout {
             }
             Hint { text: @tr("Separate thresholds avoid repeated charging near the limit."); }
             Row { title: @tr("Charge to 100% once"); subtitle: @tr("Reset at full charge or unplug"); toggle: true; checked: root.d.once;
-                interactive: !PowerUi.busy && !root.d.paused && (root.connected || root.d.once);
+                interactive: !root.d.paused && (root.connected || root.d.once);
                 clicked => {PowerUi.change("once",root.d.once ? 0 : 1);} }
         }
         Label { text: @tr("Power sources"); }
         Row { title: @tr("Wireless charging"); subtitle: @tr("USB takes priority"); toggle: true; checked: root.d.qi;
-            interactive: !PowerUi.busy; clicked => {PowerUi.change("qi",root.d.qi ? 0 : 1);} }
+            clicked => {PowerUi.change("qi",root.d.qi ? 0 : 1);} }
         Row { title: @tr("PPS fast charging"); subtitle: @tr("On compatible USB chargers"); toggle: true; checked: root.d.pps;
-            interactive: !PowerUi.busy; clicked => {PowerUi.change("pps",root.d.pps ? 0 : 1);} }
+            clicked => {PowerUi.change("pps",root.d.pps ? 0 : 1);} }
         Hint { text: @tr("Fixed USB PD remains available without PPS. All profiles retain thermal protection."); }
     }
     if PowerUi.ready && root.page == Section.readings : VerticalLayout {
@@ -695,9 +717,12 @@ component BluetoothPanel inherits VerticalLayout {
 
 export component SettingsPage inherits Rectangle {
     in property <int> radio;
+    // The network by name, or why there is none
+    in property <string> wifi;
     in property <int> audible;
     in property <int> capacity;
     in property <bool> charging;
+    in property <bool> plugged;
     in property <bool> auto-rotate;
     in property <bool> beside-camera;
     in property <string> service-error;
@@ -713,9 +738,7 @@ export component SettingsPage inherits Rectangle {
     background: #101e23;
     clip: true;
     private property <Section> page: Preferences.section;
-    private property <string> battery: root.capacity < 0 ? @tr("Unavailable") : root.charging ? @tr("{}% · Charging", root.capacity) : "\{root.capacity}%";
-    private property <string> wifi: root.radio < 0 ? @tr("Unavailable") : root.radio == 0 ? @tr("Off") :
-        Preferences.networks.length > 0 && Preferences.networks[0].connected ? Preferences.networks[0].name : @tr("On");
+    private property <string> battery: root.capacity < 0 ? @tr("Unavailable") : root.charging ? @tr("{}% · Charging", root.capacity) : root.plugged ? @tr("{}% · Plugged in", root.capacity) : "\{root.capacity}%";
     private property <string> audio: root.audible < 0 ? @tr("Unavailable") : root.audible == 0 ? @tr("Muted") : @tr("Volume · {}%", round(Preferences.volume));
     private property <string> language-name: Preferences.language == Language.system ? @tr("System default") :
         Preferences.language == Language.english ? @tr("English") : @tr("Russian");
@@ -814,7 +837,7 @@ export component SettingsPage inherits Rectangle {
                     visible: root.radio == 1;
                     title: net.name; subtitle: Preferences.detail(net); selected: net.connected;
                     glyph: @image-url("icons/material/notification_wifi.svg");
-                    interactive: !net.connected && net.supported && !Preferences.working;
+                    interactive: net.supported && !Preferences.working;
                     clicked => {
                         Preferences.selected = net;
                         Preferences.section = Section.password;
@@ -824,7 +847,12 @@ export component SettingsPage inherits Rectangle {
             if root.page == Section.password : VerticalLayout {
                 spacing: 12px;
                 Label { text: Preferences.detail(Preferences.selected); }
-                if Preferences.selected.password : Rectangle {
+                if Preferences.selected.connected : VerticalLayout {
+                    spacing: 4px;
+                    if Preferences.selected.address != "" : Fact { title: @tr("IP address"); value: Preferences.selected.address; }
+                    if Preferences.selected.speed > 0 : Fact { title: @tr("Link speed"); value: @tr("{} Mbit/s", Preferences.selected.speed); }
+                }
+                if Preferences.asks : Rectangle {
                     height: 58px; border-radius: 12px; background: #243940; clip: true;
                     border-color: pass.has-focus ? #ade9d9 : #50676d; border-width: 1px;
                     if pass.text == "" : Text { x: 16px; text: @tr("Network password"); color: #b3c7c7; }
@@ -836,11 +864,22 @@ export component SettingsPage inherits Rectangle {
                         accepted => { Preferences.join(); }
                     }
                 }
-                FilledButton {
+                if !Preferences.selected.connected || Preferences.renew : FilledButton {
                     text: @tr("Connect"); enabled: Preferences.valid;
                     clicked => { Preferences.join(); }
                 }
                 if !Preferences.valid : Text { text: @tr("Enter the network password"); color: #c3ded9; }
+                if Preferences.selected.connected && !Preferences.renew : TonalButton {
+                    text: @tr("Disconnect");
+                    clicked => { Preferences.disconnect(Preferences.selected.key); Preferences.section = Section.wifi; }
+                }
+                if Preferences.selected.known : VerticalLayout {
+                    spacing: 5px;
+                    if Preferences.selected.secured && !Preferences.renew : Row { title: @tr("New password"); subtitle: @tr("If it has changed on the router");
+                        clicked => { Preferences.renew = true; } }
+                    Row { title: @tr("Forget network"); subtitle: @tr("Deletes its password from the phone");
+                        clicked => { Preferences.forget(Preferences.selected.key); Preferences.section = Section.wifi; } }
+                }
             }
             if root.page == Section.sound : VerticalLayout {
                 spacing: 8px;
@@ -1051,7 +1090,7 @@ export component SettingsPage inherits Rectangle {
                 spacing: 5px;
                 Row { title: @tr("Shell"); subtitle: "Cheetah Shell"; interactive: false; }
                 Row { title: @tr("Work area"); subtitle: Preferences.resolution; interactive: false; }
-                Row { title: @tr("Graphics"); subtitle: "Smithay · Slint · OpenGL ES"; interactive: false; }
+                Row { title: @tr("Graphics"); subtitle: "Smithay · Slint · " + Preferences.graphics; interactive: false; }
             }
         }
     }

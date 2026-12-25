@@ -56,6 +56,7 @@ mod launcher;
 mod layout;
 mod layout_transaction;
 mod lifecycle;
+mod low_battery;
 mod runtime;
 mod session;
 mod settings;

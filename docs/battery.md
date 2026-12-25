@@ -36,6 +36,18 @@ does not guess which PDO was selected.
 
 TODO: battery and charging history graphs.
 
+## Without opening the page
+
+- A connected charger gives a click as strong as that of the power menu, also in the dark. On a wireless pad it comes when
+  the pad delivers power, not when the phone touches it. feedbackd's silent profile turns it off.
+- At the charge limit the gauge reports "Discharging". The status bar, the shade and the cover go by the chargers instead
+  and say that the phone is plugged in.
+- At 20 and at 5 percent the shell sends a [notification](../src/low_battery.rs), once per level. A charger takes it back.
+- The main card has the time until the battery is empty, or until it reaches the target. The gauge estimates it from the
+  present current and counts to 100%, a lower target gets its share of that time.
+
+In the dark the shell reads the battery only when the kernel reports a change: every percent, and every cable.
+
 ## Pages and diagnostics
 
 The Settings icon and the gear in the shade open the same in-process task.
@@ -68,7 +80,7 @@ asynchronously. Blocking on its own bus executor previously stalled Snapshot.
 
 | Snapshot data | Source and units |
 |---|---|
-| `bat.*` | max170xx_battery, including cycle_count, charge_full, charge_full_design and charge_now |
+| `bat.*` | max170xx_battery, including cycle_count, charge_full, charge_full_design, charge_now, time_to_empty_now and time_to_full_now in seconds |
 | `usb.*`, `wcin`, `wcin_limit` | MAX77759, including M5 input current, WCIN state and WCIN input ceiling in µA |
 | `rx.*`, `dc.*` | P9412 and PCA9468. Receiver exceptions to the normal Linux units are vrect_mv and negotiated_mw |
 | `pd.*`, `source.N.*`, `sink.N.*` | TCPM contract and Type-C capabilities. Object numbers start at 1. The daemon drops PD samples if the contract changes during enumeration |

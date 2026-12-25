@@ -313,6 +313,10 @@ mod tests {
                 for (tile, src) in [
                     (Tile::Status, rect(0, px(64.), px(32.), px(96.) - px(64.))),
                     (Tile::Status, rect(px(90.), 0, px(192.) - px(90.), px(32.))),
+                    (Tile::Status, {
+                        let [x, y, w, h] = p.marks().0.map(|v| px(f64::from(v)));
+                        rect(x, y, w, h)
+                    }),
                     (Tile::Sprites, rect(0, px(96.), a.pw, px(208.) - px(96.))),
                     (Tile::Drawer, rect(0, a.top, a.pw, a.ph)),
                     (Tile::Shade, rect(a.shade_x, a.shade_y, a.pw, a.ph)),

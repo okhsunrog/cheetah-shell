@@ -173,6 +173,8 @@ pub enum Action {
     Language(Language),
     Scan,
     Connect(String, String),
+    Disconnect(String),
+    Forget(String),
     Search,
     Page(i32),
     Launch(AppTile, crate::launcher::Origin, crate::launcher::Intent),
@@ -287,7 +289,12 @@ pub fn render_bar(
     let bar = GestureBar::new()?;
     let locale = crate::language::load().apply(&bar)?;
     bar.show()?;
-    let status = crate::status::Status::read();
+    #[cfg(feature = "phone")]
+    if matches!(*painter, Painter::Skia(_)) {
+        bar.global::<Preferences>()
+            .set_graphics("Skia · Vulkan".into());
+    }
+    let status = crate::status::Status::read(None);
     apply_status(&bar, &status, locale);
     let actions = Rc::new(RefCell::new(Vec::new()));
     macro_rules! on {
@@ -388,6 +395,8 @@ pub fn render_bar(
     setting!(on_choose_language(language) => Action::Language(language));
     setting!(on_scan() => Action::Scan);
     setting!(on_connect(key,password) => Action::Connect(key.to_string(), password.to_string()));
+    setting!(on_disconnect(key) => Action::Disconnect(key.to_string()));
+    setting!(on_forget(key) => Action::Forget(key.to_string()));
     setting!(on_set_volume(v) => Action::Toggle(Toggle::SetVolume(v.round() as u32)));
     setting!(on_output(key) => Action::Toggle(Toggle::Output(key.to_string())));
     crate::bluetooth::listen(&bar, &actions);
@@ -467,7 +476,13 @@ fn apply_status(bar: &GestureBar, status: &crate::status::Status, locale: Langua
     bar.set_clock(status.clock.as_str().into());
     bar.set_capacity(status.battery);
     bar.set_charging(status.charging);
-    bar.set_wifi(status.wifi);
+    bar.set_plugged(status.plugged);
+    let link = status.wifi.clone().unwrap_or_default();
+    bar.set_wifi(status.wifi.is_some());
+    bar.set_wifi_bars(link.bars.into());
+    bar.set_wifi_name(link.name.into());
+    bar.set_internet(link.internet);
+    bar.set_vpn(status.vpn);
 }
 impl ShellUi {
     /// Another list of installed applications. Tells whether it is another.
@@ -526,6 +541,9 @@ impl ShellUi {
         self.memory = (ram, swap);
         true
     }
+    pub fn status(&self) -> &crate::status::Status {
+        &self.status
+    }
     pub fn refresh_status(&mut self, status: crate::status::Status) -> bool {
         if let Some(observed) = &mut self.observed_status {
             *observed = status;
@@ -535,16 +553,11 @@ impl ShellUi {
         }
     }
     /// Only the standalone test socket can supply a simulated reading.
-    pub fn test_status(&mut self, value: Option<(String, i32)>) {
-        if let Some((clock, battery)) = value {
+    pub fn test_status(&mut self, value: Option<crate::status::Status>) {
+        if let Some(status) = value {
             self.observed_status
                 .get_or_insert_with(|| self.status.clone());
-            self.update_status(crate::status::Status {
-                clock,
-                battery,
-                charging: self.status.charging,
-                wifi: self.status.wifi,
-            });
+            self.update_status(status);
         } else if let Some(latest) = self.observed_status.take() {
             self.update_status(latest);
         }
@@ -556,7 +569,8 @@ impl ShellUi {
         if self.status.clock != status.clock {
             self.invalidate_sprites();
         }
-        if self.status.battery != status.battery || self.status.charging != status.charging {
+        let power = |s: &crate::status::Status| (s.battery, s.charging, s.plugged);
+        if power(&self.status) != power(&status) || self.status.wifi != status.wifi {
             self.invalidate_settings();
         }
         apply_status(&self.bar, &status, self.locale);

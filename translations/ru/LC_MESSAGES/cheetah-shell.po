@@ -1178,6 +1178,7 @@ msgstr "Первое приложение ждёт полминуты"
 
 msgid "While it runs Android takes about 800 MB of memory and some of the battery, also with the display off. Stopping it closes its applications."
 msgstr "Пока Android работает, он занимает около 800 МБ памяти и немного расходует батарею, даже с погасшим экраном. При остановке его приложения закроются."
+
 msgid "Previous track"
 msgstr "Предыдущий трек"
 
@@ -1189,3 +1190,68 @@ msgstr "Воспроизвести"
 
 msgid "Pause"
 msgstr "Пауза"
+msgid "{} min"
+msgstr "{} мин"
+
+msgid "{} h {} min"
+msgstr "{} ч {} мин"
+
+msgid "{} to {}%"
+msgstr "{} до {}%"
+
+msgid "{} left"
+msgstr "ещё {}"
+
+msgid "Battery almost empty"
+msgstr "Батарея почти разряжена"
+
+msgid "Battery low"
+msgstr "Низкий заряд батареи"
+
+msgid "{}% or less. Connect a charger."
+msgstr "{}% или меньше. Подключите зарядку."
+
+msgid "{}% · Plugged in"
+msgstr "{}% · Подключено"
+
+msgid "Plugged in · {}%"
+msgstr "Подключено · {}%"
+
+msgid "No internet"
+msgstr "Нет интернета"
+
+msgid "Wi-Fi connected, no internet"
+msgstr "Wi-Fi подключён, интернета нет"
+
+msgid "The password is wrong."
+msgstr "Пароль не подходит."
+
+msgid "The network does not let the phone in. The password may be wrong or the signal too weak."
+msgstr "Сеть не принимает телефон. Возможно, пароль неверный или сигнал слишком слабый."
+
+msgid "Connected, but the network gave no address. Restarting the router may help."
+msgstr "Сеть приняла телефон, но не выдала адрес. Может помочь перезапуск роутера."
+
+msgid "IP address"
+msgstr "IP-адрес"
+
+msgid "Link speed"
+msgstr "Скорость соединения"
+
+msgid "{} Mbit/s"
+msgstr "{} Мбит/с"
+
+msgid "Disconnect"
+msgstr "Отключиться"
+
+msgid "New password"
+msgstr "Новый пароль"
+
+msgid "If it has changed on the router"
+msgstr "Если его сменили на роутере"
+
+msgid "Forget network"
+msgstr "Забыть сеть"
+
+msgid "Deletes its password from the phone"
+msgstr "Пароль будет удалён с телефона"

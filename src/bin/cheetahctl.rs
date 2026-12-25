@@ -21,7 +21,9 @@ const HELP: &str = "cheetahctl (live commands require cheetah-shell --test-mode)
   pause | resume | advance 100ms
   rotate 0|90|180|270
   mode 1440x3120|1080x2340        panel resolution
-  status HH:MM PERCENT | status system
+  status HH:MM PERCENT [SIGN ...] | status system
+                                  SIGN: battery charging plugged no-wifi wifi1 to wifi4
+                                  offline vpn no-vpn
   tune [reset | NAME NUMBER]
   touch down|move SLOT X Y | touch up SLOT | cancel
   pointer move X Y | pointer down|up | pointer scroll DY

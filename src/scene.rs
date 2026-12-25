@@ -525,6 +525,8 @@ impl Plan {
                 (spot.x - dp(18.), spot.y + dp(8.))
             };
             strip(38, 68, 16, 16, rect(at.0, at.1, side, side));
+            let ([x, y, w, h], at) = p.marks();
+            strip(x, y, w, h, at);
         }
     }
     fn handle(&mut self, f: &ShellFrame, edge_to_edge: bool) {

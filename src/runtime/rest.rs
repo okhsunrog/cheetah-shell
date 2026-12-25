@@ -55,6 +55,7 @@ impl Compositor {
         let wanted = self.output.native
             && minutes > 0
             && self.shell.dark()
+            && !self.shell.plugged
             && self.sleep.idle()
             && self.shutdown.busy().is_none();
         self.idle_sleep.step(
