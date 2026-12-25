@@ -93,7 +93,7 @@ impl Server {
             dh,
             Role::keyboard,
         );
-        smithay::wayland::text_input::TextInputManagerState::new::<Self>(dh);
+        Self::text_fields(dh);
         smithay::wayland::cursor_shape::CursorShapeManagerState::new::<Self>(dh);
         smithay::wayland::single_pixel_buffer::SinglePixelBufferState::new::<Self>(dh);
         smithay::wayland::idle_inhibit::IdleInhibitManagerState::new::<Self>(dh);

@@ -16,7 +16,8 @@ A text field with focus does not ask for the keyboard: applications focus one wh
 Every window remembers whether its keyboard was up, so it is there again after the shade, a dialog or another application. This
 is forgotten when the window closes.
 
-GNOME Calculator brings its own keys and opens it only by request.
+An application that brings its own keys says so with `on_screen_input_provided`. GNOME Calculator does, and the keyboard opens there
+only by request.
 
 ## How a tap finds its field
 
@@ -25,21 +26,27 @@ What clients do when a field is tapped that has the focus already:
 
 | | |
 | --- | --- |
-| GTK 4, VTE | enable text input again |
-| GTK 3, Firefox | the same, but for any tap in the window, also one on a button |
-| Chromium 158, Qt 6.12 | nothing |
+| GTK 4, VTE, Qt 6 | ask for the keyboard, with the `show_input_panel` of the second version of the protocol |
+| GTK 3, Firefox | enable text input again, but for any tap in the window, also one on a button |
+| Chromium 158 | nothing |
 
 So the keyboard waits 150 ms to see whether the field keeps the focus. For the silent ones a tap near the line of the
 caret counts; its position is part of the protocol. Chromium does not tell it for an empty text area: then any tap does that
 leaves the focus where it was.
 
+Even a client that asks needs a tap: Qt Quick does so for every field that gets the focus.
+
 The window of the tap and that of the field are compared, not their clients: one client shows the windows of all Android
-applications.
+applications. Android also has to hear when the user closes the keyboard, or it goes on believing that it is there and never asks
+again. `denial_text_input_panel_v1`, from droidloom's own compositor, tells it.
 
 ## Squeekboard's side
 
 Squeekboard gets every activation, so it knows the kind of the field and has its layout ready. Only its surface is left out of
 the layout until it is wanted. It appears at once, and nothing depends on a message getting there in time.
+
+Smithay has the first version of text-input-v3 and the input method protocol knows no more. The shell offers the second and keeps
+what it adds to itself.
 
 Without a field nobody activates it. Then the shell calls `SetVisible` of `sm.puri.OSK0`, and squeekboard sends key events
 instead of text. The shell never calls it to hide the keyboard: squeekboard would stay hidden for the next tap in the same field.
@@ -51,7 +58,8 @@ and waits longer each time it does not stay.
 
 [osk.rs](../src/osk.rs) is the decision, without a clock or a Wayland type of its own. [Its tests](../src/osk/tests.rs) are the
 rules above. [server/keyboard.rs](../src/server/keyboard.rs) tells it about fields, focus and touches,
-[layers.rs](../src/server/layers.rs) places the surface or not, [input/keyboard.rs](../src/input/keyboard.rs) is the long press
+[layers.rs](../src/server/layers.rs) places the surface or not, [keyboard/panel.rs](../src/server/keyboard/panel.rs) tells clients
+that it was closed, [input/keyboard.rs](../src/input/keyboard.rs) is the long press
 and [runtime/keyboard.rs](../src/runtime/keyboard.rs) the process.
 
 The journal says why the keyboard opened. `cheetahctl inspect focus` of a test session has `on_screen_keyboard`. With

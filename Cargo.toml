@@ -35,6 +35,7 @@ udev = { version = "0.9.3", features = ["sync"] }
 usbpd = { git = "https://github.com/okhsunrog/usbpd", rev = "5f83f4af6ef161b4585d7aa2a01663a4c50fd4cf", version = "3.1.0" }
 wayland-client = { version = "0.31.15", optional = true }
 wayland-protocols = { version = "0.32.13", features = ["client", "unstable"], optional = true }
+wayland-scanner = "0.31"
 wgpu = { version = "31.0.1", default-features = false, features = ["vulkan"], optional = true }
 zeroize = { version = "1", features = ["serde"] }
 zbus = { version = "5", default-features = false, features = ["tokio"] }
