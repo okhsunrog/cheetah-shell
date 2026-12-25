@@ -341,6 +341,17 @@ impl Compositor {
             self.bar.invalidate_sprites();
             self.scheduler.request(Reason::Layout);
         }
+        if let Some(apps) = updates.apps
+            && self.bar.set_installed(apps)
+        {
+            tracing::info!(
+                count = self.bar.apps.installed().count(),
+                "installed applications"
+            );
+            self.shell.apps.set_catalog(self.bar.apps.clone());
+            self.session.forget_installed();
+            self.scheduler.request(Reason::Shell);
+        }
         if let Some(rules) = updates.rules
             && self.server.set_edge_apps(rules)
         {

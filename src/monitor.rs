@@ -1,5 +1,6 @@
 //! Event-driven inputs for the shell. The frame loop only sees completed values.
 use crate::{
+    launcher::App,
     lifecycle::Pressure,
     services::Services,
     state::ShellState,
@@ -14,6 +15,7 @@ use std::{
     collections::HashSet,
     io,
     mem::MaybeUninit,
+    os::fd::OwnedFd,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -29,6 +31,7 @@ pub struct Updates {
     pub status: Option<Status>,
     pub memory: Option<(Gauge, Gauge)>,
     pub rules: Option<HashSet<String>>,
+    pub apps: Option<Vec<App>>,
 }
 
 enum Update {
@@ -36,6 +39,7 @@ enum Update {
     Status(Status),
     Memory(Gauge, Gauge),
     Rules(HashSet<String>),
+    Apps(Vec<App>),
 }
 type Sink = channel::Sender<Update>;
 
@@ -62,6 +66,7 @@ impl Monitor {
                         Update::Status(s) => shell.updates.status = Some(s),
                         Update::Memory(ram, swap) => shell.updates.memory = Some((ram, swap)),
                         Update::Rules(rules) => shell.updates.rules = Some(rules),
+                        Update::Apps(apps) => shell.updates.apps = Some(apps),
                     }
                 }
             })
@@ -93,6 +98,7 @@ impl Monitor {
         });
         services.spawn(sample_status(screen, dirty, tx.clone()));
         services.spawn(sample_memory(cards, tx.clone()));
+        services.spawn(watch_apps(tx.clone()));
         if let Some(path) = crate::services::preferences::config_file("edge-to-edge") {
             services.spawn(watch_rules(path, tx));
         }
@@ -269,7 +275,7 @@ async fn power_events(dirty: Arc<Notify>) -> io::Result<()> {
     }
 }
 
-fn readable(fd: std::os::fd::OwnedFd) -> io::Result<AsyncFd<std::os::fd::OwnedFd>> {
+fn readable(fd: OwnedFd) -> io::Result<AsyncFd<OwnedFd>> {
     // SAFETY: OwnedFd is moved into the registration and never replaced.
     Ok(unsafe { AsyncFd::register_with_interest(fd, Interest::READABLE) }?)
 }
@@ -313,13 +319,16 @@ pub fn read_rules(path: &Path) -> io::Result<HashSet<String>> {
         .collect())
 }
 
-// Watch the directory so atomic replacement and deletion also work. When
-// the config directory is missing, watch its nearest existing ancestor.
-fn subscribe(path: &Path) -> io::Result<(std::os::fd::OwnedFd, Vec<u8>)> {
-    use inotify::{CreateFlags as C, WatchFlags as W};
-    use std::os::unix::ffi::OsStrExt;
-    let fd = inotify::init(C::NONBLOCK | C::CLOEXEC)?;
-    for dir in path.ancestors().skip(1) {
+fn inotify() -> io::Result<OwnedFd> {
+    use inotify::CreateFlags as C;
+    Ok(inotify::init(C::NONBLOCK | C::CLOEXEC)?)
+}
+
+/// Watch the directory so atomic replacement and deletion also work. When it
+/// is missing, watch its nearest existing ancestor. Returns that.
+fn watch_dir<'a>(fd: &OwnedFd, dir: &'a Path) -> io::Result<&'a Path> {
+    use inotify::WatchFlags as W;
+    for dir in dir.ancestors() {
         let flags = W::CLOSE_WRITE
             | W::CREATE
             | W::MOVED_TO
@@ -327,11 +336,8 @@ fn subscribe(path: &Path) -> io::Result<(std::os::fd::OwnedFd, Vec<u8>)> {
             | W::DELETE
             | W::DELETE_SELF
             | W::MOVE_SELF;
-        match inotify::add_watch(&fd, dir, flags) {
-            Ok(_) => {
-                let name = path.strip_prefix(dir).unwrap().iter().next().unwrap();
-                return Ok((fd, name.as_bytes().to_vec()));
-            }
+        match inotify::add_watch(fd, dir, flags) {
+            Ok(_) => return Ok(dir),
             Err(rio::Errno::NOENT) => continue,
             Err(e) => return Err(e.into()),
         }
@@ -339,7 +345,45 @@ fn subscribe(path: &Path) -> io::Result<(std::os::fd::OwnedFd, Vec<u8>)> {
     Err(io::ErrorKind::NotFound.into())
 }
 
-async fn rule_change(fd: &AsyncFd<std::os::fd::OwnedFd>, name: &[u8]) -> io::Result<()> {
+fn subscribe(path: &Path) -> io::Result<(OwnedFd, Vec<u8>)> {
+    use std::os::unix::ffi::OsStrExt;
+    let fd = inotify()?;
+    let dir = watch_dir(&fd, path.parent().ok_or(io::ErrorKind::NotFound)?)?;
+    let name = path.strip_prefix(dir).unwrap().iter().next().unwrap();
+    Ok((fd, name.as_bytes().to_vec()))
+}
+
+/// A package manager or droidloom writes several files. Read them once.
+const SETTLE: Duration = Duration::from_millis(500);
+
+async fn watch_apps(tx: Sink) {
+    loop {
+        let read = tokio::task::spawn_blocking(|| {
+            let fd = inotify()?;
+            for dir in App::directories() {
+                if let Err(e) = watch_dir(&fd, &dir) {
+                    tracing::warn!(?dir, %e, "cannot watch for applications");
+                }
+            }
+            // After the watches, so that nothing gets lost in between.
+            io::Result::Ok((fd, App::installed()))
+        });
+        let Ok(Ok((fd, apps))) = read.await else {
+            tracing::warn!("cannot watch for applications");
+            return;
+        };
+        if tx.send(Update::Apps(apps)).is_err() {
+            return;
+        }
+        let Ok(watch) = readable(fd) else { return };
+        if watch.readable().await.is_err() {
+            return;
+        }
+        tokio::time::sleep(SETTLE).await;
+    }
+}
+
+async fn rule_change(fd: &AsyncFd<OwnedFd>, name: &[u8]) -> io::Result<()> {
     loop {
         let mut ready = fd.readable().await?;
         let result = ready.try_io(|fd| {
