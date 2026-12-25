@@ -5,6 +5,8 @@ import {SettingsPage, Preferences} from "settings.slint";
 import {CardControls, Header, CardAction} from "recents.slint";
 export {Header, CardAction} from "recents.slint";
 export {PowerUi, BatteryData, PowerOffer, ScreenPrefs, PanelSize, Preferences, NetworkRow, OutputRow, Section, Language, WifiNotice, NetworkState, PinState, AndroidState} from "settings.slint";
+import {BluetoothUi} from "bluetooth.slint";
+export {BluetoothUi, BluetoothDevice, BluetoothPower, BluetoothKind, BluetoothState, BluetoothAsk, BluetoothFault, BluetoothQuestion} from "bluetooth.slint";
 component Meter inherits Rectangle {
     in property <string> name;
     in property <string> amount;
@@ -79,6 +81,12 @@ export component GestureBar inherits Window {
         vertical-alignment: center;
     }
     Rectangle { x: 0px; y: 64px; width: 32px; height: 32px; border-radius: 16px; background: black; }
+    // Its own sprite, see Plan::status. Empty if nothing is connected.
+    if BluetoothUi.count > 0 : Image {
+        x: 38px; y: 68px; width: 16px; height: 16px;
+        source: @image-url("icons/material/device_bluetooth.svg"); colorize: #e7f8f3;
+        accessible-label: "Bluetooth, " + BluetoothUi.status;
+    }
     Text {
         x: 32px; y: 64px; width: root.page-w - 32px; height: 32px;
         text: @tr("No open apps"); font-size: 16px; color: #f3faed;

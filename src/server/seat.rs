@@ -11,12 +11,9 @@ use smithay::{
         wayland_server::{Resource, protocol::wl_surface::WlSurface},
     },
     utils::{Logical, SERIAL_COUNTER},
-    wayland::selection::{
-        SelectionHandler,
-        data_device::{
-            ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
-            set_data_device_focus,
-        },
+    wayland::selection::data_device::{
+        ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
+        set_data_device_focus,
     },
 };
 type InputPoint = smithay::utils::Point<f64, Logical>;

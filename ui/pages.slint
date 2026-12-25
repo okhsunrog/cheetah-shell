@@ -1,5 +1,6 @@
 import {SystemUi, NoticeCard} from "system.slint";
 import {Preferences} from "settings.slint";
+import {BluetoothUi, BluetoothPower} from "bluetooth.slint";
 import {Theme} from "../look/theme.slint";
 export struct AppTile { app-index: int, title: string, icon: image, has-icon: bool, initial: string, android: bool }
 export component AppButton inherits Rectangle {
@@ -130,24 +131,29 @@ export component ShadePage inherits Rectangle {
     tiles := Rectangle {
         property <length> gap: 8px;
         property <length> cell-w: (self.width - self.gap) / 2;
-        property <length> cell-h: root.compact ? 54px : 60px;
+        // Four rows leave two cards of the notifications upright, and end above the edge lying down.
+        property <length> cell-h: root.compact ? clamp((root.height - self.y - 20px - 3 * self.gap) / 4, 38px, 50px)
+            : clamp((root.height - self.y - 369px - 3 * self.gap) / 4, 54px, 60px);
         x: root.pad; y: root.compact ? 142px : 185px; width: (root.split ? parent.width / 2 : parent.width) - 2*root.pad;
-        height: 3 * self.cell-h + 2 * self.gap;
+        height: 4 * self.cell-h + 3 * self.gap;
         Setting { width: tiles.cell-w; height: tiles.cell-h; x: 0; y: 0;
             title: "Wi-Fi"; detail: root.network; active: root.radio; glyph: @image-url("icons/wifi.svg"); toggle => {root.toggle-wifi();} }
         Setting { width: tiles.cell-w; height: tiles.cell-h; x: tiles.cell-w + tiles.gap; y: 0;
-            title: @tr("Sound"); detail: root.sound; active: root.audible; glyph: @image-url("icons/speaker.svg"); toggle => {root.toggle-sound();} }
+            title: "Bluetooth"; detail: BluetoothUi.detail; active: BluetoothUi.lit; available: BluetoothUi.power != BluetoothPower.missing;
+            glyph: @image-url("icons/material/device_bluetooth.svg"); toggle => {BluetoothUi.switch();} }
         Setting { width: tiles.cell-w; height: tiles.cell-h; x: 0; y: tiles.cell-h + tiles.gap;
+            title: @tr("Sound"); detail: root.sound; active: root.audible; glyph: @image-url("icons/speaker.svg"); toggle => {root.toggle-sound();} }
+        Setting { width: tiles.cell-w; height: tiles.cell-h; x: tiles.cell-w + tiles.gap; y: tiles.cell-h + tiles.gap;
             title: @tr("Do not disturb"); detail: SystemUi.quiet ? @tr("Banners hidden") : @tr("tile" => "Off"); active: SystemUi.quiet;
             glyph: @image-url("icons/material/notification_do_not_disturb_on.svg"); toggle => {SystemUi.toggle-quiet();} }
-        Setting { width: tiles.cell-w; height: tiles.cell-h; x: tiles.cell-w + tiles.gap; y: tiles.cell-h + tiles.gap;
+        Setting { width: tiles.cell-w; height: tiles.cell-h; x: 0; y: 2 * (tiles.cell-h + tiles.gap);
             title: @tr("Auto-rotate"); detail: root.rotation-locked ? @tr("tile" => "Off") : @tr("tile" => "On"); active: !root.rotation-locked;
             glyph: @image-url("icons/material/device_screen_rotation.svg"); toggle => {root.toggle-rotation();} }
-        Setting { width: tiles.cell-w; height: tiles.cell-h; x: 0; y: 2 * (tiles.cell-h + tiles.gap);
+        Setting { width: tiles.cell-w; height: tiles.cell-h; x: tiles.cell-w + tiles.gap; y: 2 * (tiles.cell-h + tiles.gap);
             title: @tr("Night Light"); active: Preferences.night-active;
             detail: Preferences.screen.night == 2 ? @tr("Schedule") : Preferences.night-active ? @tr("tile" => "On") : @tr("tile" => "Off");
             glyph: @image-url("icons/material/image_brightness_3.svg"); toggle => {Preferences.screen.night = Preferences.night-active ? 0 : 1;} }
-        Setting { width: tiles.cell-w; height: tiles.cell-h; x: tiles.cell-w + tiles.gap; y: 2 * (tiles.cell-h + tiles.gap);
+        Setting { width: tiles.cell-w; height: tiles.cell-h; x: 0; y: 3 * (tiles.cell-h + tiles.gap);
             title: @tr("Flashlight"); active: root.torch == 1; available: root.torch >= 0;
             detail: root.torch < 0 ? @tr("Unavailable") : root.torch == 1 ? @tr("tile" => "On") : @tr("tile" => "Off");
             glyph: @image-url("icons/material/device_flashlight_on.svg"); toggle => {root.toggle-torch();} }

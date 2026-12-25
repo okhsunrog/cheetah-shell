@@ -176,6 +176,7 @@ pub enum Action {
     Android(crate::android::Request),
     Toggle(Toggle),
     Close,
+    Bluetooth(crate::bluetooth::Command),
 }
 slint::include_modules!();
 
@@ -352,6 +353,7 @@ pub fn render_bar(
     setting!(on_connect(key,password) => Action::Connect(key.to_string(), password.to_string()));
     setting!(on_set_volume(v) => Action::Toggle(Toggle::SetVolume(v.round() as u32)));
     setting!(on_output(key) => Action::Toggle(Toggle::Output(key.to_string())));
+    crate::bluetooth::listen(&bar, &actions);
     let window: Rc<dyn WindowAdapter> = adapter.clone();
     let access = crate::accessibility::Accessibility::new(Rc::downgrade(&window), handle)?;
     let apps = Rc::new(Catalog::load());

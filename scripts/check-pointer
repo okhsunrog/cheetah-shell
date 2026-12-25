@@ -185,10 +185,10 @@ if [[ ${2:-} == rotation ]]; then
     tap() { printf '%s\n' "$1 $2" press release >&3; }
     await_frame startup blue 14,96
     shade first
-    await_frame automatic tile 75,306
-    tap 100 306
+    await_frame automatic tile 75,367
+    tap 100 367
     wait_mode 0
-    await_frame fixed inactive 75,306
+    await_frame fixed inactive 75,367
     swaymsg '[title="^Cheetah"] kill' >/dev/null
     wait "$shell_pid"
     shell_pid=
@@ -196,7 +196,7 @@ if [[ ${2:-} == rotation ]]; then
     shell_pid=$!
     await_frame home workspace 18,696
     shade second
-    await_frame restored inactive 75,306
+    await_frame restored inactive 75,367
     tap 355 68
     await_frame settings row 13,130
     sleep .2
@@ -206,7 +206,7 @@ if [[ ${2:-} == rotation ]]; then
     tap 135 125
     wait_mode auto
     shade third
-    await_frame unlocked tile 75,306
+    await_frame unlocked tile 75,367
     echo 'Rotation lock survived a restart and both Slint controls agree.'
     exit 0
 fi
@@ -352,27 +352,27 @@ if [[ ${2:-} == system ]]; then
     notify "New photo"
     await_frame banner notice 170,63
     printf '%s\n' '160 81' press '160 300' release >&3
-    await_frame inbox notice 134,431
+    await_frame inbox notice 134,492
     snapshot inbox
     # Press Share on id 2, insert id 3 into its slot, then release. Neither
     # action may fire. A fresh tap on the replacement must still work.
-    printf '%s\n' '102 513' press >&3
+    printf '%s\n' '102 574' press >&3
     snapshot pressed
     notify "Arrived during touch"
     snapshot replaced
     echo release >&3
     snapshot released
-    await_frame unchanged notice 134,431
+    await_frame unchanged notice 134,492
     if grep -q 'member=ActionInvoked' "$artifacts/signals.log"; then exit 1; fi
-    printf '%s\n' '102 513' press release >&3
+    printf '%s\n' '102 574' press release >&3
     await_frame after-action blue 14,96
     grep -A2 'member=ActionInvoked' "$artifacts/signals.log" | grep 'uint32 3'
     grep -A2 'member=ActionInvoked' "$artifacts/signals.log" | grep 'string "share"'
     printf '%s\n' '160 12' press '160 755' release >&3
-    await_frame remaining notice 134,431
+    await_frame remaining notice 134,492
     snapshot remaining
-    printf '%s\n' '351 393' press release >&3
-    await_frame cleared shade 134,431
+    printf '%s\n' '351 454' press release >&3
+    await_frame cleared shade 134,492
     echo 'Cover, desktop notifications, banner, action and clear verified.'
     exit 0
 fi
@@ -408,8 +408,8 @@ await_frame light-restored dark 220,165
 printf '%s\n' '95 248' press release >&3
 await_frame wifi-off inactive 120,218
 busctl --address="$DBUS_SYSTEM_BUS_ADDRESS" get-property org.freedesktop.NetworkManager /org/freedesktop/NetworkManager org.freedesktop.NetworkManager WirelessEnabled | grep -qx 'b false'
-printf '%s\n' '294 248' press release >&3
-await_frame muted inactive 315,219
+printf '%s\n' '95 309' press release >&3
+await_frame muted inactive 120,280
 LC_ALL=C pactl get-sink-mute @DEFAULT_SINK@ | grep -qx "Mute: yes"
 printf '%s\n' '160 706' press '160 68' release >&3
 # Wait for the first application row, including the last pixel of shade.

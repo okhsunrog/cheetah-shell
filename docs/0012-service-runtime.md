@@ -10,7 +10,8 @@ connection shares the socket. Concurrent first requests serialize connection
 setup only. A closed connection is replaced on the next request. Do not
 retry an ambiguous write automatically. The shared connection has a
 three-second method timeout. NetworkManager activation has a separate
-overall wait for the connection state.
+overall wait for the connection state. [Bluetooth](0025-bluetooth.md) has a
+connection of its own, because its agent and its search end with it.
 
 Requests return owned values to the UI thread via a per-request channel.
 The service posts a calloop ping after sending the result or dropping the

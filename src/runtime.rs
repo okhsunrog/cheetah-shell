@@ -165,7 +165,11 @@ impl Compositor {
                 render::Composer::Gles(Box::new(render::Composition::new(gles)?))
             }
         };
-        let session = session::Session::new(beside_camera);
+        let mut session = session::Session::new(beside_camera);
+        // Another session leaves the Bluetooth of its computer alone.
+        if native || std::env::var_os("CHEETAH_BLUETOOTH").is_some() {
+            session.bluetooth.start(&services);
+        }
 
         bar.bar.set_beside_camera(beside_camera);
         #[cfg(feature = "phone")]

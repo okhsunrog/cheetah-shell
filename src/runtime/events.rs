@@ -385,15 +385,15 @@ impl Compositor {
             });
             self.bar.actions.borrow_mut().clear();
         }
-        if !self.server.lock.held()
-            && self.session.update(
-                &mut self.bar,
-                &mut self.shell,
-                &self.socket,
-                &mut self.server.activation,
-                &self.services,
-            )
-        {
+        if self.server.lock.held() {
+            self.session.bluetooth.hide();
+        } else if self.session.update(
+            &mut self.bar,
+            &mut self.shell,
+            &self.socket,
+            &mut self.server.activation,
+            &self.services,
+        ) {
             self.scheduler.request(Reason::Shell);
         }
         self.bar.show_fields(self.shell.field_page());
