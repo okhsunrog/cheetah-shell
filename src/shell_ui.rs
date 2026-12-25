@@ -179,6 +179,7 @@ pub enum Action {
     Bluetooth(crate::bluetooth::Command),
     CountStorage,
     Application(crate::applications::Command),
+    Layout(crate::layouts::Command),
 }
 slint::include_modules!();
 
@@ -356,6 +357,7 @@ pub fn render_bar(
     setting!(on_set_volume(v) => Action::Toggle(Toggle::SetVolume(v.round() as u32)));
     setting!(on_output(key) => Action::Toggle(Toggle::Output(key.to_string())));
     crate::bluetooth::listen(&bar, &actions);
+    crate::layouts::listen(&bar.global::<KeyboardUi>(), &actions);
     crate::applications::listen(&bar.global::<AppsUi>(), &actions);
     let queue = actions.clone();
     bar.global::<StorageUi>()

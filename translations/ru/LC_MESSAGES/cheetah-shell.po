@@ -220,6 +220,33 @@ msgstr "Приложения"
 msgid "Security"
 msgstr "Безопасность"
 
+msgid "Layouts on the screen"
+msgstr "Раскладки на экране"
+
+msgid "The layouts cannot be read or changed now."
+msgstr "Сейчас раскладки нельзя прочитать или изменить."
+
+msgid "On-screen keyboard"
+msgstr "Экранная клавиатура"
+
+msgid "In use"
+msgstr "Используется"
+
+msgid "Move {} up"
+msgstr "Переместить {} выше"
+
+msgid "Remove {}"
+msgstr "Убрать {}"
+
+msgid "The globe key of the keyboard switches between them."
+msgstr "Переключает их клавиша с глобусом."
+
+msgid "Add a layout"
+msgstr "Добавить раскладку"
+
+msgid "Add {}"
+msgstr "Добавить {}"
+
 msgid "Keyboard"
 msgstr "Клавиатура"
 

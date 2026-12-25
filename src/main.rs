@@ -9,6 +9,7 @@ mod burst;
 #[cfg_attr(not(feature = "phone"), allow(dead_code))]
 mod cadence;
 mod capture;
+mod dconf;
 mod display;
 #[cfg(feature = "phone")]
 mod dqe;
@@ -56,6 +57,7 @@ mod language;
 mod launcher;
 mod layout;
 mod layout_transaction;
+mod layouts;
 mod lifecycle;
 mod runtime;
 mod session;

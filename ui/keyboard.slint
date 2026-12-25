@@ -1,0 +1,10 @@
+// Layouts of the on-screen keyboard. src/layouts.rs writes them.
+export struct KeyboardLayout { id: string, name: string }
+export global KeyboardUi {
+    in property <[KeyboardLayout]> chosen;
+    in property <[KeyboardLayout]> others;
+    in property <bool> failed;
+    callback add(string);
+    callback remove(string);
+    callback raise(string);
+}

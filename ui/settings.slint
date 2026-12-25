@@ -3,6 +3,7 @@ import { SystemUi } from "system.slint";
 import { BluetoothUi, BluetoothDevice, BluetoothPower, BluetoothState, BluetoothAsk, BluetoothQuestion } from "bluetooth.slint";
 import { StorageUi } from "storage.slint";
 import { AppsUi, ApplicationRow } from "applications.slint";
+import { KeyboardUi } from "keyboard.slint";
 import { Palette } from "std-widgets.slint";
 
 export enum NetworkState { connected, saved, open, psk, sae, other }
@@ -14,7 +15,7 @@ export struct NetworkRow {
     key: string, name: string, state: NetworkState, strength: int, connected: bool, password: bool, supported: bool,
 }
 export struct OutputRow { key: string, name: string, active: bool, speakers: bool }
-export enum Section { main, wifi, password, sound, display, battery, charge, pd, cable, health, readings, about, language, colors, night, motion, security, timeout, sleep, android, bluetooth, bluetooth-device, storage, apps, app }
+export enum Section { main, wifi, password, sound, display, battery, charge, pd, cable, health, readings, about, language, colors, night, motion, security, timeout, sleep, android, bluetooth, bluetooth-device, storage, apps, app, keyboard }
 export struct ScreenPrefs {
     profile: int, kelvin: int, saturation: int, correction: int,
     night: int, start: int, end: int, warmth: int,
@@ -739,6 +740,38 @@ component ApplicationPanel inherits VerticalLayout {
     Hint { text: root.app.android ? @tr("Android applications are removed in Android's own settings.") : @tr("It belongs to the configuration of the system, so it cannot be removed here."); }
 }
 
+component KeyButton inherits Rectangle {
+    in property <image> glyph;
+    in property <string> label;
+    in property <bool> enabled: true;
+    callback clicked();
+    width: 54px; border-radius: 17px; background: touch.pressed ? #384c50 : #213137;
+    accessible-role: button; accessible-label: root.label; accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    Image { width: 23px; height: 23px; source: root.glyph; colorize: root.enabled ? #c8dedc : #4d6265; }
+    touch := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+}
+component KeyboardPanel inherits VerticalLayout {
+    spacing: 5px;
+    if KeyboardUi.failed : Hint { text: @tr("The layouts cannot be read or changed now."); }
+    if KeyboardUi.chosen.length > 0 : Label { text: @tr("On-screen keyboard"); }
+    for layout[i] in KeyboardUi.chosen : HorizontalLayout {
+        spacing: 5px;
+        Row { horizontal-stretch: 1; title: layout.name; subtitle: i == 0 ? @tr("In use") : layout.id; selected: i == 0; interactive: false; }
+        KeyButton { label: @tr("Move {} up", layout.name); glyph: @image-url("icons/material/navigation_expand_less.svg"); enabled: i > 0;
+            clicked => { KeyboardUi.raise(layout.id); } }
+        KeyButton { label: @tr("Remove {}", layout.name); glyph: @image-url("icons/material/navigation_close.svg"); enabled: KeyboardUi.chosen.length > 1;
+            clicked => { KeyboardUi.remove(layout.id); } }
+    }
+    if KeyboardUi.chosen.length > 0 : Hint { text: @tr("The globe key of the keyboard switches between them."); }
+    if KeyboardUi.others.length > 0 : Label { text: @tr("Add a layout"); }
+    for layout in KeyboardUi.others : HorizontalLayout {
+        spacing: 5px;
+        Fact { horizontal-stretch: 1; title: layout.name; value: layout.id; }
+        KeyButton { label: @tr("Add {}", layout.name); glyph: @image-url("icons/material/content_add.svg"); clicked => { KeyboardUi.add(layout.id); } }
+    }
+}
+
 component StoragePanel inherits VerticalLayout {
     spacing: 5px;
     Rectangle {
@@ -814,6 +847,7 @@ export component SettingsPage inherits Rectangle {
         root.page == Section.storage ? @tr("Storage") :
         root.page == Section.apps ? @tr("Apps") :
         root.page == Section.app ? AppsUi.selected.title :
+        root.page == Section.keyboard ? @tr("Keyboard") :
         root.page == Section.timeout ? @tr("Screen timeout") :
         root.page == Section.sleep ? @tr("Sleep when idle") :
         root.page == Section.bluetooth ? "Bluetooth" :
@@ -865,7 +899,7 @@ export component SettingsPage inherits Rectangle {
                 Row { title: @tr("Security"); glyph: @image-url("icons/material/action_lock.svg");
                     subtitle: Preferences.pin == PinState.on ? @tr("Screen lock: PIN") : Preferences.wake-screen ? @tr("Screen lock: swipe") : @tr("No screen lock");
                     clicked => {Preferences.section = Section.security;} }
-                Pending { title: @tr("Keyboard"); glyph: @image-url("icons/material/hardware_keyboard.svg"); }
+                Row { title: @tr("Keyboard"); subtitle: @tr("Layouts on the screen"); glyph: @image-url("icons/material/hardware_keyboard.svg"); clicked => {Preferences.section = Section.keyboard;} }
                 Pending { title: @tr("Accessibility"); glyph: @image-url("icons/material/action_accessibility.svg"); }
                 Row { title: @tr("About device"); subtitle: "Cheetah Shell"; glyph: @image-url("icons/material/action_info.svg"); clicked => {Preferences.section = Section.about;} }
             }
@@ -992,6 +1026,7 @@ export component SettingsPage inherits Rectangle {
                 for app in AppsUi.applications : ApplicationButton { app: app; }
             }
             if root.page == Section.app : ApplicationPanel {}
+            if root.page == Section.keyboard : KeyboardPanel {}
             if root.page == Section.android : VerticalLayout {
                 spacing: 5px;
                 Row {
