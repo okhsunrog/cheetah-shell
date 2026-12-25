@@ -468,7 +468,8 @@ least 5725 lux and kernel temperature/time checks. Do not grant the shell
 access to fingerprint illumination.
 
 Without a touch the display dims and goes dark after a minute.
-Settings → Display → Screen timeout changes that. See
+Settings → Display → Screen timeout changes that. Sleep when idle, below
+it, is off by default: a sleeping phone gets no messages. See
 [when nobody is there](docs/0025-idle.md).
 
 ## Wake screen, sound and notifications

@@ -33,6 +33,7 @@ impl Compositor {
         [
             self.sleep
                 .timeout(now, self.session.power_requested.is_some()),
+            self.idle_sleep.timeout(now),
             self.shutdown.timeout(now),
             self.rest_timeout(now),
             self.shell.pin.timeout(now),
@@ -272,6 +273,7 @@ impl Compositor {
             }
             self.scheduler.invalidate();
         }
+        self.sleep_when_idle(now);
         self.server
             .lock
             .confirm_shown(self.frames.borrow().shown_id());

@@ -10,7 +10,7 @@ export struct NetworkRow {
     key: string, name: string, state: NetworkState, strength: int, connected: bool, password: bool, supported: bool,
 }
 export struct OutputRow { key: string, name: string, active: bool, speakers: bool }
-export enum Section { main, wifi, password, sound, display, battery, charge, pd, cable, health, readings, about, language, colors, night, motion, security, timeout }
+export enum Section { main, wifi, password, sound, display, battery, charge, pd, cable, health, readings, about, language, colors, night, motion, security, timeout, sleep }
 export struct ScreenPrefs {
     profile: int, kelvin: int, saturation: int, correction: int,
     night: int, start: int, end: int, warmth: int,
@@ -20,6 +20,8 @@ export struct ScreenPrefs {
     width: int, height: int,
     // Seconds until the display goes dark by itself. Zero is never.
     timeout: int,
+    // Minutes in the dark until the phone sleeps. Zero is never.
+    sleep: int,
 }
 export struct PanelSize { width: int, height: int }
 export struct BatteryData {
@@ -159,7 +161,7 @@ export global Preferences {
     public pure function duration(seconds: int) -> string {
         return seconds == 0 ? @tr("Never") : seconds == 15 ? @tr("15 seconds") : seconds == 30 ? @tr("30 seconds") :
             seconds == 60 ? @tr("1 minute") : seconds == 120 ? @tr("2 minutes") : seconds == 300 ? @tr("5 minutes") :
-            seconds == 600 ? @tr("10 minutes") : @tr("{} s", seconds);
+            seconds == 600 ? @tr("10 minutes") : seconds == 900 ? @tr("15 minutes") : @tr("{} s", seconds);
     }
     public function join() {
         if self.valid {
@@ -183,7 +185,7 @@ export global Preferences {
         } else if self.section == Section.charge || self.section == Section.pd ||
                   self.section == Section.health || self.section == Section.readings {
             self.section = Section.battery;
-        } else if self.section == Section.colors || self.section == Section.night || self.section == Section.motion || self.section == Section.timeout {
+        } else if self.section == Section.colors || self.section == Section.night || self.section == Section.motion || self.section == Section.timeout || self.section == Section.sleep {
             self.section = Section.display;
         } else if self.section == Section.password {
             self.section = Section.wifi;
@@ -556,6 +558,7 @@ export component SettingsPage inherits Rectangle {
         root.page == Section.readings ? @tr("Readings") :
         root.page == Section.security ? @tr("Security") :
         root.page == Section.timeout ? @tr("Screen timeout") :
+        root.page == Section.sleep ? @tr("Sleep when idle") :
         root.page == Section.battery ? @tr("Battery") : @tr("About device");
     changed page => { scroll.content-y = 0px; }
     header := Rectangle {
@@ -706,6 +709,8 @@ export component SettingsPage inherits Rectangle {
                 }
                 Row { title: @tr("Screen timeout"); subtitle: Preferences.duration(Preferences.screen.timeout);
                     clicked => { Preferences.section = Section.timeout; } }
+                Row { title: @tr("Sleep when idle"); subtitle: Preferences.duration(Preferences.screen.sleep * 60);
+                    clicked => { Preferences.section = Section.sleep; } }
                 Label { text: @tr("Appearance"); }
                 Row { title: @tr("Colors"); subtitle: Preferences.screen.profile == 0 ? @tr("Adaptive") : Preferences.screen.profile == 1 ? @tr("Natural") : Preferences.screen.profile == 2 ? @tr("Native") : @tr("Custom");
                     clicked => { Preferences.section = Section.colors; } }
@@ -745,6 +750,16 @@ export component SettingsPage inherits Rectangle {
                     clicked => { Preferences.screen.timeout = seconds; }
                 }
                 Hint { text: @tr("The display dims a few seconds before. The first touch only lights it again. It stays on while a film plays, and the lock screen goes dark after 10 seconds."); }
+            }
+            if root.page == Section.sleep : VerticalLayout {
+                spacing: 5px;
+                for minutes in [0, 1, 5, 15] : Row {
+                    title: Preferences.duration(minutes * 60);
+                    selected: Preferences.screen.sleep == minutes;
+                    clicked => { Preferences.screen.sleep = minutes; }
+                }
+                Hint { text: @tr("Counts from the moment the display goes dark, on battery only. Messages do not arrive while the phone sleeps, and downloads stop. Press the power button to wake it."); }
+                Hint { text: @tr("Sound, a charger, a login over SSH and applications that ask for it keep the phone awake."); }
             }
             if root.page == Section.colors : VerticalLayout {
                 spacing: 5px;

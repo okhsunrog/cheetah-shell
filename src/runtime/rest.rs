@@ -49,6 +49,20 @@ impl Compositor {
         }
     }
 
+    pub(super) fn sleep_when_idle(&mut self, now: Instant) {
+        let minutes = self.output.screen.sleep as u64;
+        let wanted = self.output.native
+            && minutes > 0
+            && self.shell.dark()
+            && self.sleep.idle()
+            && self.shutdown.busy().is_none();
+        self.idle_sleep.step(
+            now,
+            wanted.then(|| Duration::from_secs(minutes * 60)),
+            |operation| operation.request(&self.services),
+        );
+    }
+
     /// Returns whether the display goes dark now.
     pub(super) fn rest(&mut self, now: Instant) -> bool {
         self.shell.close_late(idle::boot_time());

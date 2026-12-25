@@ -932,3 +932,15 @@ msgstr "Отключение экрана"
 
 msgid "The display dims a few seconds before. The first touch only lights it again. It stays on while a film plays, and the lock screen goes dark after 10 seconds."
 msgstr "За несколько секунд до этого экран темнеет, первое касание только возвращает яркость. Во время фильма экран не гаснет, а экран блокировки гаснет через 10 секунд."
+
+msgid "15 minutes"
+msgstr "15 минут"
+
+msgid "Sleep when idle"
+msgstr "Автоматический сон"
+
+msgid "Counts from the moment the display goes dark, on battery only. Messages do not arrive while the phone sleeps, and downloads stop. Press the power button to wake it."
+msgstr "Время идёт с момента, когда экран погас, и только при работе от батареи. Пока телефон спит, сообщения не приходят, а загрузки останавливаются. Разбудить его можно кнопкой питания."
+
+msgid "Sound, a charger, a login over SSH and applications that ask for it keep the phone awake."
+msgstr "Телефон не заснёт, пока играет звук, подключена зарядка, открыт вход по SSH или об этом просит приложение."

@@ -26,12 +26,50 @@ fn available() -> bool {
         )
 }
 
+/// Whether one of logind's locks, "shutdown:sleep:idle" for example, is about
+/// a sleep that nobody asked for.
+fn inhibited(blocked: &str) -> bool {
+    blocked
+        .split(':')
+        .any(|what| matches!(what, "sleep" | "idle"))
+}
+
+async fn login(bus: &zbus::Connection) -> zbus::Result<zbus::Proxy<'static>> {
+    zbus::Proxy::new(
+        bus,
+        "org.freedesktop.login1",
+        "/org/freedesktop/login1",
+        "org.freedesktop.login1.Manager",
+    )
+    .await
+}
+
+/// Sleep would end the work of whoever is logged in over the network.
+async fn ensure_nobody_remote(
+    bus: &zbus::Connection,
+    manager: &zbus::Proxy<'_>,
+) -> anyhow::Result<()> {
+    use zbus::zvariant::OwnedObjectPath;
+    type Session = (String, u32, String, String, OwnedObjectPath);
+    let sessions: Vec<Session> = manager.call("ListSessions", &()).await?;
+    for (id, .., path) in sessions {
+        let service = "org.freedesktop.login1";
+        let session =
+            zbus::Proxy::new(bus, service, path, "org.freedesktop.login1.Session").await?;
+        let remote: bool = session.get_property("Remote").await?;
+        anyhow::ensure!(!remote, "session {id} comes over the network");
+    }
+    Ok(())
+}
+
 type Reply = std::sync::mpsc::Receiver<anyhow::Result<()>>;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Operation {
     CheckPower,
     WaitForPanel,
+    /// Before a sleep that nobody asked for: is the phone at rest?
+    CheckRest,
     Suspend,
 }
 
@@ -62,15 +100,22 @@ impl Operation {
                     })
                     .await??;
                 }
+                Self::CheckRest => {
+                    let bus = bus.get().await?;
+                    let manager = login(&bus).await?;
+                    let blocked: String = manager.get_property("BlockInhibited").await?;
+                    anyhow::ensure!(!inhibited(&blocked), "inhibited: {blocked}");
+                    ensure_nobody_remote(&bus, &manager).await?;
+                    tokio::task::spawn_blocking(|| {
+                        anyhow::ensure!(available(), "external power or unknown power state");
+                        let sound = crate::pulse::Server::connect()?.busy()?;
+                        anyhow::ensure!(!sound, "sound is played or recorded");
+                        Ok(())
+                    })
+                    .await??;
+                }
                 Self::Suspend => {
-                    let connection = bus.get().await?;
-                    let manager = zbus::Proxy::new(
-                        &connection,
-                        "org.freedesktop.login1",
-                        "/org/freedesktop/login1",
-                        "org.freedesktop.login1.Manager",
-                    )
-                    .await?;
+                    let manager = login(&bus.get().await?).await?;
                     // Revalidate after the asynchronous connection setup. No
                     // automatic retry of this request, even on loss of the bus.
                     anyhow::ensure!(
@@ -104,6 +149,10 @@ impl ManualSleep {
             Self::Idle | Self::Waiting(..) => None,
             Self::Failed(until) => Some(until.saturating_duration_since(now)),
         }
+    }
+
+    pub fn idle(&self) -> bool {
+        matches!(self, Self::Idle)
     }
 
     pub fn failed(&self) -> bool {
@@ -151,7 +200,7 @@ impl ManualSleep {
                 *self = match stage {
                     CheckPower => Self::Waiting(WaitForPanel, send(WaitForPanel)),
                     WaitForPanel => Self::Waiting(Suspend, send(Suspend)),
-                    Suspend => Self::Idle,
+                    CheckRest | Suspend => Self::Idle,
                 };
                 toggle
             }
@@ -164,9 +213,113 @@ impl ManualSleep {
     }
 }
 
+/// Sleep after some time in the dark. Nobody waits for it, so it lights
+/// nothing and shows no error: what stands in the way is asked again later.
+#[derive(Default)]
+pub struct IdleSleep {
+    due: Option<Instant>,
+    waiting: Option<(Operation, Reply)>,
+}
+
+impl IdleSleep {
+    /// After a refusal, and after something else than the user woke the phone.
+    const AGAIN: Duration = Duration::from_secs(60);
+
+    pub fn timeout(&self, now: Instant) -> Option<Duration> {
+        self.due
+            .filter(|_| self.waiting.is_none())
+            .map(|due| due.saturating_duration_since(now))
+    }
+
+    /// `delay` is there while the display is dark and sleep is wanted.
+    pub fn step(
+        &mut self,
+        now: Instant,
+        delay: Option<Duration>,
+        send: impl FnOnce(Operation) -> Reply,
+    ) {
+        use std::sync::mpsc::TryRecvError;
+        let Some(delay) = delay else {
+            *self = Self::default();
+            return;
+        };
+        let Some((stage, reply)) = &self.waiting else {
+            if now >= *self.due.get_or_insert(now + delay) {
+                self.waiting = Some((Operation::CheckRest, send(Operation::CheckRest)));
+            }
+            return;
+        };
+        match (stage, reply.try_recv()) {
+            (_, Err(TryRecvError::Empty)) => {}
+            (Operation::CheckRest, Ok(Ok(()))) => {
+                self.waiting = Some((Operation::Suspend, send(Operation::Suspend)));
+            }
+            (stage, result) => {
+                if !matches!(result, Ok(Ok(()))) {
+                    tracing::info!(?stage, ?result, "the phone stays awake");
+                }
+                self.waiting = None;
+                self.due = Some(now + Self::AGAIN);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_locks_on_sleep_and_idle_keep_the_phone_awake() {
+        for blocked in ["sleep", "shutdown:sleep", "handle-power-key:idle"] {
+            assert!(inhibited(blocked), "{blocked}");
+        }
+        for blocked in ["", "shutdown", "handle-power-key:handle-lid-switch"] {
+            assert!(!inhibited(blocked), "{blocked}");
+        }
+    }
+
+    #[test]
+    fn the_phone_sleeps_once_after_its_time_in_the_dark() {
+        let start = Instant::now();
+        let delay = Some(Duration::from_secs(300));
+        let mut sleep = IdleSleep::default();
+        sleep.step(start, delay, never);
+        assert_eq!(sleep.timeout(start), delay);
+        let mut asked = vec![];
+        let mut send = |op| {
+            asked.push(op);
+            reply(Ok(()))
+        };
+        let due = start + Duration::from_secs(300);
+        sleep.step(due, delay, &mut send);
+        assert_eq!(sleep.timeout(due), None, "the answer wakes the loop");
+        sleep.step(due, delay, &mut send);
+        assert_eq!(asked, [Operation::CheckRest, Operation::Suspend]);
+        // Awake again and still dark: something else than the user.
+        sleep.step(due, delay, never);
+        assert_eq!(sleep.timeout(due), Some(IdleSleep::AGAIN));
+    }
+
+    #[test]
+    fn a_refusal_is_asked_again_and_light_forgets_everything() {
+        let start = Instant::now();
+        let delay = Some(Duration::from_secs(60));
+        let mut sleep = IdleSleep::default();
+        sleep.step(start, delay, never);
+        let due = start + Duration::from_secs(60);
+        sleep.step(due, delay, |_| reply(Err(anyhow::anyhow!("sound"))));
+        sleep.step(due, delay, never);
+        sleep.step(due + Duration::from_secs(59), delay, never);
+        let (tx, rx) = std::sync::mpsc::channel();
+        sleep.step(due + IdleSleep::AGAIN, delay, |_| rx);
+        sleep.step(due + IdleSleep::AGAIN, None, never);
+        assert!(tx.send(Ok(())).is_err(), "a late yes puts nobody to sleep");
+        assert_eq!(sleep.timeout(start), None);
+        let later = due + Duration::from_secs(600);
+        sleep.step(later, delay, never);
+        assert_eq!(sleep.timeout(later), delay);
+    }
 
     #[test]
     fn wireless_detection_allows_sleep_only_off_pad() {

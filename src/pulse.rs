@@ -5,6 +5,7 @@ use anyhow::{Context as _, Result, ensure};
 use libpulse_binding::{
     callbacks::ListResult,
     context::{Context, FlagSet, State},
+    def::{SinkState, SourceState},
     mainloop::standard::Mainloop,
     operation::{self, Operation},
     proplist::Proplist,
@@ -27,6 +28,7 @@ pub struct Sink {
     pub mute: bool,
     pub volume: ChannelVolumes,
     pub properties: Proplist,
+    running: bool,
 }
 
 pub struct Server {
@@ -99,6 +101,7 @@ impl Server {
                     mute: sink.mute,
                     volume: sink.volume,
                     properties: sink.proplist.clone(),
+                    running: sink.state == SinkState::Running,
                 });
             }
         });
@@ -114,6 +117,26 @@ impl Server {
         });
         self.wait(asked)?;
         found.take().context("no default output")
+    }
+
+    /// Something is heard or recorded. Reading along with an output is not.
+    pub fn busy(&mut self) -> Result<bool> {
+        if self.sinks()?.iter().any(|sink| sink.running) {
+            return Ok(true);
+        }
+        let found = Rc::new(RefCell::new(false));
+        let recording = found.clone();
+        let asked = self
+            .context
+            .introspect()
+            .get_source_info_list(move |entry| {
+                if let ListResult::Item(source) = entry {
+                    *recording.borrow_mut() |=
+                        source.monitor_of_sink.is_none() && source.state == SourceState::Running;
+                }
+            });
+        self.wait(asked)?;
+        Ok(found.take())
     }
 
     fn change<G: ?Sized>(

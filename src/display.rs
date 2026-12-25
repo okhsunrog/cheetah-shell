@@ -117,6 +117,8 @@ options! {
     height: 0, 0, 16384;
     // Seconds without a touch until the display goes dark. Zero is never.
     timeout: 60, 0, 600;
+    // Minutes in the dark until the phone sleeps. Zero is never.
+    sleep: 0, 0, 60;
 }
 
 /// Pixel size of a connector mode.

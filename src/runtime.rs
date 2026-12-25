@@ -47,6 +47,7 @@ pub struct Compositor {
     session: session::Session,
     notices: notifications::Hub,
     sleep: sleep::ManualSleep,
+    idle_sleep: sleep::IdleSleep,
     idle: crate::idle::Idle,
     /// The display may go dark by itself.
     resting: bool,
@@ -301,6 +302,7 @@ impl Compositor {
             session,
             notices,
             sleep: Default::default(),
+            idle_sleep: Default::default(),
             idle: Default::default(),
             resting: Self::rests(native),
             accelerometer,
