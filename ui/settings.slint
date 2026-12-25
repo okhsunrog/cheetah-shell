@@ -9,6 +9,8 @@ import { Palette } from "std-widgets.slint";
 
 export enum NetworkState { connected, saved, open, psk, sae, other }
 export enum WifiNotice { none, scanning, missing, connecting, failed, unavailable, password, refused, address, unchanged }
+// The other system on the phone: nothing asked, on the way there, refused.
+export enum OtherStep { ready, restarting, failed }
 export enum AndroidState { missing, stopped, starting, running, stopping, failed }
 export enum PinState { missing, off, on, unknown }
 export enum Language { system, english, russian }
@@ -17,7 +19,7 @@ export struct NetworkRow {
     known: bool, secured: bool, address: string, speed: int,
 }
 export struct OutputRow { key: string, name: string, active: bool, speakers: bool }
-export enum Section { main, wifi, password, sound, display, battery, charge, pd, cable, health, readings, about, language, colors, night, motion, security, timeout, sleep, android, bluetooth, bluetooth-device, notices, storage, apps, app, keyboard, accessibility, wallpaper }
+export enum Section { main, wifi, password, sound, display, battery, charge, pd, cable, health, readings, about, language, colors, night, motion, security, timeout, sleep, android, bluetooth, bluetooth-device, notices, other-system, storage, apps, app, keyboard, accessibility, wallpaper }
 export struct ScreenPrefs {
     profile: int, kelvin: int, saturation: int, correction: int,
     night: int, start: int, end: int, warmth: int,
@@ -136,6 +138,9 @@ export global Preferences {
     callback change-pin();
     callback remove-pin();
     in-out property <AndroidState> android;
+    in-out property <string> other-system;
+    in-out property <OtherStep> other-step;
+    callback restart-other();
     in-out property <bool> android-at-start;
     callback android-run(bool);
     callback android-start-with-phone(bool);
@@ -905,6 +910,7 @@ export component SettingsPage inherits Rectangle {
         root.page == Section.readings ? @tr("Readings") :
         root.page == Section.security ? @tr("Security") :
         root.page == Section.android ? "Android" :
+        root.page == Section.other-system ? @tr("Other system") :
         root.page == Section.storage ? @tr("Storage") :
         root.page == Section.apps ? @tr("Apps") :
         root.page == Section.app ? AppsUi.selected.title :
@@ -975,6 +981,8 @@ export component SettingsPage inherits Rectangle {
                     clicked => {Preferences.section = Section.security;} }
                 Row { title: @tr("Keyboard"); subtitle: @tr("Layouts on the screen"); glyph: @image-url("icons/material/hardware_keyboard.svg"); clicked => {Preferences.section = Section.keyboard;} }
                 Row { title: @tr("Accessibility"); subtitle: @tr("Text size, color correction"); glyph: @image-url("icons/material/action_accessibility.svg"); clicked => {Preferences.section = Section.accessibility;} }
+                if Preferences.other-system != "" : Row { title: @tr("Other system"); subtitle: @tr("Restart into {}", Preferences.other-system);
+                    glyph: @image-url("icons/material/action_swap_horiz.svg"); accent: #a8b8c5; clicked => {Preferences.section = Section.other-system;} }
                 Row { title: @tr("About device"); subtitle: "Cheetah Shell"; glyph: @image-url("icons/material/action_info.svg"); clicked => {Preferences.section = Section.about;} }
             }
             if root.page == Section.language : VerticalLayout {
@@ -1125,6 +1133,17 @@ export component SettingsPage inherits Rectangle {
                 Row { title: @tr("Display scale"); subtitle: @tr("Makes everything larger, the shell too"); clicked => { Preferences.section = Section.motion; } }
                 Row { title: @tr("Color correction"); subtitle: Preferences.screen.correction == 0 ? @tr("Off") : @tr("On");
                     clicked => { Preferences.section = Section.colors; } }
+            }
+            if root.page == Section.other-system : VerticalLayout {
+                spacing: 12px;
+                Hint { text: @tr("{} has a system of its own on this phone. Running applications will close.", Preferences.other-system); }
+                Hint { text: @tr("It is a visit: the next restart there starts this system again."); }
+                FilledButton {
+                    enabled: Preferences.other-step != OtherStep.restarting;
+                    text: Preferences.other-step == OtherStep.restarting ? @tr("Restarting…") : @tr("Restart into {}", Preferences.other-system);
+                    clicked => { Preferences.restart-other(); }
+                }
+                if Preferences.other-step == OtherStep.failed : Text { text: @tr("The switch was refused. Nothing has changed."); color: #ffbeb6; wrap: word-wrap; }
             }
             if root.page == Section.android : VerticalLayout {
                 spacing: 5px;

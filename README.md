@@ -108,6 +108,8 @@ separate `display` file controls adaptive brightness. Explicit
 
 Settings → System → Shell language switches between the system default, English and Russian. The selection applies immediately and persists in `$XDG_CONFIG_HOME/cheetah-shell/language` (default `~/.config/cheetah-shell/language`). It affects the shell and launcher names. Applications inherit the session environment.
 
+On a phone with a second operating system, Settings → Other system restarts into it. `CHEETAH_OTHER_SYSTEM="UNIT NAME"` (NixOS: `services.cheetah-shell.otherSystem`) names the systemd service that switches and restarts, and what to call the other system. The shell starts that service and shows a refusal. Without the variable there is no such page.
+
 The [Settings design](docs/0004-system-settings.md) covers task lifetime, service access and the Material library. Run `nix develop` to initialize the local Material library path for the Slint compiler.
 
 ## Gesture navigation area

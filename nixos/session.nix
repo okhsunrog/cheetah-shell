@@ -31,6 +31,19 @@ in {
       default = null;
       description = "Socket of the service that checks the PIN of the wake cover (docs/0022-pin.md). Without it there is no PIN.";
     };
+    otherSystem = lib.mkOption {
+      type = lib.types.nullOr (lib.types.submodule {
+        options = {
+          name = lib.mkOption { type = lib.types.str; description = "What Settings calls it."; };
+          service = lib.mkOption {
+            type = lib.types.strMatching ".*\\.service";
+            description = "Systemd service that makes it start next and restarts the machine. The user of the session must be allowed to start it (polkit).";
+          };
+        };
+      });
+      default = null;
+      description = "Another operating system on the same phone, for a page in Settings.";
+    };
     layerClients = lib.mkOption {
       type = lib.types.listOf lib.types.path;
       default = [];
@@ -67,6 +80,7 @@ in {
         CHEETAH_RESTORE_TASKS = if cfg.restoreTasks then "1" else "0";
         CHEETAH_LOCKER = lib.mkIf (cfg.locker != null) (toString cfg.locker);
         CHEETAH_PIN_SOCKET = lib.mkIf (cfg.pinSocket != null) (toString cfg.pinSocket);
+        CHEETAH_OTHER_SYSTEM = lib.mkIf (cfg.otherSystem != null) "${cfg.otherSystem.service} ${cfg.otherSystem.name}";
         CHEETAH_LAYER_CLIENTS = lib.mkIf (cfg.layerClients != []) (lib.concatMapStringsSep ":" toString cfg.layerClients);
         XDG_SESSION_TYPE = "wayland";
         XDG_CURRENT_DESKTOP = "Cheetah";

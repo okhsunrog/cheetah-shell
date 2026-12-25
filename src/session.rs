@@ -23,6 +23,7 @@ pub struct Session {
     wifi: crate::wifi::Controller,
     power: crate::battery::Controller,
     android: crate::android::Controller,
+    other_system: crate::other_system::Controller,
     storage: crate::storage::Controller,
     pub applications: crate::applications::Controller,
     layouts: crate::layouts::Controller,
@@ -87,6 +88,7 @@ impl Session {
             settings_dirty |= self.power.update(services, ui, visible);
             settings_dirty |= self.wifi.update(services, ui, visible);
             settings_dirty |= self.android.update(services, ui, visible);
+            settings_dirty |= self.other_system.update(services, ui);
             settings_dirty |= self.layouts.update(services, ui, visible);
             settings_dirty |= self.text_size.update(services, ui, visible);
         }

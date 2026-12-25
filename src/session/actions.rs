@@ -255,6 +255,7 @@ impl Session {
                 }
                 Action::ScreenLock(change) => input.pin.change(change),
                 Action::Android(request) => self.android.push(request),
+                Action::OtherSystem => self.other_system.restart(),
                 Action::ToggleBar => {
                     services.save(Edit::SideBar(self.placement.next(self.beside_camera)))
                 }

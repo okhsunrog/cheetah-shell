@@ -27,6 +27,7 @@ mod media;
 mod monitor;
 mod notifications;
 mod osk;
+mod other_system;
 mod panel;
 #[cfg(feature = "phone")]
 mod phone;
