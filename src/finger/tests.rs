@@ -31,7 +31,7 @@ fn finger() -> Finger {
 /// One step that must send a request.
 fn asked(finger: &mut Finger, look: bool) -> (String, Service) {
     let mut asked = None;
-    finger.update(look, |request| {
+    finger.update(look, Instant::now(), |request| {
         let (tx, lines) = channel();
         let (stop, stopped) = tokio::sync::oneshot::channel();
         let sent = serde_json::to_string(&request).unwrap();
@@ -42,7 +42,9 @@ fn asked(finger: &mut Finger, look: bool) -> (String, Service) {
 }
 
 fn step(finger: &mut Finger, look: bool) -> bool {
-    finger.update(look, |r| panic!("{}", serde_json::to_string(&r).unwrap()))
+    finger.update(look, Instant::now(), |r| {
+        panic!("{}", serde_json::to_string(&r).unwrap())
+    })
 }
 
 #[test]
@@ -70,6 +72,26 @@ fn a_lit_cover_looks_and_the_right_finger_opens() {
     service.say(r#"{"finger":"open"}"#);
     assert!(step(&mut finger, true));
     assert_eq!(finger.rights, 1);
+}
+
+#[test]
+fn the_mark_forgets_a_touch_after_a_moment() {
+    let mut finger = finger();
+    let (_, service) = asked(&mut finger, true);
+    service.say(r#"{"finger":"wait"}"#);
+    service.say(r#"{"finger":"no"}"#);
+    let now = Instant::now();
+    let none = |_| unreachable!();
+    finger.update(true, now, none);
+    assert_eq!(finger.view().mark, Mark::No);
+    assert_eq!(finger.timeout(now), Some(TELLS));
+    finger.update(true, now + TELLS / 2, none);
+    assert_eq!(finger.view().mark, Mark::No);
+    finger.update(true, now + TELLS, none);
+    assert_eq!(
+        (finger.view().mark, finger.timeout(now)),
+        (Mark::Waits, None)
+    );
 }
 
 #[test]
@@ -122,8 +144,11 @@ fn a_new_finger_counts_down_and_is_listed() {
     service.say(r#"{"left":0}"#);
     service.say(r#"{"added":7}"#);
     drop(service);
+    assert_eq!(finger.timeout(Instant::now()), None);
     step(&mut finger, false);
     assert!(!finger.adding());
+    // The list is asked for without waiting for an event.
+    assert_eq!(finger.timeout(Instant::now()), Some(Duration::ZERO));
     let (sent, service) = asked(&mut finger, false);
     assert_eq!(sent, r#"{"do":"status"}"#);
     service.say(r#"{"ready":true,"fingers":[7],"pin":null}"#);

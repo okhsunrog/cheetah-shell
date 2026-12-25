@@ -7,7 +7,11 @@ use anyhow::Result;
 use std::{
     path::PathBuf,
     sync::mpsc::{Receiver, TryRecvError},
+    time::{Duration, Instant},
 };
+
+/// How long the mark tells what was wrong with a touch.
+const TELLS: Duration = Duration::from_millis(1500);
 
 /// Why only the PIN opens now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
@@ -119,6 +123,8 @@ pub struct Finger {
     talk: Option<(Doing, Talk)>,
     next: Option<Request>,
     view: View,
+    /// Until when the mark tells something else than that it waits.
+    tells: Option<Instant>,
     /// The cover has had its answer. The next one asks again.
     over: bool,
     /// Fingers that were right, and those that were not, for the motor.
@@ -180,6 +186,15 @@ impl Finger {
         self.next = None;
         self.over = false;
         self.view = View::default();
+        self.tells = None;
+    }
+
+    /// Something is to be asked, and no event will come to say so.
+    pub fn timeout(&self, now: Instant) -> Option<Duration> {
+        if self.talk.is_none() && self.next.is_some() {
+            return Some(Duration::ZERO);
+        }
+        self.tells.map(|t| t.saturating_duration_since(now))
     }
 
     /// Nothing goes on that a look at the cover would end.
@@ -188,7 +203,12 @@ impl Finger {
     }
 
     /// `look`: the cover is lit, and a finger could open it. True if one did.
-    pub fn update(&mut self, look: bool, start: impl FnOnce(Request) -> Talk) -> bool {
+    pub fn update(
+        &mut self,
+        look: bool,
+        now: Instant,
+        start: impl FnOnce(Request) -> Talk,
+    ) -> bool {
         if self.socket.is_none() {
             return false;
         }
@@ -210,6 +230,10 @@ impl Finger {
             };
             self.talk = Some((doing, start(request)));
         }
+        if self.tells.is_some_and(|t| t <= now) {
+            self.tells = None;
+            self.view.mark = Mark::Waits;
+        }
         let mut open = false;
         while let Some((doing, talk)) = &self.talk {
             let doing = *doing;
@@ -222,7 +246,7 @@ impl Finger {
                 }
             };
             match line {
-                Ok(line) => open |= self.heard(doing, line),
+                Ok(line) => open |= self.heard(doing, line, now),
                 Err(e) => {
                     tracing::warn!(%e, "fingerprint service");
                     self.known = Known::Broken;
@@ -237,6 +261,7 @@ impl Finger {
     fn ended(&mut self, doing: Doing) {
         self.talk = None;
         self.view.mark = Mark::None;
+        self.tells = None;
         match doing {
             Doing::Look => self.over = true,
             Doing::Add | Doing::Forget => {
@@ -247,7 +272,7 @@ impl Finger {
         }
     }
 
-    fn heard(&mut self, doing: Doing, line: Line) -> bool {
+    fn heard(&mut self, doing: Doing, line: Line, now: Instant) -> bool {
         if let Some(at) = line.at {
             self.view.at = at;
         }
@@ -265,6 +290,9 @@ impl Finger {
             adding.left = left;
             self.rights += 1;
             self.view.mark = Mark::Waits;
+        }
+        if line.finger.is_some() || line.left.is_some() {
+            self.tells = matches!(line.finger, Some(Said::Again | Said::No)).then_some(now + TELLS);
         }
         match line.finger {
             None => {}

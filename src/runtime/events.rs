@@ -37,6 +37,7 @@ impl Compositor {
             self.shutdown.timeout(now),
             self.rest_timeout(now),
             self.shell.pin.timeout(now),
+            self.shell.finger.timeout(now),
             self.server.hung_timeout(now),
             self.shell
                 .motion_running()
@@ -228,10 +229,9 @@ impl Compositor {
         };
         let look = self.shell.looks_for_finger();
         let services = &self.services;
-        let opened = self
-            .shell
-            .finger
-            .update(look, |request| start(services, socket, request));
+        let opened = self.shell.finger.update(look, Instant::now(), |request| {
+            start(services, socket, request)
+        });
         if opened && look {
             self.shell.open();
         }
