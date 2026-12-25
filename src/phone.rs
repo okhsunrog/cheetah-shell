@@ -113,8 +113,9 @@ pub struct Phone {
     buffers: Buffers,
     output: Rc<RefCell<Display>>,
     resumed: Rc<Cell<bool>>,
-    light: tokio::sync::mpsc::UnboundedSender<crate::sensor::Backlight>,
-    light_key: Option<(i32, i32, i32, bool)>,
+    light: tokio::sync::mpsc::UnboundedSender<Option<crate::sensor::Backlight>>,
+    /// What the backlight was told last. Nothing for a dark display.
+    light_key: Option<Option<(i32, i32, i32, bool)>>,
     /// The display is about to go dark.
     pub dim: bool,
     pub depth: i32,
@@ -516,16 +517,17 @@ impl Phone {
             }
             self.reported = mode;
         }
-        if !self.session.is_active() || !self.output.borrow().powered {
-            return;
-        }
-        let key = (p.brightness, p.auto, p.outdoor, self.dim);
+        let lit = self.session.is_active() && self.output.borrow().powered;
+        let key = lit.then_some((p.brightness, p.auto, p.outdoor, self.dim));
         if self.light_key != Some(key) {
-            let _ = self.light.send(crate::sensor::Backlight {
+            let _ = self.light.send(lit.then(|| crate::sensor::Backlight {
                 prefs: p.clone(),
                 dim: self.dim,
-            });
+            }));
             self.light_key = Some(key);
+        }
+        if !lit {
+            return;
         }
         self.check_link();
         self.resize(p, hz);

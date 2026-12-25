@@ -40,6 +40,15 @@ impl Compositor {
             .min()
     }
 
+    /// Nobody looks at a dark display, and a locked angle does not change.
+    pub(super) fn rest_accelerometer(&self) {
+        if let Some(needed) = &self.accelerometer {
+            let now = !self.shell.dark()
+                && self.shell.rotation_mode == crate::display::RotationMode::Sensor;
+            needed.send_if_modified(|n| std::mem::replace(n, now) != now);
+        }
+    }
+
     /// Returns whether the display goes dark now.
     pub(super) fn rest(&mut self, now: Instant) -> bool {
         self.shell.close_late(idle::boot_time());

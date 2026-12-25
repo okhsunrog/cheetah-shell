@@ -24,6 +24,7 @@ impl Compositor {
         }
         self.collect_requests();
         self.monitor.update(&mut self.shell);
+        self.rest_accelerometer();
         let timeout = self.next_timeout(now);
         self.events.dispatch(timeout, &mut self.shell)?;
         self.after_dispatch()

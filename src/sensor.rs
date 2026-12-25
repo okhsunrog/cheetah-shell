@@ -2,6 +2,7 @@ use crate::{panel::Rotation, state::ShellState};
 use anyhow::{Result, anyhow};
 use futures_lite::{StreamExt, future};
 use smithay::reexports::calloop::{LoopHandle, channel};
+use tokio::sync::watch;
 
 #[zbus::proxy(
     interface = "net.hadess.SensorProxy",
@@ -13,20 +14,25 @@ trait Sensor {
     #[cfg(feature = "phone")]
     fn claim_light(&self) -> zbus::Result<()>;
     #[cfg(feature = "phone")]
+    fn release_light(&self) -> zbus::Result<()>;
+    #[cfg(feature = "phone")]
     #[zbus(property)]
     fn light_level(&self) -> zbus::Result<f64>;
     #[cfg(feature = "phone")]
     #[zbus(property)]
     fn light_level_unit(&self) -> zbus::Result<String>;
     fn claim_accelerometer(&self) -> zbus::Result<()>;
+    fn release_accelerometer(&self) -> zbus::Result<()>;
     #[zbus(property)]
     fn accelerometer_orientation(&self) -> zbus::Result<String>;
 }
 
+/// Follows the accelerometer while the returned value is true. The sensor
+/// rests in between.
 pub fn listen(
     handle: &LoopHandle<'_, ShellState>,
     services: &crate::services::Services,
-) -> Result<()> {
+) -> Result<watch::Sender<bool>> {
     let (tx, rx) = channel::channel();
     handle
         .insert_source(rx, |event, _, input| {
@@ -38,17 +44,31 @@ pub fn listen(
             }
         })
         .map_err(|e| anyhow!("register accelerometer: {e}"))?;
+    let (wanted, mut needed) = watch::channel(false);
     services.spawn(async move {
-        while let Err(e) = watch(&tx).await {
+        while let Err(e) = follow_while(&mut needed, |rotation| tx.send(rotation).is_ok()).await {
             tracing::warn!(%e, "accelerometer connection lost, retrying");
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         }
     });
-    Ok(())
+    Ok(wanted)
 }
-async fn watch(tx: &channel::Sender<Rotation>) -> Result<()> {
-    let bus = zbus::Connection::system().await?;
-    watch_bus(&bus, |rotation| tx.send(rotation).is_ok()).await
+
+/// Returns when nobody can want it any more.
+async fn follow_while(
+    needed: &mut watch::Receiver<bool>,
+    mut send: impl FnMut(Rotation) -> bool,
+) -> Result<()> {
+    while needed.wait_for(|n| *n).await.is_ok() {
+        let bus = zbus::Connection::system().await?;
+        tokio::select! {
+            result = watch_bus(&bus, &mut send) => return result,
+            _ = needed.wait_for(|n| !*n) => {}
+        }
+        // A service that is gone has nothing to release.
+        let _ = SensorProxy::new(&bus).await?.release_accelerometer().await;
+    }
+    Ok(())
 }
 
 async fn watch_bus(bus: &zbus::Connection, mut send: impl FnMut(Rotation) -> bool) -> Result<()> {
@@ -118,7 +138,7 @@ fn publish(value: &str, send: &mut impl FnMut(Rotation) -> bool) -> bool {
     send(orientation)
 }
 
-/// What the backlight follows.
+/// What a lit display follows. A dark one needs no light sensor.
 #[cfg(feature = "phone")]
 pub struct Backlight {
     pub prefs: crate::shell_ui::ScreenPrefs,
@@ -129,17 +149,21 @@ pub struct Backlight {
 #[cfg(feature = "phone")]
 pub fn backlight(
     services: &crate::services::Services,
-) -> tokio::sync::mpsc::UnboundedSender<Backlight> {
+) -> tokio::sync::mpsc::UnboundedSender<Option<Backlight>> {
     use std::time::Duration;
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Backlight>();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Option<Backlight>>();
     const SUNLIGHT: &str = "/sys/class/backlight/1c2c0000.dsi.0/sunlight_boost";
     services.spawn(async move {
         let mut last = None;
         let mut boosting = false;
+        // Kept in the dark: the first reading afterwards can be an old one.
+        let mut filtered: Option<f64> = None;
         let mut policy = rx.recv().await;
-        while let Some(Backlight { mut prefs, mut dim }) = policy.take() {
-            // Dropping the dedicated bus connection releases the claim, even
-            // if SensorProxy disappears during suspend.
+        while let Some(order) = policy.take() {
+            let Some(Backlight { mut prefs, mut dim }) = order else {
+                policy = rx.recv().await;
+                continue;
+            };
             let bus = if prefs.auto == 1 {
                 zbus::Connection::system().await.ok()
             } else {
@@ -157,7 +181,6 @@ pub fn backlight(
             } else {
                 None
             };
-            let mut filtered: Option<f64> = None;
             let mut fading = false;
             loop {
                 let lux = match &sensor {
@@ -226,7 +249,7 @@ pub fn backlight(
                         Ok(p) => p,
                         Err(_) if lux.is_some() || fading => continue,
                         Err(_) => {
-                            policy = Some(Backlight { prefs, dim });
+                            policy = Some(Some(Backlight { prefs, dim }));
                             break;
                         }
                     }
@@ -239,7 +262,7 @@ pub fn backlight(
                     next = Some(update);
                 }
                 match next {
-                    Some(new) if new.prefs.auto == prefs.auto => {
+                    Some(Some(new)) if new.prefs.auto == prefs.auto => {
                         Backlight { prefs, dim } = new;
                     }
                     other => {
@@ -248,7 +271,77 @@ pub fn backlight(
                     }
                 }
             }
+            if boosting {
+                let _ = tokio::fs::write(SUNLIGHT, "0").await;
+                boosting = false;
+            }
+            if let Some(sensor) = sensor {
+                // A service that is gone has nothing to release.
+                let _ = sensor.release_light().await;
+            }
         }
     });
     tx
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+    use tokio::sync::mpsc;
+
+    struct Accelerometer(mpsc::UnboundedSender<bool>);
+    #[zbus::interface(name = "net.hadess.SensorProxy")]
+    impl Accelerometer {
+        fn claim_accelerometer(&self) {
+            self.0.send(true).unwrap();
+        }
+        fn release_accelerometer(&self) {
+            self.0.send(false).unwrap();
+        }
+        #[zbus(property)]
+        fn accelerometer_orientation(&self) -> &str {
+            "left-up"
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    #[ignore = "requires an isolated system bus"]
+    async fn private_accelerometer_rests_while_nobody_needs_it() -> Result<()> {
+        anyhow::ensure!(std::env::var("CHEETAH_PRIVATE_TEST_BUS").as_deref() == Ok("1"));
+        let (tx, mut claims) = mpsc::unbounded_channel();
+        let _server = zbus::connection::Builder::system()?
+            .name("net.hadess.SensorProxy")?
+            .serve_at("/net/hadess/SensorProxy", Accelerometer(tx))?
+            .build()
+            .await?;
+        let (wanted, mut needed) = watch::channel(false);
+        let (send, mut angles) = mpsc::unbounded_channel();
+        let task =
+            tokio::spawn(async move { follow_while(&mut needed, |r| send.send(r).is_ok()).await });
+        let second = Duration::from_secs(1);
+        assert!(
+            tokio::time::timeout(second / 5, claims.recv())
+                .await
+                .is_err()
+        );
+        for _ in 0..2 {
+            wanted.send(true)?;
+            assert_eq!(
+                tokio::time::timeout(second, claims.recv()).await?,
+                Some(true)
+            );
+            assert_eq!(
+                tokio::time::timeout(second, angles.recv()).await?,
+                Some(Rotation::Right)
+            );
+            wanted.send(false)?;
+            assert_eq!(
+                tokio::time::timeout(second, claims.recv()).await?,
+                Some(false)
+            );
+        }
+        drop(wanted);
+        tokio::time::timeout(second, task).await??
+    }
 }

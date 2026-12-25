@@ -50,6 +50,7 @@ pub struct Compositor {
     idle: crate::idle::Idle,
     /// The display may go dark by itself.
     resting: bool,
+    accelerometer: Option<tokio::sync::watch::Sender<bool>>,
     shutdown: crate::power_menu::Shutdown,
     /// What the cover shows of it, and the page size that was painted for.
     pin_shown: (crate::pin::View, (i32, i32)),
@@ -126,9 +127,9 @@ impl Compositor {
         } else {
             backend::Backend::nested(attributes, &handle)?
         };
-        if native && forced_rotation.is_none() {
-            sensor::listen(&handle, &services)?;
-        }
+        let accelerometer = (native && forced_rotation.is_none())
+            .then(|| sensor::listen(&handle, &services))
+            .transpose()?;
         let rotation_mode = crate::display::RotationMode::load();
         let output = OutputState::new(&backend, native, forced_rotation, rotation_mode);
         let beside_camera = settings::load_side_bar();
@@ -302,6 +303,7 @@ impl Compositor {
             sleep: Default::default(),
             idle: Default::default(),
             resting: Self::rests(native),
+            accelerometer,
             shutdown: Default::default(),
             pin_shown: Default::default(),
             #[cfg(feature = "phone")]

@@ -461,7 +461,7 @@ from earlier versions may contain `reduced`. That key only asked
 applications for smaller buffers on the same panel mode. It is ignored and
 disappears at the next save.
 
-Brightness uses the panel sysfs interface. Auto mode claims Light on
+Brightness uses the panel sysfs interface. While the display is lit, auto mode claims Light on
 SensorProxy and falls back to the slider if lux is unavailable. The optional
 sunlight boost requires the matching S6E3HC4 driver, ambient light of at
 least 5725 lux and kernel temperature/time checks. Do not grant the shell
