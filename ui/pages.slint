@@ -1,7 +1,7 @@
 import {SystemUi, NoticeCard} from "system.slint";
 import {Preferences} from "settings.slint";
 import {Theme} from "../look/theme.slint";
-export struct AppTile { app-index: int, title: string, icon: image, has-icon: bool, initial: string }
+export struct AppTile { app-index: int, title: string, icon: image, has-icon: bool, initial: string, android: bool }
 export component AppButton inherits Rectangle {
     in property <AppTile> app;
     in property <bool> compact;
@@ -12,9 +12,16 @@ export component AppButton inherits Rectangle {
     accessible-role: button; accessible-label: app.title; accessible-action-default => {root.activate();}
     tile := Rectangle {
         y: 1px; width: root.compact ? 34px : 52px; height: self.width; border-radius: 17px;
-        background: #d3ebe4; border-width: 1px; border-color: #ffffff60;
-        if root.app.has-icon : Image { width: parent.width * 0.75; height: self.width; source: root.app.icon; }
+        background: #d3ebe4; border-width: root.app.android ? 0px : 1px; border-color: #ffffff60; clip: root.app.android;
+        // Android's icons bring their own ground, up to the edge.
+        if root.app.has-icon : Image { width: parent.width * (root.app.android ? 1 : 0.75); height: self.width; source: root.app.icon; }
         if !root.app.has-icon : Text { text: root.app.initial; color: #173c36; font-size: 24px; font-weight: 650; }
+    }
+    // There may be two called Settings.
+    if root.app.android && !root.compact : Rectangle {
+        x: tile.x + tile.width - 14px; y: tile.y + tile.height - 15px; width: 18px; height: 18px; border-radius: 9px;
+        background: #15302e;
+        Image { width: 12px; height: 12px; source: @image-url("icons/material/action_android.svg"); colorize: #7fe0a8; }
     }
     if !root.compact : Text { x: 2px; y: 57px; width: parent.width - 4px; height: 19px; text: root.app.title;
         horizontal-alignment: center; overflow: elide; color: #fff; font-size: 12px; }

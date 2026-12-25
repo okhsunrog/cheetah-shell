@@ -595,6 +595,7 @@ impl ShellUi {
                 .into(),
             has_icon: icon.size().width > 0,
             icon,
+            android: app.package.is_some(),
         }
     }
     fn tiles(&mut self, indices: &[usize]) -> slint::ModelRc<AppTile> {
