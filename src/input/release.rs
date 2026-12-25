@@ -24,7 +24,7 @@ pub(super) enum Action {
     Home,
     LeaveOverview,
     ClearSelection,
-    Keyboard,
+    Keyboard(crate::osk::Request),
     ClosePowerMenu,
     OpenShade,
     CloseShade,
@@ -81,12 +81,18 @@ impl ShellState {
             return Finish::cancel(contact, p, now);
         }
         let moved = !self.gesture().accepts(Kind::Tap);
-        if let Contact::Navigation { keys: true, .. } | Contact::HomeEdge { keys: true, .. } =
-            contact
+        if let Contact::Navigation {
+            keys: Some(request),
+            ..
+        }
+        | Contact::HomeEdge {
+            keys: Some(request),
+            ..
+        } = contact
             && !moved
         {
             return Finish {
-                action: Action::Keyboard,
+                action: Action::Keyboard(request),
                 ..Finish::cancel(contact, p, now)
             };
         }
@@ -315,7 +321,7 @@ mod tests {
             Contact::HomeEdge {
                 start: p,
                 shade: true,
-                keys: true,
+                keys: None,
             },
         ] {
             let finish = Finish::cancel(contact, p, now);

@@ -221,6 +221,11 @@ export component GestureBar inherits Window {
             source: index == 0 ? @image-url("icons/material/navigation_expand_more.svg") : @image-url("icons/material/hardware_keyboard.svg");
         }
     }
+    // And turn it to the next layout.
+    Image {
+        x: 304px; y: 29px; width: 20px; height: 20px; colorize: #d3ebe4;
+        source: @image-url("icons/material/action_language.svg");
+    }
     // Four constant samples for the compositor's non-interactive Back layer.
     for index in 4 : Rectangle {
         x: index * 52px + 2px; y: 475px; width: 46px; height: 46px;

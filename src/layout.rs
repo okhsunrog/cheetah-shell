@@ -1,5 +1,6 @@
 //! Geometry and paint parameters sampled once per submitted shell frame.
 //! Coordinates in rectangles are physical pixels in the oriented output.
+use crate::osk::Request;
 use crate::{
     input::Light,
     panel::{Panel, Rect, rect},
@@ -26,13 +27,15 @@ pub struct Launch {
     pub badge: f32,
 }
 
-/// The button of the on-screen keyboard beside the gesture handle.
+/// The buttons of the on-screen keyboard beside the gesture handle.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Keys {
     /// The strip under the keyboard and the handle in it. Without them the
     /// button calls the keyboard.
     pub strip: Option<(Rect, Rect)>,
     pub button: Rect,
+    /// Goes on to the next layout.
+    pub turn: Option<Rect>,
 }
 
 impl Keys {
@@ -46,12 +49,16 @@ impl Keys {
         let app = panel.app;
         let bottom = app.loc.y + app.size.h;
         let [w, h] = Self::SIZE.map(px);
+        let left = app.loc.x + px(Self::INSET);
+        let right = app.loc.x + app.size.w - px(Self::INSET) - w;
         if s.keyboard_up {
             let top = bottom - px(crate::gesture::NAVIGATION_HEIGHT_DP);
             let strip = rect(app.loc.x, top, app.size.w, panel.output_size.h - top);
+            let middle = (top + bottom - h) / 2;
             return Some(Self {
                 strip: Some((strip, panel.handle)),
-                button: rect(app.loc.x + px(Self::INSET), (top + bottom - h) / 2, w, h),
+                button: rect(left, middle, w, h),
+                turn: s.keyboard_layouts.then(|| rect(right, middle, w, h)),
             });
         }
         let resting = s.wm.lift.active_index().is_some()
@@ -60,26 +67,40 @@ impl Keys {
             && !s.drawer.engaged();
         (s.keyboard_offered && resting && !panel.handle.is_empty()).then(|| Self {
             strip: None,
-            button: rect(
-                app.loc.x + app.size.w - px(Self::INSET) - w,
-                bottom - h,
-                w,
-                h,
-            ),
+            button: rect(right, bottom - h, w, h),
+            turn: None,
         })
     }
 
-    pub fn source(self, scale: f64) -> Rect {
-        let px = |dp: f64| (dp * scale).round() as i32;
-        let x = if self.strip.is_some() { 244. } else { 292. };
-        rect(px(x), px(1.), self.button.size.w, self.button.size.h)
+    /// Each with its place in the atlas and what a tap on it does.
+    pub fn buttons(self, scale: f64) -> impl Iterator<Item = (Rect, Rect, Request)> {
+        let px = move |dp: f64| (dp * scale).round() as i32;
+        let toggle = if self.strip.is_some() { 244. } else { 292. };
+        [
+            Some((toggle, 1., self.button, Request::Toggle)),
+            self.turn.map(|turn| (292., 27., turn, Request::Turn)),
+        ]
+        .into_iter()
+        .flatten()
+        .map(move |(x, y, place, request)| {
+            let source = rect(px(x), px(y), place.size.w, place.size.h);
+            (source, place, request)
+        })
     }
 
     /// A finger needs more than the picture.
-    fn hit(self, p: smithay::utils::Point<f64, smithay::utils::Physical>, scale: f64) -> bool {
+    fn hit(
+        self,
+        p: smithay::utils::Point<f64, smithay::utils::Physical>,
+        scale: f64,
+    ) -> Option<Request> {
         let around = 14. * scale;
-        let x = f64::from(self.button.loc.x);
-        (x - around..x + f64::from(self.button.size.w) + around).contains(&p.x)
+        self.buttons(scale).find_map(|(_, place, request)| {
+            let x = f64::from(place.loc.x);
+            (x - around..x + f64::from(place.size.w) + around)
+                .contains(&p.x)
+                .then_some(request)
+        })
     }
 }
 
@@ -250,9 +271,8 @@ impl ShellFrame {
             .into()
     }
     /// At the height of the gesture handle.
-    pub fn keys_hit(&self, p: [f64; 2]) -> bool {
-        self.keys
-            .is_some_and(|keys| keys.hit(self.pixel(p), self.atlas.scale))
+    pub fn keys_hit(&self, p: [f64; 2]) -> Option<Request> {
+        self.keys?.hit(self.pixel(p), self.atlas.scale)
     }
     pub fn drawer_top(&self) -> f64 {
         f64::from(self.drawer.loc.y - self.work.loc.y) / f64::from(self.work.size.h)
@@ -308,19 +328,26 @@ mod tests {
             let call = frame(&shell).keys.unwrap();
             assert_eq!(call.strip, None);
             shell.keyboard_up = true;
+            shell.keyboard_layouts = true;
             let hide = frame(&shell).keys.unwrap();
             let (strip, handle) = hide.strip.unwrap();
             assert!(strip.contains_rect(hide.button) && strip.contains_rect(handle));
             assert_eq!(strip.loc.y + strip.size.h, panel.output_size.h);
-            for keys in [call, hide] {
-                assert!(!keys.button.overlaps(handle));
-                assert!(panel.app.contains_rect(keys.button));
+            for (source, place, _) in [call, hide].iter().flat_map(|k| k.buttons(atlas.scale)) {
+                assert!(!place.overlaps(handle));
+                assert!(panel.app.contains_rect(place));
                 assert!(
-                    Rectangle::from_size((atlas.width, atlas.top).into())
-                        .contains_rect(keys.source(atlas.scale))
+                    Rectangle::from_size((atlas.width, atlas.top).into()).contains_rect(source)
                 );
             }
-            assert!(call.button.loc.x > hide.button.loc.x);
+            assert_eq!(hide.buttons(atlas.scale).count(), 2);
+            let at = |rect: Rect| {
+                let [x, y] = [rect.loc.x + rect.size.w / 2, rect.loc.y + rect.size.h / 2];
+                hide.hit((f64::from(x), f64::from(y)).into(), atlas.scale)
+            };
+            assert_eq!(at(hide.button), Some(Request::Toggle));
+            assert_eq!(at(hide.turn.unwrap()), Some(Request::Turn));
+            assert_eq!(at(handle), None);
         }
     }
 }

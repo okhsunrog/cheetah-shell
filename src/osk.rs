@@ -42,6 +42,8 @@ pub struct Field {
 pub enum Request {
     Toggle,
     Dismiss,
+    /// Go on to the next layout.
+    Turn,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]

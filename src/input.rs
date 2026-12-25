@@ -82,7 +82,7 @@ enum Contact {
     HomeEdge {
         start: [f64; 2],
         shade: bool,
-        keys: bool,
+        keys: Option<crate::osk::Request>,
     },
     Card {
         hit: Option<crate::recents::CardHit>,
@@ -97,7 +97,8 @@ enum Contact {
     SideBar([f64; 2]),
     Navigation {
         tap_at: Option<[f64; 2]>,
-        keys: bool,
+        /// The button of the on-screen keyboard under the finger.
+        keys: Option<crate::osk::Request>,
     },
     Client,
     Launcher {
@@ -596,7 +597,7 @@ impl ShellState {
             }
             Action::LeaveOverview => self.wm.lift.go_home(now),
             Action::ClearSelection => self.cards.selected = None,
-            Action::Keyboard => self.keyboard_request = Some(crate::osk::Request::Toggle),
+            Action::Keyboard(request) => self.keyboard_request = Some(request),
             Action::ClosePowerMenu => self.close_power_menu(),
             Action::CloseShade => self.shade.close(now),
             Action::OpenShade => self.shade.open(now),

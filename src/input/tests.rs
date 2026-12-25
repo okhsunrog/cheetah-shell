@@ -696,14 +696,14 @@ fn a_tap_beside_the_handle_works_the_keyboard_but_a_swipe_goes_home() {
         let mut input = typing(t);
         let contact = Contact::Navigation {
             tap_at: None,
-            keys: true,
+            keys: Some(Request::Turn),
         };
         input.wm.lift.down(0.15, 0.98, input.height_dp, t);
         input.router.contact = Some(contact);
         input.router.pointer = [0.15, if swipe { 0.5 } else { 0.98 }];
         input.motion(input.router.pointer, t);
         input.up(t + Duration::from_millis(80));
-        let asked = input.keyboard_request.take() == Some(Request::Toggle);
+        let asked = input.keyboard_request.take() == Some(Request::Turn);
         assert_eq!(asked, !swipe);
     }
 }

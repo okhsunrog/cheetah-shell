@@ -23,8 +23,8 @@ pub(super) enum Target {
     HomeEdge {
         shade: bool,
         position: f64,
-        /// On the button of the on-screen keyboard.
-        keys: bool,
+        /// The button of the on-screen keyboard under the finger.
+        keys: Option<crate::osk::Request>,
     },
     Light,
     Shade(f64, crate::notifications::Revision),
@@ -45,7 +45,7 @@ pub(super) enum Target {
     },
     Navigation {
         tap: bool,
-        keys: bool,
+        keys: Option<crate::osk::Request>,
         binding: CardBinding,
     },
 }
@@ -121,7 +121,7 @@ impl ShellState {
             || (frame.is_none() && self.wm.lift.in_overview());
         let home = displayed.view() == Some(View::Home);
         let bottom = p[1] >= self.handle_top;
-        let keys = bottom && frame.is_some_and(|f| f.keys_hit(p));
+        let keys = frame.filter(|_| bottom).and_then(|f| f.keys_hit(p));
         // No window shows in the strip under the keyboard.
         let strip = bottom && frame.is_some_and(|f| f.keys.is_some_and(|k| k.strip.is_some()));
         let light = || {

@@ -54,7 +54,7 @@ in {
       bindsTo = [ "graphical-session.target" ];
       before = [ "graphical-session.target" ];
     };
-    environment.systemPackages = [ cfg.package pkgs.squeekboard ];
+    environment.systemPackages = [ cfg.package pkgs.dconf pkgs.squeekboard ];
     systemd.services.phosh.wantedBy = lib.mkIf (cfg.startAtBoot && config.services.desktopManager.phosh.enable) (lib.mkForce []);
     systemd.services.cheetah-shell = {
       description = "Cheetah phone session";

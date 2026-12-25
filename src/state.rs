@@ -55,6 +55,8 @@ pub struct ShellState {
     pub keyboard_up: bool,
     /// It is not, but there is a field to type into.
     pub keyboard_offered: bool,
+    /// It has more than one layout.
+    pub keyboard_layouts: bool,
     /// Attached ones, with letters.
     pub hardware_keyboards: usize,
     pub keyboard_request: Option<crate::osk::Request>,
@@ -104,6 +106,7 @@ impl ShellState {
             layer_focus: None,
             keyboard_up: false,
             keyboard_offered: false,
+            keyboard_layouts: false,
             hardware_keyboards: 0,
             keyboard_request: None,
             editing: false,

@@ -527,7 +527,9 @@ impl Plan {
                 self.steps.push(Paint::Solid(strip, STRIP));
                 bounds = handle;
             }
-            self.sprite(keys.source(f.atlas.scale), keys.button, 1., Clip::Output);
+            for (source, place, _) in keys.buttons(f.atlas.scale) {
+                self.sprite(source, place, 1., Clip::Output);
+            }
         }
         if !bounds.is_empty() {
             let adaptive = edge_to_edge

@@ -18,6 +18,9 @@ The strip with the gesture handle is below the keys, so the handle is not in the
 keyboard. While a field has the focus and there is no keyboard, a button at the right end of the strip opens it. A swipe that
 begins on either is the usual one.
 
+With more than one layout there is a globe at the right end, which goes on to the next one at once. Squeekboard's own globe opens
+its menu, where the choice takes a second tap.
+
 With a real keyboard attached nothing opens by itself. The button and the long press still work.
 
 Every window remembers whether its keyboard was up, so it is there again after the shade, a dialog or another application. This
@@ -69,6 +72,9 @@ what it adds to itself.
 Without a field nobody activates it. Then the shell calls `SetVisible` of `sm.puri.OSK0`, and squeekboard sends key events
 instead of text. The shell never calls it to hide the keyboard: squeekboard would stay hidden for the next tap in the same field.
 
+It takes the first of GNOME's input sources, `/org/gnome/desktop/input-sources/sources` in dconf, as its layout. The globe of the
+shell moves that one to the end of the list.
+
 The shell starts it with `GTK_THEME=Adwaita:dark`, for which it has a style. If it ends, the shell starts it again after 250 ms,
 and waits longer each time it does not stay.
 
@@ -78,8 +84,9 @@ and waits longer each time it does not stay.
 rules above. [server/keyboard.rs](../src/server/keyboard.rs) tells it about fields, focus and touches,
 [layers.rs](../src/server/layers.rs) places the surface or not, [keyboard/panel.rs](../src/server/keyboard/panel.rs) tells clients
 that it was closed, [input/keyboard.rs](../src/input/keyboard.rs) is the long press,
-[layout.rs](../src/layout.rs) has the places in the strip
-and [runtime/keyboard.rs](../src/runtime/keyboard.rs) the process.
+[layout.rs](../src/layout.rs) has the places in the strip,
+[runtime/keyboard.rs](../src/runtime/keyboard.rs) the process
+and [runtime/keyboard/layouts.rs](../src/runtime/keyboard/layouts.rs) the layouts.
 
 The journal says why the keyboard opened. `cheetahctl inspect focus` of a test session has `on_screen_keyboard`. With
 `CHEETAH_TEST_OSK=/path/to/squeekboard` that session starts a real one:
