@@ -532,6 +532,8 @@ component BatteryPanel inherits VerticalLayout {
 
 export component SettingsPage inherits Rectangle {
     in property <int> radio;
+    // The network by name, or why there is none
+    in property <string> wifi;
     in property <int> audible;
     in property <int> capacity;
     in property <bool> charging;
@@ -552,8 +554,6 @@ export component SettingsPage inherits Rectangle {
     clip: true;
     private property <Section> page: Preferences.section;
     private property <string> battery: root.capacity < 0 ? @tr("Unavailable") : root.charging ? @tr("{}% · Charging", root.capacity) : root.plugged ? @tr("{}% · Plugged in", root.capacity) : "\{root.capacity}%";
-    private property <string> wifi: root.radio < 0 ? @tr("Unavailable") : root.radio == 0 ? @tr("Off") :
-        Preferences.networks.length > 0 && Preferences.networks[0].connected ? Preferences.networks[0].name : @tr("On");
     private property <string> audio: root.audible < 0 ? @tr("Unavailable") : root.audible == 0 ? @tr("Muted") : @tr("Volume · {}%", round(Preferences.volume));
     private property <string> language-name: Preferences.language == Language.system ? @tr("System default") :
         Preferences.language == Language.english ? @tr("English") : @tr("Russian");

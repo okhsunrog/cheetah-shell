@@ -264,7 +264,7 @@ pub fn render_bar(
     let bar = GestureBar::new()?;
     let locale = crate::language::load().apply(&bar)?;
     bar.show()?;
-    let status = crate::status::Status::read();
+    let status = crate::status::Status::read(None);
     apply_status(&bar, &status, locale);
     let actions = Rc::new(RefCell::new(Vec::new()));
     macro_rules! on {
@@ -412,7 +412,12 @@ fn apply_status(bar: &GestureBar, status: &crate::status::Status, locale: Langua
     bar.set_capacity(status.battery);
     bar.set_charging(status.charging);
     bar.set_plugged(status.plugged);
-    bar.set_wifi(status.wifi);
+    let link = status.wifi.clone().unwrap_or_default();
+    bar.set_wifi(status.wifi.is_some());
+    bar.set_wifi_bars(link.bars.into());
+    bar.set_wifi_name(link.name.into());
+    bar.set_internet(link.internet);
+    bar.set_vpn(status.vpn);
 }
 impl ShellUi {
     // Keep task indices stable when the translated app names change order.
@@ -484,7 +489,7 @@ impl ShellUi {
             self.invalidate_sprites();
         }
         let power = |s: &crate::status::Status| (s.battery, s.charging, s.plugged);
-        if power(&self.status) != power(&status) {
+        if power(&self.status) != power(&status) || self.status.wifi != status.wifi {
             self.invalidate_settings();
         }
         apply_status(&self.bar, &status, self.locale);

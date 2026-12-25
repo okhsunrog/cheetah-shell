@@ -971,3 +971,9 @@ msgstr "{}% · Подключено"
 
 msgid "Plugged in · {}%"
 msgstr "Подключено · {}%"
+
+msgid "No internet"
+msgstr "Нет интернета"
+
+msgid "Wi-Fi connected, no internet"
+msgstr "Wi-Fi подключён, интернета нет"

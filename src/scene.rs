@@ -513,6 +513,8 @@ impl Plan {
                 strip(90, 0, 102, 32, p.indicators);
             }
             strip(0, 64, 32, 32, p.camera);
+            let ([x, y, w, h], at) = p.marks();
+            strip(x, y, w, h, at);
         }
     }
     fn handle(&mut self, f: &ShellFrame, edge_to_edge: bool) {

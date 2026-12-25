@@ -1,4 +1,5 @@
 //! NetworkManager operations run outside the compositor thread.
+pub mod link;
 use anyhow::{Context, Result, bail, ensure};
 use futures_lite::StreamExt as _;
 use std::{
@@ -35,6 +36,10 @@ trait Manager {
         specific: &Path,
         options: Dict,
     ) -> zbus::Result<(Path, Path, Dict)>;
+    #[zbus(property)]
+    fn devices(&self) -> zbus::Result<Vec<Path>>;
+    #[zbus(property)]
+    fn connectivity(&self) -> zbus::Result<u32>;
 }
 
 #[zbus::proxy(

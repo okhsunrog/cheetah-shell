@@ -96,9 +96,11 @@ impl View {
             let (dx, dy) = xy(dst.loc.x - src.loc.x, dst.loc.y - src.loc.y);
             return Some(Rect::new(r.x0 + dx, r.y0 + dy, r.x1 + dx, r.y1 + dy));
         }
-        let (dx, dy) = if y < (if p.side_status { 64. } else { 32. }) * a.scale
-            && x < 198. * a.scale
-        {
+        let (marks, at) = p.marks();
+        let [left, top, width, height] = marks.map(|v| f64::from(v) * a.scale);
+        let (dx, dy) = if (left..left + width).contains(&x) && (top..top + height).contains(&y) {
+            (f64::from(at.loc.x) - left, f64::from(at.loc.y) - top)
+        } else if y < (if p.side_status { 64. } else { 32. }) * a.scale && x < 198. * a.scale {
             if x < 80. * a.scale {
                 xy(p.clock.loc.x, p.clock.loc.y)
             } else {

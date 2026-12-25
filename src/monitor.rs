@@ -91,7 +91,13 @@ impl Monitor {
                 tracing::warn!(%e, "link notifications unavailable, using minute refresh");
             }
         });
-        services.spawn(sample_status(screen, dirty, tx.clone()));
+        let (network, link) = watch::channel(None);
+        services.spawn(crate::wifi::link::follow(
+            services.system_bus(),
+            screen.clone(),
+            network,
+        ));
+        services.spawn(sample_status(screen, dirty, link, tx.clone()));
         services.spawn(sample_memory(cards, tx.clone()));
         if let Some(path) = crate::services::preferences::config_file("edge-to-edge") {
             services.spawn(watch_rules(path, tx));
@@ -207,14 +213,20 @@ fn until_minute(now: SystemTime) -> Duration {
         - Duration::from_nanos(elapsed.subsec_nanos().into())
 }
 
-async fn sample_status(mut screen: watch::Receiver<bool>, dirty: Arc<Notify>, tx: Sink) {
+async fn sample_status(
+    mut screen: watch::Receiver<bool>,
+    dirty: Arc<Notify>,
+    mut network: watch::Receiver<Option<crate::wifi::link::Link>>,
+    tx: Sink,
+) {
     let mut previous = None;
     loop {
         // In the dark only what the kernel reports is read: a charger, a
         // percent of the battery. The clock can wait.
         let lit = *screen.borrow_and_update();
         let next = tokio::time::Instant::now() + until_minute(SystemTime::now());
-        let Ok(value) = tokio::task::spawn_blocking(Status::read).await else {
+        let link = network.borrow_and_update().clone();
+        let Ok(value) = tokio::task::spawn_blocking(|| Status::read(link)).await else {
             break;
         };
         if previous.as_ref() != Some(&value) {
@@ -227,6 +239,7 @@ async fn sample_status(mut screen: watch::Receiver<bool>, dirty: Arc<Notify>, tx
             _ = tokio::time::sleep_until(next), if lit => {},
             result = screen.changed() => if result.is_err() { break; },
             _ = dirty.notified() => tokio::time::sleep(Duration::from_millis(80)).await,
+            Ok(()) = network.changed() => {},
         }
     }
 }
