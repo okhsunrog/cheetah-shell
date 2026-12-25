@@ -9,6 +9,8 @@ export struct PadView {
     open: bool, left: float, top: float, key: float, gap: float,
     title: PadTitle, note: PadNote, time: string, typed: int, pressed: int,
 }
+// An application on the cover and how many notifications it has.
+export struct CoverApp { name: string, icon: image, has-icon: bool, count: int }
 export global SystemUi {
     in property <PadView> pad;
     in property <bool> covered;
@@ -24,6 +26,14 @@ export global SystemUi {
     callback dismiss-notice(int);
     callback clear-notices();
     callback toggle-quiet();
+    in property <bool> wake-notices;
+    callback toggle-wake-notices();
+    in property <bool> cover-names;
+    callback toggle-cover-names();
+    // Empty if the cover only counts.
+    in property <[CoverApp]> cover-apps;
+    // Notifications of applications that have no room there.
+    in property <int> cover-rest;
     callback power-choice(int);
 }
 component Pad inherits Rectangle {
@@ -108,12 +118,34 @@ export component Cover inherits Rectangle {
         font-weight: 350; horizontal-alignment: center; color: #e2fff0;
     }
     if SystemUi.notices.length > 0 && !root.keys : Rectangle {
-        y: time-label.y + time-label.height + 8px; height: 42px; width: min(root.width - 30px, 250px);
-        border-radius: 21px; background: #102b30bc;
-        HorizontalLayout {
-            alignment: center; spacing: 9px;
-            Rectangle { width: 19px; Image { width: 19px; height: 19px; source: @image-url("icons/material/social_notifications.svg"); colorize: #b7ebd8; } }
-            Text { text: @tr("Notifications") + "  ·  " + SystemUi.notices.length; color: #edf8f4; font-size: 15px; vertical-alignment: center; }
+        property <int> count: max(1, SystemUi.cover-apps.length);
+        // Below each other on a tall page, side by side on a wide one.
+        property <length> room: min(root.width - 30px, root.wide ? 660px : 270px);
+        property <length> cell: root.wide ? min(270px, (self.room - (self.count - 1) * 8px) / self.count) : self.room;
+        y: time-label.y + time-label.height + 8px;
+        width: root.wide ? self.count * self.cell + (self.count - 1) * 8px : self.cell;
+        height: root.wide ? 40px : self.count * 40px + (self.count - 1) * 6px;
+        if SystemUi.cover-apps.length == 0 : Rectangle {
+            border-radius: 20px; background: #102b30bc;
+            HorizontalLayout {
+                alignment: center; spacing: 9px;
+                Rectangle { width: 19px; Image { width: 19px; height: 19px; source: @image-url("icons/material/social_notifications.svg"); colorize: #b7ebd8; } }
+                Text { text: @tr("Notifications") + "  ·  " + SystemUi.notices.length; color: #edf8f4; font-size: 15px; vertical-alignment: center; }
+            }
+        }
+        for app[i] in SystemUi.cover-apps : Rectangle {
+            x: root.wide ? i * (parent.cell + 8px) : 0; y: root.wide ? 0 : i * 46px;
+            width: parent.cell; height: 40px; border-radius: 20px; background: #102b30bc;
+            if app.has-icon : Image { x: 12px; width: 22px; height: 22px; source: app.icon; }
+            if !app.has-icon : Image { x: 13px; width: 19px; height: 19px; source: @image-url("icons/material/social_notifications.svg"); colorize: #b7ebd8; }
+            Text { x: 44px; width: parent.width - 44px - number.width - 26px; height: parent.height; vertical-alignment: center;
+                text: app.name; overflow: elide; color: #edf8f4; font-size: 15px; }
+            number := Text { x: parent.width - self.width - 16px; height: parent.height; vertical-alignment: center;
+                text: app.count; color: #b7ebd8; font-size: 15px; font-weight: 600; }
+        }
+        if SystemUi.cover-rest > 0 : Text {
+            y: parent.height + 6px; width: parent.width; horizontal-alignment: center;
+            text: @tr("{} more", SystemUi.cover-rest); color: #bcd6d5; font-size: 13px;
         }
     }
     if !root.keys : Path { y: root.height - 89px; x: (root.width - 18px)/2; width: 18px; height: 9px;

@@ -28,7 +28,7 @@ impl Compositor {
         self.events.dispatch(timeout, &mut self.shell)?;
         self.after_dispatch()
     }
-    fn next_timeout(&self, now: Instant) -> Option<Duration> {
+    fn next_timeout(&mut self, now: Instant) -> Option<Duration> {
         [
             self.sleep
                 .timeout(now, self.session.power_requested.is_some()),
@@ -68,6 +68,10 @@ impl Compositor {
                 .then(slint::platform::duration_until_next_timer_update)
                 .flatten(),
             self.notices.timeout(),
+            self.shell.light_up.then_some(Duration::ZERO),
+            self.shell
+                .glance_end(now)
+                .map(|t| t.saturating_duration_since(now)),
             self.shell
                 .router
                 .volume_key
@@ -197,6 +201,11 @@ impl Compositor {
         let now = Instant::now();
         self.shell.poll_power_key(now);
         let power = std::mem::take(&mut self.shell.router.power_toggle);
+        let stays = power && self.shell.stay();
+        if stays {
+            self.scheduler.request(Reason::Shell);
+        }
+        let power = power && !stays;
         // Only the phone's own session sleeps, restarts or powers off. A
         // nested shell closes the menu and leaves its host alone.
         let choice = self.session.power_requested.take();
@@ -245,7 +254,14 @@ impl Compositor {
             self.bar.invalidate_sprites();
             self.scheduler.request(Reason::Shell);
         }
-        if toggle {
+        // A notification lights the cover, and then it goes dark again.
+        let lit = std::mem::take(&mut self.shell.light_up)
+            && self.shell.dark()
+            && !toggle
+            && !self.server.lock.held()
+            && matches!(self.sleep, crate::sleep::ManualSleep::Idle);
+        let over = self.shell.glance_end(now).is_some_and(|t| now >= t);
+        if toggle || lit || over {
             if !self.shell.dark() && !self.server.lock.held() {
                 self.leave_desktop();
             }
@@ -257,7 +273,13 @@ impl Compositor {
             self.server.layout.cancel_wait();
             self.backend.toggle_power();
             self.frames.borrow_mut().invalidate();
-            self.shell.toggle_screen_power();
+            if lit {
+                self.shell.glance(now);
+            } else if over {
+                self.shell.end_glance();
+            } else {
+                self.shell.toggle_screen_power();
+            }
             // The panel came back because sleep failed: show the reason
             // where it was asked for.
             if self.sleep.failed() && !self.shell.dark() && !self.server.lock.held() {

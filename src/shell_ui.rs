@@ -10,6 +10,7 @@ use std::{
 
 use crate::{input::Layer, lifecycle::Catalog, panel::Panel, settings::Toggle};
 mod icons;
+mod notices;
 mod painter;
 mod tiles;
 pub use painter::Painter;
@@ -154,7 +155,7 @@ impl Atlas {
 }
 pub enum Action {
     Notification(crate::notifications::Action),
-    ToggleQuiet,
+    ToggleNotices(crate::notifications::Setting),
     Card(crate::wm::TaskId, CardAction),
     Settings,
     LeaveSettings,
@@ -275,7 +276,7 @@ pub fn render_bar(
     }
     let sys = bar.global::<SystemUi>();
     let queue = actions.clone();
-    use crate::notifications::{Action as NoticeAction, NoticeId};
+    use crate::notifications::{Action as NoticeAction, NoticeId, Setting};
     sys.on_invoke_notice(move |id, key| {
         queue
             .borrow_mut()
@@ -298,8 +299,13 @@ pub fn render_bar(
             .borrow_mut()
             .push(Action::Notification(NoticeAction::Clear))
     });
-    let queue = actions.clone();
-    sys.on_toggle_quiet(move || queue.borrow_mut().push(Action::ToggleQuiet));
+    let toggle = |setting| {
+        let queue = actions.clone();
+        move || queue.borrow_mut().push(Action::ToggleNotices(setting))
+    };
+    sys.on_toggle_quiet(toggle(Setting::Quiet));
+    sys.on_toggle_wake_notices(toggle(Setting::Wake));
+    sys.on_toggle_cover_names(toggle(Setting::Names));
     let queue = actions.clone();
     sys.on_power_choice(move |row| {
         if let Some(choice) = crate::power_menu::Choice::ALL.get(row as usize) {

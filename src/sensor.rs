@@ -18,6 +18,10 @@ trait Sensor {
     #[cfg(feature = "phone")]
     #[zbus(property)]
     fn light_level_unit(&self) -> zbus::Result<String>;
+    fn claim_proximity(&self) -> zbus::Result<()>;
+    fn release_proximity(&self) -> zbus::Result<()>;
+    #[zbus(property(emits_changed_signal = "false"))]
+    fn proximity_near(&self) -> zbus::Result<bool>;
     fn claim_accelerometer(&self) -> zbus::Result<()>;
     #[zbus(property)]
     fn accelerometer_orientation(&self) -> zbus::Result<String>;
@@ -45,6 +49,30 @@ pub fn listen(
         }
     });
     Ok(())
+}
+
+/// Whether something is right in front of the display. The sensor runs only
+/// for the answer. Without one, nothing is.
+pub async fn near(bus: crate::services::SystemBus) -> bool {
+    /// The service reads the sensor every 200 ms and starts with the last value
+    /// of an earlier claim.
+    const READING: std::time::Duration = std::time::Duration::from_millis(450);
+    let ask = async {
+        let sensor = SensorProxy::new(&bus.get().await?).await?;
+        sensor.claim_proximity().await?;
+        tokio::time::sleep(READING).await;
+        let near = sensor.proximity_near().await;
+        sensor.release_proximity().await?;
+        near
+    };
+    match tokio::time::timeout(3 * READING, ask).await {
+        Ok(Ok(near)) => near,
+        Ok(Err(e)) => {
+            tracing::debug!(%e, "no proximity sensor");
+            false
+        }
+        Err(_) => false,
+    }
 }
 async fn watch(tx: &channel::Sender<Rotation>) -> Result<()> {
     let bus = zbus::Connection::system().await?;

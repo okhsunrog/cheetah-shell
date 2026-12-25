@@ -10,7 +10,7 @@ export struct NetworkRow {
     key: string, name: string, state: NetworkState, strength: int, connected: bool, password: bool, supported: bool,
 }
 export struct OutputRow { key: string, name: string, active: bool, speakers: bool }
-export enum Section { main, wifi, password, sound, display, battery, charge, pd, cable, health, readings, about, language, colors, night, motion, security }
+export enum Section { main, wifi, password, sound, display, battery, charge, pd, cable, health, readings, about, language, colors, night, motion, security, notices }
 export struct ScreenPrefs {
     profile: int, kelvin: int, saturation: int, correction: int,
     night: int, start: int, end: int, warmth: int,
@@ -548,6 +548,7 @@ export component SettingsPage inherits Rectangle {
         root.page == Section.health ? @tr("Battery health") :
         root.page == Section.readings ? @tr("Readings") :
         root.page == Section.security ? @tr("Security") :
+        root.page == Section.notices ? @tr("Notifications") :
         root.page == Section.battery ? @tr("Battery") : @tr("About device");
     changed page => { scroll.content-y = 0px; }
     header := Rectangle {
@@ -586,9 +587,9 @@ export component SettingsPage inherits Rectangle {
                 Label { text: @tr("System"); }
                 Row { title: @tr("Shell language"); subtitle: root.language-name; glyph: @image-url("icons/material/action_language.svg"); clicked => {Preferences.section = Section.language;} }
                 Pending { title: @tr("Apps"); glyph: @image-url("icons/material/navigation_apps.svg"); }
-                Row { title: @tr("Notifications"); subtitle: SystemUi.quiet ? @tr("Do not disturb") : @tr("Show banners");
+                Row { title: @tr("Notifications"); subtitle: SystemUi.quiet ? @tr("Do not disturb") : @tr("Lock screen, do not disturb");
                     glyph: @image-url("icons/material/social_notifications.svg"); accent: #c3b4ff;
-                    toggle: true; checked: !SystemUi.quiet; clicked => {SystemUi.toggle-quiet();} }
+                    clicked => {Preferences.section = Section.notices;} }
                 Row { title: @tr("Security"); glyph: @image-url("icons/material/action_lock.svg");
                     subtitle: Preferences.pin == PinState.on ? @tr("Screen lock: PIN") : Preferences.wake-screen ? @tr("Screen lock: swipe") : @tr("No screen lock");
                     clicked => {Preferences.section = Section.security;} }
@@ -726,6 +727,22 @@ export component SettingsPage inherits Rectangle {
                     clicked => { Preferences.toggle-wake-screen(); }
                 }
                 if Preferences.pin == PinState.on : Hint { text: @tr("After five wrong PINs you have to wait, each time longer. A security chip does the counting, a restart does not end it."); }
+            }
+            if root.page == Section.notices : VerticalLayout {
+                spacing: 5px;
+                Row {
+                    title: @tr("Do not disturb"); subtitle: @tr("Only critical ones ring and show up");
+                    toggle: true; checked: SystemUi.quiet; clicked => { SystemUi.toggle-quiet(); }
+                }
+                Label { text: @tr("Lock screen"); }
+                Row {
+                    title: @tr("Light up"); subtitle: @tr("For a few seconds, not in a pocket");
+                    toggle: true; checked: SystemUi.wake-notices; clicked => { SystemUi.toggle-wake-notices(); }
+                }
+                Row {
+                    title: @tr("Application names"); subtitle: SystemUi.cover-names ? @tr("Without the text of a message") : @tr("Only the number of notifications");
+                    toggle: true; checked: SystemUi.cover-names; clicked => { SystemUi.toggle-cover-names(); }
+                }
             }
             if root.page == Section.colors : VerticalLayout {
                 spacing: 5px;

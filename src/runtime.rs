@@ -275,7 +275,9 @@ impl Compositor {
         let notices = notifications::Hub::new(
             &handle,
             &services,
-            native || (!playground && std::env::var_os("CHEETAH_NOTIFICATIONS").is_some()),
+            native
+                || ((!playground || test_mode)
+                    && std::env::var_os("CHEETAH_NOTIFICATIONS").is_some()),
         )?;
         #[cfg(feature = "phone")]
         let feedback = native

@@ -7,7 +7,7 @@ use crate::{
     wm::WindowManager,
 };
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Physical blanking and the wake cover, which takes a swipe and, if there is
 /// one, the PIN. The independent Wayland lock has a single writer in server::lock and always takes priority.
@@ -17,6 +17,9 @@ enum Screen {
     Cover,
     Blank { require_swipe: bool },
 }
+
+/// How long a notification lights the cover.
+const GLANCE: Duration = Duration::from_secs(6);
 
 pub struct ShellState {
     pub updates: crate::monitor::Updates,
@@ -55,6 +58,11 @@ pub struct ShellState {
     pub pull: f64,
     pub overlays: crate::system::Overlays,
     pub notices: crate::notifications::Model,
+    /// A notification asks for a glance at the cover.
+    pub light_up: bool,
+    /// Until when the cover of a blank display is lit for a notification. The
+    /// session stays as closed as the dark display has left it.
+    glance: Option<Instant>,
     /// Where the shade has them, in dp of the page.
     pub notice_area: smithay::utils::Rectangle<f64, smithay::utils::Logical>,
     pub notice_actions: Vec<crate::notifications::Request>,
@@ -104,6 +112,8 @@ impl ShellState {
             pull: 0.,
             overlays: Default::default(),
             notices: Default::default(),
+            light_up: false,
+            glance: None,
             notice_area: Default::default(),
             notice_actions: vec![],
             orientation: crate::panel::Rotation::Upright,
@@ -150,7 +160,7 @@ impl ShellState {
         ];
     }
     pub fn dark(&self) -> bool {
-        matches!(self.screen, Screen::Blank { .. })
+        matches!(self.screen, Screen::Blank { .. }) && self.glance.is_none()
     }
 
     /// Nothing of the session may be seen or touched.
@@ -161,11 +171,13 @@ impl ShellState {
                 | Screen::Blank {
                     require_swipe: true
                 }
-        ) || (self.screen == Screen::Workspace && self.pin.changing())
+        ) || self.glance.is_some()
+            || (self.screen == Screen::Workspace && self.pin.changing())
     }
 
     /// The swipe. With a PIN it only brings the keys.
     pub fn uncover(&mut self) {
+        self.stay();
         if self.screen != Screen::Cover || self.lock.held() {
         } else if self.pin.required() {
             self.pin.show();
@@ -220,6 +232,46 @@ impl ShellState {
         self.overlays = Default::default();
     }
 
+    /// Lights the cover of the dark display for a moment.
+    pub fn glance(&mut self, now: Instant) {
+        if self.dark() {
+            self.pin.close();
+            self.pin.refresh();
+            self.overlays = Default::default();
+            self.glance = Some(now + GLANCE);
+        }
+    }
+
+    /// Another notification during a glance.
+    pub fn prolong_glance(&mut self) {
+        if self.glance.is_some() {
+            self.glance = Some(Instant::now() + GLANCE);
+        }
+    }
+
+    /// When the display goes dark again. A finger on it and an open menu hold it.
+    pub fn glance_end(&mut self, now: Instant) -> Option<Instant> {
+        if self.router.touching() || self.overlays.power.is_some() {
+            self.glance = self.glance.map(|_| now + GLANCE);
+        }
+        self.glance
+    }
+
+    pub fn end_glance(&mut self) {
+        self.glance = None;
+        self.overlays = Default::default();
+    }
+
+    /// The power key during a glance, or a swipe, does what it would have done
+    /// in the dark, only that the display is on already.
+    pub fn stay(&mut self) -> bool {
+        let glanced = self.glance.take().is_some();
+        if glanced {
+            self.toggle_screen_power();
+        }
+        glanced
+    }
+
     pub fn animating(&self, ui: &crate::shell_ui::ShellUi) -> bool {
         !self.lock.held()
             && ((self.motion_running()
@@ -264,5 +316,69 @@ impl ShellState {
     }
     pub fn volume_top(&self) -> f64 {
         ((self.height_dp - 166.) / 2.).max(0.)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_glance_opens_nothing_and_goes_dark_by_itself() {
+        let now = Instant::now();
+        for wake_screen in [true, false] {
+            let mut s = ShellState::new(wake_screen);
+            s.toggle_screen_power();
+            assert!(s.dark());
+            s.glance(now);
+            assert!(s.covered() && !s.dark() && s.policy().view().is_none());
+            assert!(!s.policy().accepts_notices() && !s.policy().accepts_layers());
+            assert_eq!(s.glance_end(now), Some(now + GLANCE));
+            s.end_glance();
+            assert!(s.dark() && s.covered());
+            s.toggle_screen_power();
+            assert_eq!(s.covered(), wake_screen);
+        }
+    }
+
+    #[test]
+    fn the_power_key_keeps_a_glance_and_a_lit_display_has_none() {
+        let now = Instant::now();
+        for wake_screen in [true, false] {
+            let mut s = ShellState::new(wake_screen);
+            s.glance(now);
+            assert_eq!(s.glance_end(now), None);
+            s.toggle_screen_power();
+            s.glance(now);
+            assert!(s.stay() && !s.stay());
+            assert!(!s.dark());
+            assert_eq!(s.covered(), wake_screen);
+            assert_eq!(s.glance_end(now), None);
+        }
+    }
+
+    #[test]
+    fn a_session_is_as_open_after_a_glance_as_before() {
+        let now = Instant::now();
+        let mut s = ShellState::new(true);
+        s.toggle_screen_power();
+        s.open();
+        s.glance(now);
+        assert!(s.covered());
+        // logind closes it during the glance.
+        s.cover();
+        s.end_glance();
+        s.toggle_screen_power();
+        assert!(s.covered());
+        s.toggle_screen_power();
+        s.open();
+        s.glance(now);
+        s.end_glance();
+        s.toggle_screen_power();
+        assert!(!s.covered());
+        s.toggle_screen_power();
+        s.glance(now);
+        s.uncover();
+        assert!(!s.covered() && !s.dark(), "a swipe without a PIN");
     }
 }

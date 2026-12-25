@@ -2,6 +2,7 @@ use crate::{
     shell_ui::{Notice, ShellUi, SystemUi},
     state::ShellState,
 };
+use bell::{Bell, Ring};
 use slint::ComponentHandle;
 use smithay::reexports::calloop::{
     LoopHandle,
@@ -9,11 +10,16 @@ use smithay::reexports::calloop::{
 };
 use std::{
     collections::{HashMap, VecDeque},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        mpsc::{Receiver, TryRecvError},
+    },
     time::{Duration, Instant},
 };
 use tokio::sync::mpsc;
 use zbus::{connection::Builder, message::Header, zvariant::OwnedValue};
+
+mod bell;
 
 const BUS: &str = "org.freedesktop.Notifications";
 const PATH: &str = "/org/freedesktop/Notifications";
@@ -59,8 +65,60 @@ pub enum Action {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Request {
-    ToggleQuiet,
+    Toggle(Setting),
     At(Revision, Action),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Setting {
+    /// Do not disturb.
+    Quiet,
+    /// Light the cover up.
+    Wake,
+    /// Name the applications on the cover.
+    Names,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Settings {
+    quiet: bool,
+    wake: bool,
+    names: bool,
+}
+
+impl Setting {
+    /// In the configuration directory.
+    pub fn file(self) -> &'static str {
+        match self {
+            Self::Quiet => "quiet",
+            Self::Wake => "notice-wake",
+            Self::Names => "notice-names",
+        }
+    }
+}
+
+impl Settings {
+    fn load() -> Self {
+        let flag = |setting: Setting, default| {
+            crate::services::preferences::config_file(setting.file())
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .map_or(default, |s| s.trim() == "1")
+        };
+        Self {
+            quiet: flag(Setting::Quiet, false),
+            wake: flag(Setting::Wake, true),
+            names: flag(Setting::Names, true),
+        }
+    }
+    fn toggle(&mut self, setting: Setting) -> bool {
+        let value = match setting {
+            Setting::Quiet => &mut self.quiet,
+            Setting::Wake => &mut self.wake,
+            Setting::Names => &mut self.names,
+        };
+        *value = !*value;
+        *value
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -76,6 +134,13 @@ struct Entry {
     id: u32,
     owner: String,
     app: String,
+    /// The desktop entry of the application, if it says so.
+    desktop: Option<String>,
+    ring: &'static str,
+    /// Low urgency: it only waits in the list.
+    low: bool,
+    /// The application makes its own sound.
+    silent: bool,
     title: String,
     body: String,
     urgent: bool,
@@ -89,6 +154,13 @@ struct Entry {
     seen: bool,
 }
 impl Entry {
+    fn ring(&self) -> Ring {
+        Ring {
+            app: self.desktop.clone().unwrap_or_else(|| self.app.clone()),
+            event: self.ring,
+            silent: self.silent,
+        }
+    }
     /// Whether it asks for attention after `old`, which it replaces.
     fn alerts_after(&self, old: &Self) -> bool {
         if self.urgent && !old.urgent {
@@ -129,6 +201,8 @@ struct Inbox {
     /// An application that did not notice goes on replacing them.
     dismissed: VecDeque<Entry>,
     banner: Option<(u32, Instant)>,
+    /// Those that ask for attention since the last update of the shell.
+    news: Vec<u32>,
     dirty: bool,
     out: mpsc::UnboundedSender<Signal>,
 }
@@ -155,7 +229,7 @@ impl Inbox {
         }
         self.remove(id, 2);
     }
-    fn put(&mut self, mut entry: Entry, replace: u32, popup: bool) -> u32 {
+    fn put(&mut self, mut entry: Entry, replace: u32) -> u32 {
         let same = |e: &Entry| e.id == replace && e.owner == entry.owner;
         let old = if let Some(i) = self.entries.iter().position(same) {
             Some(self.entries.remove(i))
@@ -180,7 +254,8 @@ impl Inbox {
             entry.id = self.next;
         }
         let id = entry.id;
-        if popup && alert {
+        if alert && !entry.low {
+            self.news.push(id);
             self.banner = Some((
                 id,
                 entry.arrived + Duration::from_secs(if entry.urgent { 8 } else { 5 }),
@@ -287,6 +362,12 @@ impl Service {
                 .and_then(|v| bool::try_from(v).ok())
                 .unwrap_or(false)
         };
+        let word = |k: &str| {
+            hints
+                .get(k)
+                .and_then(|v| <&str>::try_from(v).ok())
+                .unwrap_or_default()
+        };
         let urgency = hints
             .get("urgency")
             .and_then(|v| u8::try_from(v).ok())
@@ -302,6 +383,10 @@ impl Service {
             id: 0,
             owner: sender(&header),
             app: text(app_name, 80),
+            desktop: Some(text(word("desktop-entry"), 200)).filter(|id| !id.is_empty()),
+            ring: bell::event(word("category")),
+            low: urgency == 0,
+            silent: hint("suppress-sound"),
             title: text(summary, 200),
             body: text(body, 1000),
             urgent: urgency == 2,
@@ -319,7 +404,7 @@ impl Service {
             arrived,
             seen: false,
         };
-        let id = self.0.lock().unwrap().put(entry, replaces_id, urgency != 0);
+        let id = self.0.lock().unwrap().put(entry, replaces_id);
         self.1.ping();
         id
     }
@@ -350,8 +435,11 @@ impl Service {
 
 pub struct Hub {
     inbox: Arc<Mutex<Inbox>>,
-    quiet: bool,
+    settings: Settings,
     deadline: Option<Instant>,
+    bell: Bell,
+    /// The question whether something covers the dark display.
+    near: Option<Receiver<bool>>,
 }
 impl Hub {
     pub fn new(
@@ -366,6 +454,7 @@ impl Hub {
             entries: vec![],
             dismissed: Default::default(),
             banner: None,
+            news: vec![],
             dirty: true,
             out,
         }));
@@ -414,13 +503,16 @@ impl Hub {
                 }
             });
         }
-        let quiet = crate::services::preferences::config_file("quiet")
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .is_some_and(|s| s.trim() == "1");
         Ok(Self {
             inbox,
-            quiet,
+            settings: Settings::load(),
             deadline: None,
+            bell: if enable {
+                Bell::new(services)
+            } else {
+                Bell::default()
+            },
+            near: None,
         })
     }
     pub fn timeout(&self) -> Option<Duration> {
@@ -442,9 +534,9 @@ impl Hub {
                 continue;
             }
             match request {
-                Request::ToggleQuiet => {
-                    self.quiet = !self.quiet;
-                    services.save(crate::services::preferences::Edit::Quiet(self.quiet));
+                Request::Toggle(setting) => {
+                    let value = self.settings.toggle(setting);
+                    services.save(crate::services::preferences::Edit::Notices(setting, value));
                     inbox.dirty = true;
                 }
                 Request::At(revision, action) => match inbox.act(revision, action) {
@@ -456,7 +548,24 @@ impl Hub {
             }
             input.requests.request(crate::scheduler::Reason::Shell);
         }
-        if (input.covered() || input.lock.held() || self.quiet || input.shade.position > 0.)
+        let quiet = self.settings.quiet;
+        let mut wake = false;
+        for id in std::mem::take(&mut inbox.news) {
+            if let Some(entry) = inbox.entries.iter().find(|e| e.id == id)
+                && (entry.urgent || !quiet)
+            {
+                self.bell.ring(entry.ring(), entry.urgent, now);
+                wake = true;
+            }
+        }
+        let wake = wake && self.settings.wake;
+        light_up(&mut self.near, input, services, wake);
+        let muted = quiet
+            && !inbox
+                .entries
+                .iter()
+                .any(|e| e.urgent && inbox.banner.is_some_and(|(id, _)| id == e.id));
+        if (input.covered() || input.lock.held() || muted || input.shade.position > 0.)
             && inbox.banner.take().is_some()
         {
             inbox.dirty = true;
@@ -478,8 +587,15 @@ impl Hub {
             .map(Entry::row)
             .collect();
         sys.set_notices(rows.as_slice().into());
-        let changed = sys.get_quiet() != self.quiet;
-        sys.set_quiet(self.quiet);
+        let shown = |sys: &SystemUi| Settings {
+            quiet: sys.get_quiet(),
+            wake: sys.get_wake_notices(),
+            names: sys.get_cover_names(),
+        };
+        let changed = shown(&sys) != self.settings;
+        sys.set_quiet(self.settings.quiet);
+        sys.set_wake_notices(self.settings.wake);
+        sys.set_cover_names(self.settings.names);
         let banner = inbox
             .entries
             .iter()
@@ -491,11 +607,42 @@ impl Hub {
             banner: inbox.banner.map(|(id, _)| NoticeId(id)),
         };
         sys.set_banner(banner);
+        let names: Vec<_> = inbox
+            .entries
+            .iter()
+            .filter(|e| !e.transient)
+            .map(|e| (e.desktop.clone().unwrap_or_default(), e.app.clone()))
+            .collect();
+        ui.name_applications(if self.settings.names { &names } else { &[] });
         if changed {
             ui.invalidate_settings();
         }
         ui.invalidate_notices();
         input.requests.request(crate::scheduler::Reason::Shell);
+    }
+}
+
+/// Lights the cover of a dark display, unless the phone is in a pocket or lies
+/// on its face. `near` is the question for that, and the sensor runs only for it.
+fn light_up(
+    near: &mut Option<Receiver<bool>>,
+    input: &mut ShellState,
+    services: &crate::services::Services,
+    wanted: bool,
+) {
+    if let Some(reply) = near {
+        let covered = match reply.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            Ok(covered) => covered,
+            Err(TryRecvError::Disconnected) => false,
+        };
+        *near = None;
+        tracing::debug!(covered, "a notification on a dark display");
+        input.light_up |= !covered;
+    } else if wanted && input.dark() && !input.lock.held() {
+        *near = Some(services.request(crate::sensor::near));
+    } else if wanted {
+        input.prolong_glance();
     }
 }
 
@@ -511,6 +658,7 @@ mod tests {
                 entries: vec![],
                 dismissed: Default::default(),
                 banner: None,
+                news: vec![],
                 dirty: false,
                 out,
             },
@@ -522,6 +670,10 @@ mod tests {
             id: 0,
             owner: owner.into(),
             app: "Test".into(),
+            desktop: None,
+            ring: "message-new-instant",
+            low: false,
+            silent: false,
             title: "Hello".into(),
             body: String::new(),
             urgent: false,
@@ -539,14 +691,14 @@ mod tests {
     #[test]
     fn replace_then_invoke() {
         let (mut i, mut rx) = inbox();
-        let id = i.put(entry("a"), 0, true);
-        assert_eq!(i.put(entry("a"), id, true), id);
-        assert_ne!(i.put(entry("b"), id, false), id);
+        let id = i.put(entry("a"), 0);
+        assert_eq!(i.put(entry("a"), id), id);
+        assert_ne!(i.put(entry("b"), id), id);
         assert_eq!(i.entries.len(), 2);
         i.act(i.revision, Action::Invoke(NoticeId(id), "reply".into()));
         assert!(matches!(rx.try_recv().unwrap(),Signal::Action(n,key) if n==id && key=="reply"));
         assert!(matches!(rx.try_recv().unwrap(),Signal::Closed(n,2) if n==id));
-        assert!(i.banner.is_none());
+        assert!(i.banner.is_some_and(|(b, _)| b != id));
     }
     /// A download replaces its notification several times a second.
     #[test]
@@ -559,21 +711,21 @@ mod tests {
         };
         for away in [Action::Hide, Action::Dismiss] {
             let (mut i, _rx) = inbox();
-            let id = i.put(at(0, "1 %"), 0, true);
+            let id = i.put(at(0, "1 %"), 0);
             i.act(i.revision, away(NoticeId(id)));
             assert!(i.banner.is_none());
             for (ms, body) in [(200, "2 %"), (400, "3 %"), (90_000, "Done")] {
-                assert_eq!(i.put(at(ms, body), id, true), id);
+                assert_eq!(i.put(at(ms, body), id), id);
                 assert_eq!((i.entries.len(), i.banner), (1, None), "{body}");
             }
             let failed = Entry {
                 urgent: true,
                 ..at(90_200, "Failed")
             };
-            assert_eq!(i.put(failed, id, true), id);
+            assert_eq!(i.put(failed, id), id);
             assert_eq!(i.banner.map(|(b, _)| b), Some(id));
             // A stranger cannot take the number over.
-            assert_ne!(i.put(entry("b"), id, true), id);
+            assert_ne!(i.put(entry("b"), id), id);
         }
     }
     #[test]
@@ -585,9 +737,9 @@ mod tests {
             body: body.into(),
             ..entry("a")
         };
-        let id = i.put(at(0, "1 %"), 0, true);
+        let id = i.put(at(0, "1 %"), 0);
         for step in 1..30 {
-            i.put(at(step * 200, &format!("{step} %")), id, true);
+            i.put(at(step * 200, &format!("{step} %")), id);
             assert_eq!(
                 i.banner,
                 Some((id, start + Duration::from_secs(5))),
@@ -595,12 +747,35 @@ mod tests {
             );
         }
         i.expire(start + Duration::from_secs(5));
-        i.put(at(6_000, "30 %"), id, true);
+        i.put(at(6_000, "30 %"), id);
         assert_eq!(i.banner, None);
-        i.put(at(60_000, "30 %"), id, true);
+        i.put(at(60_000, "30 %"), id);
         assert_eq!(i.banner, None, "the same words are no news");
-        i.put(at(120_000, "Are you there?"), id, true);
+        i.put(at(120_000, "Are you there?"), id);
         assert_eq!(i.banner.map(|(b, _)| b), Some(id));
+    }
+    #[test]
+    fn only_what_asks_for_attention_is_news() {
+        let (mut i, _rx) = inbox();
+        let low = Entry {
+            low: true,
+            ..entry("a")
+        };
+        i.put(low, 0);
+        assert!(i.news.is_empty() && i.banner.is_none());
+        let id = i.put(entry("a"), 0);
+        i.put(entry("a"), id);
+        assert_eq!(i.news, [id]);
+        let ring = i.entries[0].ring();
+        assert_eq!((ring.app.as_str(), ring.silent), ("Test", false));
+        let mail = Entry {
+            desktop: Some("org.example.Mail".into()),
+            silent: true,
+            ..entry("a")
+        };
+        i.put(mail, 0);
+        let ring = i.entries[0].ring();
+        assert_eq!((ring.app.as_str(), ring.silent), ("org.example.Mail", true));
     }
     #[test]
     fn expiry_and_resident_action() {
@@ -608,7 +783,7 @@ mod tests {
         let mut item = entry("a");
         item.resident = true;
         item.expires = Some(Instant::now());
-        let id = i.put(item, 0, true);
+        let id = i.put(item, 0);
         i.act(i.revision, Action::Invoke(NoticeId(id), "default".into()));
         assert!(matches!(rx.try_recv().unwrap(),Signal::Action(n,key) if n==id && key=="default"));
         assert_eq!(i.entries.len(), 1);
@@ -620,7 +795,7 @@ mod tests {
     fn bounded_and_clearable() {
         let (mut i, _) = inbox();
         for _ in 0..LIMIT + 3 {
-            i.put(entry("a"), 0, true);
+            i.put(entry("a"), 0);
         }
         assert_eq!(i.entries.len(), LIMIT);
         i.act(i.revision, Action::Clear);
@@ -630,11 +805,11 @@ mod tests {
     #[test]
     fn no_action_on_a_replaced_or_expired_row_before_the_ui_refreshes() {
         let (mut i, mut rx) = inbox();
-        let id = i.put(entry("a"), 0, true);
+        let id = i.put(entry("a"), 0);
         let displayed = i.revision;
         let mut next = entry("a");
         next.actions = vec![("delete".into(), "Delete".into())];
-        assert_eq!(i.put(next, id, true), id);
+        assert_eq!(i.put(next, id), id);
         for action in [
             Action::Clear,
             Action::Dismiss(NoticeId(id)),

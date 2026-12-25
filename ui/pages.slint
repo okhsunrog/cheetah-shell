@@ -130,7 +130,7 @@ export component ShadePage inherits Rectangle {
         Setting { width: tiles.cell-w; height: tiles.cell-h; x: tiles.cell-w + tiles.gap; y: 0;
             title: @tr("Sound"); detail: root.sound; active: root.audible; glyph: @image-url("icons/speaker.svg"); toggle => {root.toggle-sound();} }
         Setting { width: tiles.cell-w; height: tiles.cell-h; x: 0; y: tiles.cell-h + tiles.gap;
-            title: @tr("Do not disturb"); detail: SystemUi.quiet ? @tr("Banners hidden") : @tr("tile" => "Off"); active: SystemUi.quiet;
+            title: @tr("Do not disturb"); detail: SystemUi.quiet ? @tr("Critical only") : @tr("tile" => "Off"); active: SystemUi.quiet;
             glyph: @image-url("icons/material/notification_do_not_disturb_on.svg"); toggle => {SystemUi.toggle-quiet();} }
         Setting { width: tiles.cell-w; height: tiles.cell-h; x: tiles.cell-w + tiles.gap; y: tiles.cell-h + tiles.gap;
             title: @tr("Auto-rotate"); detail: root.rotation-locked ? @tr("tile" => "Off") : @tr("tile" => "On"); active: !root.rotation-locked;

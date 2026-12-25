@@ -483,8 +483,8 @@ Nested sessions default to off. Set `CHEETAH_COVER=1` to force the
 startup cover in a nested test.
 
 Swipe up at least 68 logical pixels to dismiss the cover. It consumes
-contacts, drops client focus, disables direct scanout and shows a
-notification count without message contents. On its own it does not
+contacts, drops client focus, disables direct scanout and shows the
+number of notifications for each application without message contents. On its own it does not
 authenticate the user. **Settings → Security → PIN** makes it ask for six
 digits, if the system has a [service that checks them](docs/0022-pin.md). The independent ext-session-lock path continues to require
 an unlock from the protocol owner regardless of this preference.
@@ -501,12 +501,16 @@ or up to hide just the banner. It then stays away when the application
 replaces the notification, unless that becomes critical. The progress of a
 download does not hold its banner either: a new version is news after ten
 seconds without one. Tap it for the default action. Use the
-arrows in the shade to page through notifications. The Notifications
-switch in Settings controls banners independently of the list. Low
-urgency messages skip the banner. The last 64 entries live in memory
+arrows in the shade to page through notifications. A new one rings and
+vibrates through feedbackd and lights the cover of a dark display for six
+seconds, unless the proximity sensor says that the phone is in a pocket.
+The cover shows which applications have how many, never a text, and nothing
+on it can be tapped. Do not disturb, in the shade or in Settings →
+Notifications, leaves only critical ones. Low
+urgency messages only wait in the list. The last 64 entries live in memory
 until dismissal, explicit expiry, eviction or session exit. Transient
 messages skip the list. Cards render plain text and up to two extra
-actions. Inline replies, custom icons and sound hints are not implemented.
+actions. Inline replies and custom icons are not implemented.
 
 Use `nix develop -c env LIBGL_ALWAYS_SOFTWARE=1 scripts/check-pointer
 "$PWD/target/system-check" system` for the private nested test. It starts

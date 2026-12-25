@@ -603,7 +603,7 @@ impl Control {
         } else {
             serde_json::json!({
                 "width":size.w,"height":size.h,"scale":server.panel.unwrap().pixels_per_logical,"rotation":rotation.degrees(),
-                "view":view,"focus":focus,"paused":!input.motion_running(),"tasks":input.wm.tasks().len(),
+                "view":view,"dark":input.dark(),"focus":focus,"paused":!input.motion_running(),"tasks":input.wm.tasks().len(),
                 "settings":input.settings_active(),"fullscreen":input.shown().is_some_and(|s| s.shell.as_ref().is_some_and(|f|f.immersive)),
                 "rotation_mode":input.rotation_mode.encode(),
                 "lift":input.wm.lift.progress,"row":input.wm.lift.row,"drawer":input.drawer.position,"shade":input.shade.position,
