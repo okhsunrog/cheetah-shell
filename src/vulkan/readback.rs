@@ -227,9 +227,9 @@ mod tests {
         let gbm = GbmDevice::new(node)?;
         let mut allocator = GbmAllocator::new(gbm, GbmBufferFlags::RENDERING);
         let (w, h) = (1440, 3120);
-        for code in [Fourcc::Xrgb8888, Fourcc::Abgr8888, Fourcc::Xrgb2101010] {
+        for code in [Fourcc::Xrgb8888, Fourcc::Abgr8888, Fourcc::Argb2101010] {
             // The display never gets ten bits compressed (kms::candidates).
-            let compressed = code != Fourcc::Xrgb2101010;
+            let compressed = code != Fourcc::Argb2101010;
             let formats = renderer
                 .dev
                 .rendered
