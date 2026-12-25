@@ -37,6 +37,9 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 
 #[derive(Default)]
 struct Client {
+    clipboard: clipboard::Clipboard,
+    /// xdg_wm_base pings, which this client leaves without an answer.
+    pings: Vec<u32>,
     globals: Vec<String>,
     presentation: Option<frames::Manager>,
     subcompositor: Option<wayland_client::protocol::wl_subcompositor::WlSubcompositor>,
@@ -57,9 +60,13 @@ struct Client {
     output_scale: i32,
     preferred: u32,
     scales: Option<resolution::Manager>,
+    outputs: Option<resolution::Outputs>,
+    logical: Option<(i32, i32)>,
     contexts: Option<access::Manager>,
     compositor: Option<wl_compositor::WlCompositor>,
     layers: Option<layer_shell::ZwlrLayerShellV1>,
+    fields: Option<keyboard::Fields>,
+    methods: Option<keyboard::Methods>,
     layer_configures: Vec<(u32, i32, i32)>,
     synced: bool,
     serials: Vec<u32>,
@@ -82,7 +89,21 @@ delegate_noop!(Client: ignore wl_seat::WlSeat);
 delegate_noop!(Client: ignore wp_viewport::WpViewport);
 delegate_noop!(Client: ignore wp_viewporter::WpViewporter);
 delegate_noop!(Client: ignore spb::WpSinglePixelBufferManagerV1);
-delegate_noop!(Client: ignore xdg_wm_base::XdgWmBase);
+
+impl Dispatch<xdg_wm_base::XdgWmBase, ()> for Client {
+    fn event(
+        s: &mut Self,
+        _: &xdg_wm_base::XdgWmBase,
+        e: xdg_wm_base::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_wm_base::Event::Ping { serial } = e {
+            s.pings.push(serial);
+        }
+    }
+}
 
 impl Dispatch<wl_registry::WlRegistry, ()> for Client {
     fn event(
@@ -99,6 +120,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Client {
         {
             s.globals.push(interface.clone());
             match interface.as_str() {
+                "wl_data_device_manager" => s.clipboard.manager = Some(r.bind(name, 3, q, ())),
                 "wp_presentation" => s.presentation = Some(r.bind(name, 1, q, ())),
                 "wl_subcompositor" => s.subcompositor = Some(r.bind(name, 1, q, ())),
                 "xdg_wm_dialog_v1" => s.dialogs = Some(r.bind(name, 1, q, ())),
@@ -106,6 +128,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Client {
                 "ext_session_lock_manager_v1" => s.lock_manager = Some(r.bind(name, 1, q, ())),
                 "wl_output" => s.output = Some(r.bind(name, 2, q, ())),
                 "wp_fractional_scale_manager_v1" => s.scales = Some(r.bind(name, 1, q, ())),
+                "zxdg_output_manager_v1" => s.outputs = Some(r.bind(name, 1, q, ())),
                 "wp_security_context_manager_v1" => s.contexts = Some(r.bind(name, 1, q, ())),
                 "wl_compositor" => {
                     let compositor = r.bind::<wl_compositor::WlCompositor, _, _>(name, 1, q, ());
@@ -113,6 +136,8 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Client {
                     s.compositor = Some(compositor);
                 }
                 "zwlr_layer_shell_v1" => s.layers = Some(r.bind(name, 4, q, ())),
+                "zwp_text_input_manager_v3" => s.fields = Some(r.bind(name, 1, q, ())),
+                "zwp_input_method_manager_v2" => s.methods = Some(r.bind(name, 1, q, ())),
                 "wl_seat" => {
                     let seat = r.bind::<wl_seat::WlSeat, _, _>(name, 1, q, ());
                     seat.get_touch(q, ());
@@ -602,6 +627,10 @@ impl Dispatch<layer::ZwlrLayerSurfaceV1, ()> for Client {
 }
 
 impl Fixture {
+    fn show_keyboard(&mut self) {
+        self.server.toggle_keyboard();
+        self.server.refresh_keyboard(Instant::now());
+    }
     fn layout_ready(&mut self, ms: u64) -> bool {
         self.server.layout_ready(
             &self.input,
@@ -657,6 +686,7 @@ fn rotation_waits_for_keyboard_and_application_commits() {
     f.map_fullscreen();
     let frame = f.submit();
     assert!(f.server.frames.borrow_mut().complete(frame));
+    f.show_keyboard();
     let q = f.queue.handle();
     let surface = f.client.compositor.as_ref().unwrap().create_surface(&q, ());
     let keyboard = f.client.layers.as_ref().unwrap().get_layer_surface(
@@ -728,9 +758,12 @@ mod locking;
 mod lifecycle;
 
 mod dialogs;
+mod keyboard;
 mod layers;
 mod popups;
 
+mod clipboard;
 mod frames;
+mod hung;
 
 mod resolution;

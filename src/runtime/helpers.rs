@@ -43,6 +43,13 @@ impl Helper {
         }
         guard
     }
+
+    pub fn exited(&self) -> bool {
+        let child = self.0.take();
+        let exited = child.is_none();
+        self.0.set(child);
+        exited
+    }
 }
 
 impl Drop for Helper {

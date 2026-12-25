@@ -34,8 +34,8 @@ answered. It comes back under its old number, and the same rules decide whether 
 rest. Messages within two seconds make one sound.
 
 **The cover** of a dark display is lit for six seconds. A finger on it holds it. The power key keeps the display on, a swipe
-asks for the PIN if there is one. After a glance the session is exactly as closed as before, and on the cover nothing of a
-notification can be tapped. Before that the shell asks the proximity sensor for half a second, so that a phone in a pocket
+asks for the PIN if there is one. After a glance the session is exactly as closed as before. The seconds in which one may [come back without
+unlocking](0025-idle.md) go on during it. On the cover nothing of a notification can be tapped. Before that the shell asks the proximity sensor for half a second, so that a phone in a pocket
 stays dark. Without an answer it lights up.
 
 The cover names up to three applications with their numbers, never a sender or a text. Settings → Notifications has

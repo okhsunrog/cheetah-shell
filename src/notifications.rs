@@ -725,7 +725,7 @@ fn light_up(
     } else if wanted && input.dark() && !input.lock.held() {
         *near = Some(services.request(crate::sensor::near));
     } else if wanted {
-        input.prolong_glance();
+        input.prolong_cover();
     }
 }
 

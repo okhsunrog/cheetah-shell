@@ -71,6 +71,9 @@ impl Session {
                         self.list_drag = None;
                     }
                 }
+                ShellEvent::SettingsBack if input.keyboard_up => {
+                    input.keyboard_request = Some(crate::osk::Request::Dismiss);
+                }
                 ShellEvent::SettingsBack => ui.bar.global::<Preferences>().invoke_back(),
                 ShellEvent::Volume(steps) => {
                     input.show_volume();
@@ -94,6 +97,7 @@ impl Session {
                 }
                 ShellEvent::Tap(p, layer, held) => ui.tap(p, layer, held),
                 ShellEvent::Page(n) => ui.update_page(ui.bar.get_page() + n),
+                ShellEvent::Search => ui.search(),
             }
         }
         // Slint still owns flick physics and hit testing. Pan the cached list

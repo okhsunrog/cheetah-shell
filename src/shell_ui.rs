@@ -8,7 +8,8 @@ use std::{
     rc::{Rc, Weak},
 };
 
-use crate::{input::Layer, lifecycle::Catalog, panel::Panel, settings::Toggle};
+use crate::{input::Layer, lifecycle::Catalog, panel::Panel, settings::Toggle, state::FieldPage};
+use i_slint_core::window::WindowInner;
 mod icons;
 mod notices;
 mod painter;
@@ -193,6 +194,8 @@ struct Adapter {
     editor: crate::editor::Editor,
     #[cfg(feature = "phone")]
     editing: Cell<bool>,
+    #[cfg(feature = "phone")]
+    tapped: Cell<bool>,
     window: slint::Window,
     painter: Rc<Painter>,
     /// The part painted last, until something that it shows changes.
@@ -223,11 +226,14 @@ impl WindowAdapter for Adapter {
 impl i_slint_core::window::WindowAdapterInternal for Adapter {
     fn input_method_request(&self, request: i_slint_core::window::InputMethodRequest) {
         use i_slint_core::window::InputMethodRequest::*;
+        // Slint enables again for a tap into the field that has the focus.
+        let tapped = matches!(request, Enable(_));
         match request {
             Enable(p) | Update(p) => {
                 self.editing.set(true);
+                self.tapped.set(self.tapped.get() || tapped);
                 let password = p.input_type == i_slint_core::items::InputType::Password;
-                self.editor.update(if password {
+                let surrounding = if password {
                     crate::editor::Surrounding {
                         password: true,
                         ..Default::default()
@@ -239,7 +245,8 @@ impl i_slint_core::window::WindowAdapterInternal for Adapter {
                         cursor: p.cursor_position as i32,
                         anchor: p.anchor_position.unwrap_or(p.cursor_position) as i32,
                     }
-                });
+                };
+                self.editor.update(surrounding, tapped);
             }
             Disable => self.editing.set(false),
             _ => {}
@@ -269,6 +276,8 @@ pub fn render_bar(
         editor: Default::default(),
         #[cfg(feature = "phone")]
         editing: Cell::new(false),
+        #[cfg(feature = "phone")]
+        tapped: Cell::new(false),
     });
     slint::platform::set_platform(Box::new(ShellPlatform(adapter.clone())))?;
     let bar = GestureBar::new()?;
@@ -381,6 +390,7 @@ pub fn render_bar(
         memory: Default::default(),
         access,
         adapter,
+        fields: None,
         bar,
         status,
         observed_status: None,
@@ -428,6 +438,7 @@ pub struct ShellUi {
     recent: Vec<usize>,
     notices: notices::Notices,
     adapter: Rc<Adapter>,
+    fields: Option<FieldPage>,
     pub bar: GestureBar,
     status: crate::status::Status,
     observed_status: Option<crate::status::Status>,
@@ -568,17 +579,17 @@ impl ShellUi {
         let count = columns * rows;
         let q = self.bar.get_query().to_lowercase();
         let settings = self.bar.get_settings_title();
-        let found: Vec<_> = self
+        let mut found: Vec<_> = self
             .order
             .iter()
-            .copied()
-            .filter(|&i| {
-                self.apps[i]
-                    .title(self.locale, &settings)
-                    .to_lowercase()
-                    .contains(&q)
+            .filter_map(|&i| {
+                let app = &self.apps[i];
+                Some((app.found(&q, app.title(self.locale, &settings))?, i))
             })
             .collect();
+        // Titles first, each group in the order of the alphabet.
+        found.sort_by_key(|(rank, _)| *rank);
+        let found: Vec<_> = found.into_iter().map(|(_, i)| i).collect();
         let pages = found.len().div_ceil(count).max(1);
         let page = page.clamp(0, pages as i32 - 1);
         let visible: Vec<_> = found
@@ -626,6 +637,7 @@ impl ShellUi {
                 .into(),
             has_icon: icon.size().width > 0,
             icon,
+            android: app.package.is_some(),
         }
     }
     fn tiles(&mut self, indices: &[usize]) -> slint::ModelRc<AppTile> {
@@ -664,6 +676,14 @@ impl ShellUi {
         }
         let tiles = self.tiles(&suggestions);
         self.bar.set_suggestions(tiles);
+    }
+    /// The next search starts empty.
+    pub fn leave_drawer(&mut self) {
+        if !self.bar.get_query().is_empty() {
+            self.bar.set_query("".into());
+            self.update_page(0);
+            self.tiles.invalidate(&[Tile::Drawer]);
+        }
     }
     pub fn launched(&mut self, index: usize) {
         self.recent.retain(|i| *i != index);
@@ -829,9 +849,39 @@ impl ShellUi {
     pub fn editor(&self) -> &crate::editor::Editor {
         &self.adapter.editor
     }
+    /// A field that went away with its page does not say so.
     #[cfg(feature = "phone")]
     pub fn editing(&self) -> bool {
-        self.adapter.editing.get()
+        self.adapter.editing.get() && self.focused().is_some()
+    }
+    /// A tap into a field since the last call.
+    #[cfg(feature = "phone")]
+    pub fn take_tapped(&self) -> bool {
+        self.adapter.tapped.take()
+    }
+    fn focused(&self) -> Option<i_slint_core::items::ItemRc> {
+        WindowInner::from_pub(&self.adapter.window)
+            .focus_item
+            .borrow()
+            .upgrade()
+    }
+    /// Slint leaves the focus in a field that only the compositor hides. Take
+    /// it back, or the next page types into the last one.
+    pub fn show_fields(&mut self, page: Option<FieldPage>) {
+        if std::mem::replace(&mut self.fields, page) != page
+            && let Some(item) = self.focused()
+        {
+            WindowInner::from_pub(&self.adapter.window).set_focus_item(
+                &item,
+                false,
+                i_slint_core::input::FocusReason::Programmatic,
+            );
+            // Without the caret.
+            self.invalidate_chrome();
+        }
+    }
+    pub fn search(&self) {
+        self.bar.invoke_focus_search();
     }
     pub fn key(&self, text: String) {
         self.adapter.window.dispatch_event(WindowEvent::KeyPressed {

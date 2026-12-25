@@ -31,7 +31,7 @@ file access and D-Bus permissions are separate concerns.
 
 ## Native integration
 
-Squeekboard starts automatically. List additional trusted layer-shell
+Squeekboard starts automatically, and [again](0023-keyboard.md) if it ends. List additional trusted layer-shell
 executables in `services.cheetah-shell.layerClients`. Each entry is an
 absolute executable path. Use a wrapper with `exec` for arguments.
 The default list is empty. The native session passes the paths in

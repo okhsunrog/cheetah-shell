@@ -1,8 +1,15 @@
 //! Access belongs to the connection. No application name, PID or sandbox
-//! metadata can opt an ordinary connection into a private role.
+//! metadata can opt an ordinary connection into a private role. A program's
+//! name decides one thing only: whether its windows are Android's.
 use super::Server;
 use smithay::{
-    reexports::wayland_server::{Client, DisplayHandle, ListeningSocket, backend::ClientData},
+    reexports::{
+        rustix::net::sockopt::socket_peercred,
+        wayland_server::{
+            Client, DisplayHandle, ListeningSocket, Resource, backend::ClientData,
+            protocol::wl_surface::WlSurface,
+        },
+    },
     wayland::{
         compositor::CompositorClientState,
         security_context::{
@@ -22,6 +29,9 @@ use std::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Role {
     Desktop,
+    /// droidloom's program, one connection for the windows of every Android
+    /// application. The same access as Desktop.
+    Android,
     Restricted,
     Keyboard,
     Layer,
@@ -31,7 +41,7 @@ pub(super) enum Role {
 }
 
 pub(super) struct ClientState {
-    role: Role,
+    pub role: Role,
     connected: std::time::Instant,
     pub compositor: CompositorClientState,
 }
@@ -55,7 +65,20 @@ impl Role {
     }
 
     pub(super) fn desktop(client: &Client) -> bool {
-        Self::of(client) == Some(Self::Desktop)
+        matches!(Self::of(client), Some(Self::Desktop | Self::Android))
+    }
+
+    /// Whoever takes the name gets Android's Back key, and no more access.
+    fn ordinary(socket: &UnixStream) -> Self {
+        let program = socket_peercred(socket)
+            .map(|peer| format!("/proc/{}/exe", peer.pid.as_raw_nonzero()))
+            .map_err(io::Error::from)
+            .and_then(std::fs::read_link);
+        if program.is_ok_and(|exe| exe.file_name() == Some(OsStr::new("droidloom-wayland"))) {
+            Self::Android
+        } else {
+            Self::Desktop
+        }
     }
 
     pub(super) fn layers(client: &Client) -> bool {
@@ -86,14 +109,15 @@ impl Role {
     }
 }
 
+/// A window of an Android application. Its app ID is the package.
+pub fn android(surface: &WlSurface) -> bool {
+    surface.client().as_ref().and_then(Role::of) == Some(Role::Android)
+}
+
 impl Server {
     /// Only the kernel's connection credentials can associate a directly
     /// launched child with its own windows. Helpers have separate roles.
-    pub fn application_peer(
-        &self,
-        surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
-    ) -> Option<ApplicationPeer> {
-        use smithay::reexports::wayland_server::Resource;
+    pub fn application_peer(&self, surface: &WlSurface) -> Option<ApplicationPeer> {
         let client = surface.client()?;
         if !Role::desktop(&client) {
             return None;
@@ -108,7 +132,7 @@ impl Server {
 
     pub fn accept(&mut self, listener: &ListeningSocket) -> io::Result<()> {
         while let Some(stream) = listener.accept()? {
-            Role::Desktop.insert(&mut self.dh, stream)?;
+            Role::ordinary(&stream).insert(&mut self.dh, stream)?;
         }
         Ok(())
     }
@@ -119,7 +143,10 @@ impl Server {
     }
 
     pub fn spawn_keyboard(&mut self, program: &OsStr, display: &OsStr) -> io::Result<Child> {
-        self.helper(Role::Keyboard, program, display)?.spawn()
+        // Squeekboard has a dark style for this theme, to go with the shell.
+        self.helper(Role::Keyboard, program, display)?
+            .env("GTK_THEME", "Adwaita:dark")
+            .spawn()
     }
 
     pub fn spawn_layer(&mut self, program: &OsStr, display: &OsStr) -> io::Result<Child> {

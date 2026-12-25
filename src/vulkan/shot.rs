@@ -7,19 +7,47 @@ use smithay::backend::{
     allocator::{Fourcc, dmabuf::Dmabuf},
     renderer::{Bind, Texture as _, sync::SyncPoint},
 };
-use std::path::PathBuf;
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Condvar, Mutex},
+};
+
+/// The newest picture that nobody has compressed yet.
+type Desk = Arc<(Mutex<Option<Picture>>, Condvar)>;
+
+struct Picture {
+    size: [u32; 2],
+    pixels: Vec<u8>,
+}
 
 pub struct Shots {
-    path: PathBuf,
+    desk: Desk,
     every: u64,
     frame: u64,
 }
 
 impl Shots {
     pub fn from_env() -> Option<Self> {
+        let path = PathBuf::from(std::env::var_os("CHEETAH_SHOT")?);
         let every = std::env::var("CHEETAH_SHOT_EVERY");
+        let desk = Desk::default();
+        let theirs = desk.clone();
+        let writer = std::thread::Builder::new().name("shots".into());
+        let started = writer.spawn(move || {
+            loop {
+                let picture = {
+                    let waiting = theirs.0.lock().expect("no panics with it");
+                    let mut waiting = theirs.1.wait_while(waiting, |p| p.is_none()).expect("same");
+                    waiting.take().expect("waited for it")
+                };
+                if let Err(e) = write(&path, &picture) {
+                    tracing::warn!(%e, ?path, "picture of the screen");
+                }
+            }
+        });
+        started.ok()?;
         Some(Self {
-            path: std::env::var_os("CHEETAH_SHOT")?.into(),
+            desk,
             every: every.ok().and_then(|n| n.parse().ok()).unwrap_or(30).max(1),
             frame: 0,
         })
@@ -37,17 +65,27 @@ impl Shots {
         }
         done.wait()?;
         let texture = renderer.bind(screen)?.0;
-        let pixels = read(renderer, &texture)?;
-        // A reader never sees half a picture.
-        let part = self.path.with_extension("part");
-        let file = std::fs::File::create(&part)?;
-        let mut png = png::Encoder::new(file, texture.width(), texture.height());
-        png.set_color(png::ColorType::Rgba);
-        png.set_depth(png::BitDepth::Eight);
-        png.set_compression(png::Compression::Fast);
-        png.write_header()?.write_image_data(&pixels)?;
-        Ok(std::fs::rename(part, &self.path)?)
+        let picture = Picture {
+            pixels: read(renderer, &texture)?,
+            size: [texture.width(), texture.height()],
+        };
+        *self.desk.0.lock().expect("no panics with it") = Some(picture);
+        self.desk.1.notify_one();
+        Ok(())
     }
+}
+
+/// Compressing takes longer than a frame has.
+fn write(path: &Path, picture: &Picture) -> Result<()> {
+    // A reader never sees half a picture.
+    let part = path.with_extension("part");
+    let file = std::fs::File::create(&part)?;
+    let mut png = png::Encoder::new(file, picture.size[0], picture.size[1]);
+    png.set_color(png::ColorType::Rgba);
+    png.set_depth(png::BitDepth::Eight);
+    png.set_compression(png::Compression::Fast);
+    png.write_header()?.write_image_data(&picture.pixels)?;
+    Ok(std::fs::rename(part, path)?)
 }
 
 /// The pixels of a finished frame as RGBA. Waits for the GPU.
@@ -71,10 +109,12 @@ fn read(renderer: &VulkanRenderer, texture: &Texture) -> Result<Vec<u8>> {
             None,
         )?;
         let need = vk_dev.get_buffer_memory_requirements(buffer);
-        let kind = dev.memory_type(
-            need.memory_type_bits,
-            vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
-        )?;
+        // Reading past the CPU's cache takes longer than the frame.
+        let shared = vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
+        let cached = shared | vk::MemoryPropertyFlags::HOST_CACHED;
+        let kind = dev
+            .memory_type(need.memory_type_bits, cached)
+            .or_else(|_| dev.memory_type(need.memory_type_bits, shared))?;
         let memory = vk_dev.allocate_memory(
             &vk::MemoryAllocateInfo::default()
                 .allocation_size(need.size)

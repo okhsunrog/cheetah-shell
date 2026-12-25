@@ -132,9 +132,6 @@ impl Opening {
         }
     }
 
-    pub fn deadline(&self) -> Instant {
-        self.start + crate::lifecycle::LAUNCH_TIMEOUT
-    }
     pub fn waiting(&self) -> bool {
         self.revealed_at().is_none()
     }
@@ -184,9 +181,13 @@ pub const SETTINGS_ID: &str = "org.cheetah.Settings";
 pub struct App {
     pub name: String,
     russian_name: Option<String>,
+    /// What the search looks through beside the title, in lower case.
+    words: String,
     pub id: String,
     pub icon: Option<String>,
     pub startup_class: Option<String>,
+    /// What an entry of droidloom starts.
+    pub package: Option<String>,
     method: Method,
     new_window: Option<Method>,
 }
@@ -269,6 +270,18 @@ fn executable(name: &str) -> bool {
     std::env::var_os("PATH")
         .is_some_and(|paths| std::env::split_paths(&paths).any(|p| check(&p.join(name))))
 }
+/// Names, purpose and keywords in both languages of the shell: "calc" finds
+/// the calculator whatever it is called on the screen.
+fn words(entry: &desktop::DesktopEntry) -> String {
+    let mut words = Vec::new();
+    for locales in [&["en"][..], &["ru_RU", "ru"]] {
+        words.extend(entry.name(locales));
+        words.extend(entry.generic_name(locales));
+        words.extend(entry.keywords(locales).into_iter().flatten());
+    }
+    words.join("\n").to_lowercase()
+}
+
 impl App {
     pub fn title<'a>(&'a self, language: crate::shell_ui::Language, settings: &'a str) -> &'a str {
         if matches!(self.method, Method::Settings) {
@@ -281,6 +294,24 @@ impl App {
         }
     }
 
+    /// Whether every word of a search in lower case is somewhere in this
+    /// application, and how good a hit it is: smaller is better.
+    pub fn found(&self, query: &str, title: &str) -> Option<u8> {
+        let title = title.to_lowercase();
+        let everywhere = |w: &str| title.contains(w) || self.words.contains(w);
+        if !query.split_whitespace().all(everywhere) {
+            return None;
+        }
+        let query = query.trim();
+        Some(if title.starts_with(query) {
+            0
+        } else if title.contains(query) {
+            1
+        } else {
+            2
+        })
+    }
+
     pub fn installed() -> Vec<Self> {
         let locales = ["en".into(), "ru".into(), "ru_RU".into()];
         let mut seen = HashSet::new();
@@ -288,8 +319,10 @@ impl App {
             id: SETTINGS_ID.to_string(),
             name: String::new(),
             russian_name: None,
+            words: String::new(),
             icon: None,
             startup_class: None,
+            package: None,
             method: Method::Settings,
             new_window: None,
         }];
@@ -315,6 +348,7 @@ impl App {
             };
             apps.push(Self {
                 id: entry.id().to_owned(),
+                words: words(&entry),
                 russian_name: entry
                     .name(&["ru_RU", "ru"])
                     .filter(|n| n != &name)
@@ -322,11 +356,29 @@ impl App {
                 name: name.into_owned(),
                 icon: entry.icon().map(str::to_owned),
                 startup_class: entry.startup_wm_class().map(str::to_owned),
+                package: entry
+                    .desktop_entry("X-Droidloom-Package")
+                    .filter(|_| entry.desktop_entry("X-Droidloom-Managed") == Some("true"))
+                    .map(str::to_owned),
                 method,
                 new_window: Method::from_entry(&entry, Intent::NewWindow),
             });
         }
         apps
+    }
+    #[cfg(test)]
+    pub(crate) fn android(id: &str, package: &str) -> Self {
+        Self {
+            id: id.into(),
+            name: id.into(),
+            russian_name: None,
+            words: String::new(),
+            icon: None,
+            startup_class: Some(package.into()),
+            package: Some(package.into()),
+            method: Method::Settings,
+            new_window: None,
+        }
     }
     pub fn supports_new_window(&self) -> bool {
         self.new_window.is_some()
@@ -437,6 +489,21 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn a_search_finds_words_in_both_languages_and_titles_first() {
+        let calc = App {
+            words: "calculator\nкалькулятор\ncalculation;math".into(),
+            ..App::android("Калькулятор", "")
+        };
+        let find = |q: &str| calc.found(q, &calc.name);
+        assert_eq!(find("кальк"), Some(0));
+        assert_eq!(find("улятор"), Some(1));
+        assert_eq!(find("calc"), Some(2));
+        assert_eq!(find("math calc "), Some(2));
+        assert_eq!(find("math music"), None);
+        assert_eq!(find(""), Some(0));
+    }
+
+    #[test]
     fn process_launch_and_errors_arrive_as_service_events() {
         let mut events = EventLoop::try_new().unwrap();
         let services = Services::new(&events.handle()).unwrap();
@@ -446,6 +513,7 @@ mod tests {
                 name: "test".into(),
                 id: "org.test.Launch".into(),
                 startup_class: None,
+                package: None,
                 new_window: None,
                 method: Method::Exec(Exec {
                     program: program.into(),
@@ -454,6 +522,7 @@ mod tests {
                 }),
                 icon: None,
                 russian_name: None,
+                words: String::new(),
             };
             let start = app.launch(
                 Intent::Activate,

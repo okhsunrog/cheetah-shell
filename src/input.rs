@@ -26,6 +26,7 @@ pub enum ShellEvent {
     SettingsBack,
     Tap([f64; 2], Layer, bool),
     Page(i32),
+    Search,
     Volume(i32),
     VolumeTo(u32),
     Mute,
@@ -102,6 +103,8 @@ enum Contact {
         start: [f64; 2],
         down: Instant,
         top: f64,
+        /// On Home the other way brings the shade, from anywhere.
+        home: bool,
     },
     Shade {
         start: [f64; 2],
@@ -131,6 +134,7 @@ pub mod diagnostics;
 mod playground;
 pub use playground::Playground;
 
+mod keyboard;
 mod recognition;
 mod record;
 mod release;
@@ -237,6 +241,9 @@ impl ShellState {
     }
     pub fn audio_held(&self) -> bool {
         matches!(self.router.contact, Some(Contact::Audio(_)))
+    }
+    pub fn settings_held(&self) -> bool {
+        matches!(self.router.contact, Some(Contact::Settings))
     }
     fn over_app(&self, p: [f64; 2]) -> bool {
         self.over_app_in(p, self.shown().as_deref())
@@ -446,6 +453,7 @@ impl ShellState {
                     start: p,
                     down: now,
                     top,
+                    home: position == 0. && self.wm.view() == crate::wm::View::Home,
                 }
             }
             Target::SettingsEdge => Contact::SettingsEdge {
@@ -478,6 +486,7 @@ impl ShellState {
         };
         self.router.arena = Arena::for_contact(&contact);
         self.router.contact = Some(contact);
+        self.offer_keyboard(p, now);
     }
     fn press_pad(&mut self, key: crate::pin::Key) {
         // The chip's pause does not follow the clock of a slowed motion.
@@ -511,6 +520,11 @@ impl ShellState {
             Some(Contact::Banner(..)) => {}
             Some(Contact::Light { .. }) => {
                 self.light.slide(p[0]);
+            }
+            Some(Contact::HomeEdge { .. })
+                if self.router.arena.winner() == Some(Kind::Keyboard) =>
+            {
+                return;
             }
             Some(Contact::HomeEdge { start, shade }) => {
                 let sheet = if shade {
@@ -549,6 +563,15 @@ impl ShellState {
                 self.shade.motion(p[1]);
             }
             Some(Contact::Notices { .. }) => self.move_notices(p, now),
+            Some(Contact::Launcher { start, .. })
+                if self.router.arena.winner() == Some(Kind::Shade) =>
+            {
+                self.drawer.cancel(now);
+                self.router.client_events.push(ClientEvent::Leave);
+                self.shade.begin(start[1], now);
+                self.shade.motion(p[1]);
+                self.router.contact = Some(Contact::Shade { start, open: false });
+            }
             Some(Contact::Launcher { .. }) => {
                 if self.router.arena.winner() == Some(Kind::Drawer) {
                     self.drawer
@@ -679,6 +702,7 @@ impl ShellState {
     }
 
     pub fn cancel(&mut self, now: Instant) {
+        self.router.swallowed.clear();
         self.reset_pointer();
         self.router.arena = self.gesture();
         self.router.arena.cancel();
@@ -693,8 +717,38 @@ impl ShellState {
         }
         self.router.cancel_touch();
     }
+    /// The first touch of a dimmed display answers whether anybody is there.
+    /// It does nothing else until it is lifted. The next finger counts.
+    fn only_lights(&mut self, sample: Touch) -> bool {
+        let swallowed = &mut self.router.swallowed;
+        match sample {
+            Touch::Down(slot, _) => {
+                swallowed.retain(|s| *s != slot);
+                let first = std::mem::take(&mut self.dimmed);
+                if first {
+                    swallowed.push(slot);
+                }
+                first
+            }
+            Touch::Motion(slot, _) => swallowed.contains(&slot),
+            Touch::Up(slot) => {
+                let count = swallowed.len();
+                swallowed.retain(|s| *s != slot);
+                swallowed.len() != count
+            }
+            Touch::Cancel => {
+                swallowed.clear();
+                false
+            }
+            Touch::Frame => false,
+        }
+    }
     pub fn touch(&mut self, sample: Touch, us: u64, now: Instant) {
         if self.dark() {
+            return;
+        }
+        self.router.activity = true;
+        if self.only_lights(sample) {
             return;
         }
         self.record_touch(now, sample);
@@ -788,6 +842,8 @@ impl ShellState {
             self.cards.selected = None;
         } else if self.shade.engaged() {
             self.shade.close(now);
+        } else if self.keyboard_up {
+            self.keyboard_request = Some(crate::osk::Request::Dismiss);
         } else if self.drawer.engaged() {
             self.drawer.close(now);
         } else if self.settings_active() {

@@ -149,6 +149,7 @@ impl Compositor {
                 self.output.screen.hz,
                 _activity || self.shell.router.touching() || self.shell.animating(&self.bar),
             );
+            phone.dim = self.shell.dimmed;
             phone.configure(&self.output.screen, hz, self.output.hour, &self.services);
             if let Some((width, height)) = phone.take_rejected() {
                 // Nothing changed on the panel. Show and save what it runs.

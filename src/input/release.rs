@@ -80,6 +80,10 @@ impl Finish {
 impl ShellState {
     pub(super) fn release(&self, contact: Contact, now: Instant) -> Finish {
         let p = self.router.pointer;
+        if self.gesture().winner() == Some(Kind::Keyboard) {
+            // The hold has done its work. Leave the scene where it was.
+            return Finish::cancel(contact, p, now);
+        }
         let moved = !self.gesture().accepts(Kind::Tap);
         let action = match contact {
             Contact::Cover(start) => {
@@ -201,7 +205,9 @@ impl ShellState {
                 };
                 return Finish::new(Motion::FinishNotices, action);
             }
-            Contact::Launcher { start, down, top } => {
+            Contact::Launcher {
+                start, down, top, ..
+            } => {
                 if self.router.arena.winner() == Some(Kind::Drawer) {
                     let travel = 1. - self.wm.lift.sheet_fraction();
                     return Finish::new(Motion::FinishDrawer(-p[1] / travel), Action::None);
@@ -453,6 +459,7 @@ mod tests {
                 down: now,
                 start: p,
                 top: 0.,
+                home: false,
             },
             Contact::HomeEdge {
                 start: p,
@@ -476,6 +483,7 @@ mod tests {
             start: [0.5, 0.6],
             down: now,
             top: 0.,
+            home: false,
         };
         input.router.arena = super::super::Arena::for_contact(&contact);
         input

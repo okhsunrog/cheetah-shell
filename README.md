@@ -4,6 +4,7 @@ A Smithay compositor for the Pixel 7 Pro. The native session drives the DSI pane
 
 [Scene policy and ownership](docs/0020-scene-policy.md) maps each decision to its writer, the displayed frame and the checks a new layer needs.
 [Application lifecycle](docs/0021-application-lifecycle.md) covers foreground and background windows, pressure handling and manual reopening.
+[Android windows](docs/0024-android-windows.md) says what the shell does for the applications of droidloom.
 [Architecture decision](docs/0005-shell-boundaries.md) — Smithay and the built-in Slint UI share one process. The compositor owns Overview, including card headers and menus. Blocking service calls run outside the frame loop.
 [Compositor rework and acceptance](docs/0014-compositor-completion.md) tracks the integration checks and the separate on-device checklist.
 [Architecture review](docs/0019-compositor-review.md) follows an interaction through the new code and ranks the remaining risks.
@@ -35,7 +36,7 @@ Run `nix develop` from the repository root on a fresh checkout. It links the pat
 
 Home shows the clock, wallpaper and your shortcuts. Pull up on the workspace or drag the suggested apps row up from below the overview cards to open All Apps. Drag the drawer down or press Escape to return to the screen you opened it from. The shelf grip also toggles the drawer. An upward swipe starting in the bottom 34 logical pixels goes straight Home from the drawer or the shade, including when either was opened over recents. A tap or an interrupted swipe in the drawer leaves it open.
 
-All Apps reads installed XDG desktop entries. Tap an icon to launch it on the private Wayland display. Tap Search to filter by name using Squeekboard on the phone or the host keyboard on the desktop, or browse pages with a sideways swipe or the page arrows. Press and hold an icon, then release to pin or unpin it. The home row holds five shortcuts and remembers them across restarts. The separate suggestions row prioritizes apps launched in this session.
+All Apps reads installed XDG desktop entries. Tap an icon to launch it on the private Wayland display. Tap Search to filter by name, purpose and keywords in English and Russian using Squeekboard on the phone or the host keyboard on the desktop, or browse pages with a sideways swipe or the page arrows. Press and hold an icon, then release to pin or unpin it. The home row holds five shortcuts and remembers them across restarts. The separate suggestions row prioritizes apps launched in this session.
 
 On a new launch the tile grows from its location into the work area. Its icon pulses until the first mapped window and fades into the live content. Tap to dismiss the waiting screen. If the wait times out, a later window stays in Overview. Tapping the icon again returns to the window or resumes waiting for the same running child.
 
@@ -45,7 +46,7 @@ If a shell-launched app exits unexpectedly, its last card can offer **Tap to reo
 
 The native Chromium, Google Chrome and VS Code launchers use Wayland and keep separate persistent user data under `$XDG_DATA_HOME/cheetah-shell/profiles/<socket>/` (default base `~/.local/share`). This lets them run alongside a desktop instance.
 
-Drag down from the status bar to open quick settings over an app, recents or home. The tiles are Wi-Fi, sound, do not disturb, auto-rotate, night light and the flashlight, which needs write access to the `:torch` LED. Release midway to settle, or flick to open or close. Swipe up, tap the bottom handle or press Escape to dismiss. The Wi-Fi tile controls NetworkManager over D-Bus. The sound tile toggles the default PipeWire sink through its PulseAudio-compatible API. Both report availability from the machine running the shell. The [notification list](#wake-screen-sound-and-notifications) shows messages and actions from the shell’s session bus.
+Drag down from the status bar to open quick settings over an app, recents or home. On Home, drag down from anywhere. The tiles are Wi-Fi, sound, do not disturb, auto-rotate, night light and the flashlight, which needs write access to the `:torch` LED. Release midway to settle, or flick to open or close. Swipe up, tap the bottom handle or press Escape to dismiss. The Wi-Fi tile controls NetworkManager over D-Bus. The sound tile toggles the default PipeWire sink through its PulseAudio-compatible API. Both report availability from the machine running the shell. The [notification list](#wake-screen-sound-and-notifications) shows messages and actions from the shell’s session bus.
 
 `nix develop -c just demo` opens two Wayland toplevels with distinct colours. Pull up from the bottom edge and release to enter recents. A fast upward flick from an app goes home. You can also pause during the lift and slide sideways with the same finger to browse cards. A horizontal drag on the bottom handle switches directly to an adjacent app. On Home, a swipe from the bottom edge opens recents and a swipe higher on the wallpaper opens All Apps.
 
@@ -57,7 +58,7 @@ The clock, battery and Wi-Fi indicators use the machine running the shell. The c
 
 The deck centers each card in the space above suggestions. A cached, downsampled blur of the static wallpaper stays behind the live surface trees. On tall screens the shelf rises by 48 logical pixels in Overview. Its gauges show memory in use (total minus available) and occupied slots in active zram swap devices. The zram figure is logical swap usage. Physical storage for compressed pages already counts towards RAM usage.
 
-On cheetah the haptic driver (CS40L26) clicks when an upward drag pauses with the finger still down, when a back gesture arms, and when a held power key opens its menu. The click is the waveform Android uses; a kernel without waveform effects gets a 7 ms buzz instead. It is off in feedbackd's `silent` profile, like the vibration of applications. Set `CHEETAH_NO_HAPTICS=1` in the session environment to disable it.
+On cheetah the haptic driver (CS40L26) clicks when an upward drag pauses with the finger still down, when a back gesture arms, when a held power key opens its menu, and when a held gesture handle calls the keyboard. The click is the waveform Android uses; a kernel without waveform effects gets a 7 ms buzz instead. It is off in feedbackd's `silent` profile, like the vibration of applications. Set `CHEETAH_NO_HAPTICS=1` in the session environment to disable it.
 
 ## Brightness and Settings
 
@@ -391,7 +392,7 @@ display power, sensors and real authentication require the device.
 
 The nested output advertises its scale through wl_output and fractional-scale-v1. Windows with a minimum size wider than the phone receive a larger logical work area with the same aspect ratio and a corresponding surface scale. Window placement and hit testing use the xdg window geometry.
 
-App content receives native Wayland touch and keyboard events. A desktop mouse uses the same shell gestures. The shell starts Squeekboard on its own socket for text-input-v3 clients. Swipe inward from either edge for Back. Release when the arrow lights up and the phone ticks, or drag back to the edge to cancel. The default key is Escape. Set `CHEETAH_BACK_KEY=Alt+Left` for browser-style navigation. A short Power press only toggles the display, on release. Hold the key for half a second to open the centered power menu with Sleep, Restart and Power off. Tap outside the menu, press Escape or press Power again to leave it. On the phone, Sleep requests suspend through logind after the panel turns off. Disconnect USB and lift the phone off the pad first. Wireless detection can remain enabled. Restart and Power off go to logind as well, once, and their row shows the progress or a refusal. A nested shell shows the menu and closes it without acting on its host. With the panel off or a session locker on screen, the key acts on the press and opens no menu. The volume buttons change the default sink.
+App content receives native Wayland touch and keyboard events. A desktop mouse uses the same shell gestures. The shell starts Squeekboard on its own socket for text-input-v3 clients. It opens [when a text field is tapped](docs/0023-keyboard.md), or by a long press on the gesture handle in any app. Swipe inward from either edge for Back. Release when the arrow lights up and the phone ticks, or drag back to the edge to cancel. With the keyboard up, Back closes that first. The default key is Escape. Set `CHEETAH_BACK_KEY=Alt+Left` for browser-style navigation. [Android applications](docs/0024-android-windows.md) get Android's own Back key. A short Power press only toggles the display, on release. Hold the key for half a second to open the centered power menu with Sleep, Restart and Power off. Tap outside the menu, press Escape or press Power again to leave it. On the phone, Sleep requests suspend through logind after the panel turns off. Disconnect USB and lift the phone off the pad first. Wireless detection can remain enabled. Restart and Power off go to logind as well, once, and their row shows the progress or a refusal. A nested shell shows the menu and closes it without acting on its host. With the panel off or a session locker on screen, the key acts on the press and opens no menu. The volume buttons change the default sink.
 
 ## Native phone session
 
@@ -440,7 +441,7 @@ when it has verified at boot that it can switch. The panel scales the
 smaller picture to its full size. A connector with one size shows it
 read-only. Selecting a size changes the panel mode for the shell and all
 clients in one atomic commit with the CRTC on. The scanout buffers, the
-shell UI, wl_output and the preferred fractional scale follow. The output
+shell UI, wl_output, xdg-output and the preferred fractional scale follow. The output
 scale is the display scale times mode width / 1440. The default 3.5
 becomes 2.625 at 1080 × 2340, so sizes in logical pixels stay the same.
 The refresh policy chooses among the rates of the selected size. If the
@@ -462,11 +463,16 @@ from earlier versions may contain `reduced`. That key only asked
 applications for smaller buffers on the same panel mode. It is ignored and
 disappears at the next save.
 
-Brightness uses the panel sysfs interface. Auto mode claims Light on
+Brightness uses the panel sysfs interface. While the display is lit, auto mode claims Light on
 SensorProxy and falls back to the slider if lux is unavailable. The optional
 sunlight boost requires the matching S6E3HC4 driver, ambient light of at
 least 5725 lux and kernel temperature/time checks. Do not grant the shell
 access to fingerprint illumination.
+
+Without a touch the display dims and goes dark after a minute.
+Settings → Display → Screen timeout changes that. Sleep when idle, below
+it, is off by default: a sleeping phone gets no messages. See
+[when nobody is there](docs/0025-idle.md).
 
 ## Wake screen, sound and notifications
 

@@ -21,14 +21,17 @@ pub(super) struct Windows {
     pub(super) dialogs: Dialogs,
 }
 impl Windows {
-    pub(super) fn root_id(&self, surface: &WlSurface) -> Option<WindowId> {
-        let root = self
-            .dialogs
+    /// Dialogs belong to the window they were opened from.
+    pub(super) fn root<'a>(&'a self, surface: &'a WlSurface) -> &'a WlSurface {
+        self.dialogs
             .groups
             .iter()
             .find_map(|(root, children)| children.contains(surface).then_some(root))
-            .unwrap_or(surface);
-        self.ids.get(root).copied()
+            .unwrap_or(surface)
+    }
+
+    pub(super) fn root_id(&self, surface: &WlSurface) -> Option<WindowId> {
+        self.ids.get(self.root(surface)).copied()
     }
 
     pub fn contains(&self, surface: &WlSurface) -> bool {
@@ -138,14 +141,16 @@ impl Server {
     pub fn dialogs(&self) -> &Dialogs {
         &self.windows.dialogs
     }
-    pub fn request_close(&self, surface: &WlSurface) {
-        if let Some(top) = self
+    pub fn request_close(&mut self, surface: &WlSurface, now: std::time::Instant) {
+        let top = self
             .xdg
             .toplevel_surfaces()
             .iter()
             .find(|t| t.wl_surface() == surface)
-        {
+            .cloned();
+        if let Some(top) = top {
             top.send_close();
+            self.ask_whether_alive(&top, now);
         }
     }
     pub(super) fn unmap(&mut self, surface: &WlSurface) {

@@ -503,6 +503,7 @@ impl Control {
             "task_id":input.wm.active().map(|t|t.id.0),
             "active":server.active.as_ref().and_then(crate::server::app_id),
             "keyboard":server.seat_handle.get_keyboard().unwrap().current_focus().as_ref().and_then(crate::server::app_id),
+            "on_screen_keyboard":server.keyboard_up(),
             "contacts":self.fingers.iter().filter(|v|**v).count(),
             "client_contacts":server.client_contacts(),
             "pointer_down":self.pressed,
@@ -603,12 +604,13 @@ impl Control {
         } else {
             serde_json::json!({
                 "width":size.w,"height":size.h,"scale":server.panel.unwrap().pixels_per_logical,"rotation":rotation.degrees(),
-                "view":view,"dark":input.dark(),"focus":focus,"paused":!input.motion_running(),"tasks":input.wm.tasks().len(),
+                "view":view,"focus":focus,"paused":!input.motion_running(),"tasks":input.wm.tasks().len(),
                 "settings":input.settings_active(),"fullscreen":input.shown().is_some_and(|s| s.shell.as_ref().is_some_and(|f|f.immersive)),
                 "rotation_mode":input.rotation_mode.encode(),
                 "lift":input.wm.lift.progress,"row":input.wm.lift.row,"drawer":input.drawer.position,"shade":input.shade.position,
                 "wayland_display":self.display, "frame":frame_id(input),
                 "overlay":input.playground.as_ref().map(|p|p.overlay.name()),
+                "display":if input.dark() {"dark"} else if input.dimmed {"dim"} else {"lit"},"covered":input.covered(),
                 "recording":input.playground.as_ref().is_some_and(super::Playground::capturing)
             })
         };

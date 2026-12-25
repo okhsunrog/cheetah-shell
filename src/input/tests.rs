@@ -368,6 +368,34 @@ fn changing_the_pin_covers_the_desktop_and_only_a_cancel_returns_to_it() {
 }
 
 #[test]
+fn a_pull_down_on_home_brings_the_shade_from_anywhere() {
+    let now = Instant::now();
+    let later = now + Duration::from_millis(400);
+    let pull = |to: [f64; 2]| {
+        let mut input = ShellState::new(false);
+        input.down([0.5, 0.4], now);
+        for step in 1..=4 {
+            let t = f64::from(step) / 4.;
+            let p = [0.5 + (to[0] - 0.5) * t, 0.4 + (to[1] - 0.4) * t];
+            input.router.pointer = p;
+            input.motion(p, now);
+        }
+        input
+    };
+    let mut input = pull([0.5, 0.95]);
+    assert!((input.shade.position - 0.55).abs() < 1e-9);
+    assert_eq!(input.drawer.position, 0.);
+    input.up(later);
+    input.shade.tick(later + Duration::from_secs(1));
+    assert_eq!(input.shade.position, 1.);
+    // Up is the drawer, as before, and sideways neither of them.
+    let input = pull([0.5, 0.1]);
+    assert!(input.drawer.position > 0. && input.shade.position == 0.);
+    let input = pull([0.9, 0.42]);
+    assert!(input.drawer.position == 0. && input.shade.position == 0.);
+}
+
+#[test]
 fn power_cannot_unlock_an_external_locker() {
     let mut input = ShellState::new(false);
     input.lock = crate::server::LockView::sealed();
@@ -495,4 +523,201 @@ fn power_menu_is_modal_and_only_a_lift_on_the_pressed_row_chooses() {
         input.show_power_menu(now);
         assert!(input.overlays.power.is_none());
     }
+}
+
+/// A field of Settings has the focus.
+fn typing(t: Instant) -> ShellState {
+    let mut input = ShellState::new(false);
+    input.height_dp = 850.;
+    input.handle_top = 0.96;
+    input.handle_x = [0.35, 0.65];
+    input.show_settings(t);
+    input.wm.lift.animate(t + Duration::from_secs(2));
+    input.editing = true;
+    input
+}
+
+#[test]
+fn a_still_finger_on_the_handle_asks_for_the_keyboard_once() {
+    use crate::osk::Request;
+    let t = Instant::now();
+    let mut input = typing(t);
+    let slot = Some(0).into();
+    input.touch(Touch::Down(slot, [0.5, 0.98]), 0, t);
+    assert_eq!(input.hold_wait(t), Some(Duration::from_millis(450)));
+    let held = t + Duration::from_millis(449);
+    input.poll_handle(held);
+    assert_eq!(input.keyboard_request, None);
+    input.poll_handle(held + Duration::from_millis(1));
+    assert_eq!(input.keyboard_request.take(), Some(Request::Toggle));
+    assert_eq!(input.hold_wait(held), None);
+    // The same finger can no longer go home.
+    let end = t + Duration::from_millis(700);
+    input.touch(Touch::Motion(slot, [0.5, 0.4]), 600_000, end);
+    input.touch(Touch::Up(slot), 700_000, end);
+    input.poll_handle(end);
+    input.wm.lift.animate(end + Duration::from_secs(1));
+    assert!(input.settings_active());
+    assert_eq!((input.wm.lift.progress, input.keyboard_request), (0., None));
+}
+
+#[test]
+fn a_short_press_or_a_swipe_from_the_handle_leaves_the_keyboard_alone() {
+    for swipe in [true, false] {
+        let t = Instant::now();
+        let mut input = typing(t);
+        let slot = Some(0).into();
+        input.touch(Touch::Down(slot, [0.5, 0.98]), 0, t);
+        let next = t + Duration::from_millis(200);
+        if swipe {
+            input.touch(Touch::Motion(slot, [0.5, 0.7]), 200_000, next);
+        } else {
+            input.touch(Touch::Up(slot), 200_000, next);
+        }
+        input.poll_handle(t + Duration::from_millis(500));
+        assert_eq!(input.keyboard_request, None);
+        assert_eq!(input.wm.lift.progress > 0., swipe);
+        assert_eq!(input.hold_wait(t).is_some(), swipe);
+    }
+}
+
+#[test]
+fn a_held_handle_searches_the_drawer_and_does_nothing_at_home() {
+    for drawer in [true, false] {
+        let t = Instant::now();
+        let mut input = typing(t);
+        input.editing = false;
+        if drawer {
+            input.drawer.open(t);
+            input.drawer.tick(t + Duration::from_secs(1));
+        }
+        input.touch(Touch::Down(Some(0).into(), [0.5, 0.98]), 0, t);
+        input.router.events.clear();
+        input.poll_handle(t + Duration::from_millis(500));
+        assert_eq!(input.keyboard_request, None);
+        assert_eq!(
+            matches!(input.router.events.as_slice(), [ShellEvent::Search]),
+            drawer
+        );
+        // Lifting the finger is not a swipe.
+        input.touch(Touch::Up(Some(0).into()), 600_000, t);
+        input.drawer.tick(t + Duration::from_secs(2));
+        assert_eq!(input.drawer.position, if drawer { 1. } else { 0. });
+    }
+}
+
+#[test]
+fn escape_closes_the_keyboard_before_the_page_under_it() {
+    let t = Instant::now();
+    let mut input = typing(t);
+    input.editing = false;
+    input.keyboard_up = true;
+    let escape = 9u32.into();
+    input.forward_key(escape, KeyState::Pressed, 1);
+    assert!(input.router.events.is_empty());
+    assert_eq!(
+        input.keyboard_request.take(),
+        Some(crate::osk::Request::Dismiss)
+    );
+    input.keyboard_up = false;
+    input.forward_key(escape, KeyState::Pressed, 2);
+    assert!(matches!(
+        input.router.events.as_slice(),
+        [ShellEvent::SettingsBack]
+    ));
+}
+
+#[test]
+fn the_first_touch_of_a_dimmed_display_only_lights_it() {
+    let now = Instant::now();
+    let (first, second) = (Some(0).into(), Some(1).into());
+    let mut input = ShellState::new(false);
+    input.wm.lift.reconcile(1, 0.);
+    input.height_dp = 800.;
+    input.dimmed = true;
+    input.touch(Touch::Down(first, [0.5, 0.5]), 1000, now);
+    assert!(!input.dimmed && input.router.activity && input.router.held());
+    // The next finger does not wait for the first one, nor for a frame.
+    input.touch(Touch::Down(second, [0.4, 0.5]), 2000, now);
+    input.touch(Touch::Motion(first, [0.5, 0.2]), 3000, now);
+    input.touch(Touch::Up(first), 4000, now);
+    input.touch(Touch::Up(second), 5000, now);
+    assert!(matches!(
+        input.router.client_events.as_slice(),
+        [ClientEvent::TouchDown(a, _, 2), ClientEvent::TouchUp(b, 5)] if *a == second && *b == second
+    ));
+    assert!(!input.router.held());
+    // The same finger once more is an ordinary one.
+    input.router.client_events.clear();
+    input.touch(Touch::Down(first, [0.5, 0.5]), 6000, now);
+    assert!(matches!(
+        input.router.client_events.as_slice(),
+        [ClientEvent::TouchDown(..)]
+    ));
+}
+
+#[test]
+fn a_finger_that_lit_the_display_is_forgotten_when_it_goes_dark() {
+    let now = Instant::now();
+    let slot = Some(0).into();
+    let mut input = ShellState::new(false);
+    input.wm.lift.reconcile(1, 0.);
+    input.height_dp = 800.;
+    input.dimmed = true;
+    input.touch(Touch::Down(slot, [0.5, 0.5]), 1000, now);
+    input.cancel(now);
+    input.toggle_screen_power();
+    input.touch(Touch::Up(slot), 2000, now);
+    input.toggle_screen_power();
+    assert!(!input.router.held());
+    input.router.client_events.clear();
+    input.touch(Touch::Down(slot, [0.5, 0.5]), 3000, now);
+    input.touch(Touch::Up(slot), 4000, now);
+    assert_eq!(input.router.client_events.len(), 2);
+}
+
+#[test]
+fn whoever_comes_back_at_once_after_a_timeout_need_not_unlock() {
+    const S: fn(u64) -> Duration = Duration::from_secs;
+    let pin = || {
+        let mut input = ShellState::new(true);
+        input.pin = crate::pin::Pin::set_for_test();
+        input.open();
+        assert!(!input.covered());
+        input
+    };
+    let mut input = pin();
+    input.time_out(S(100));
+    assert!(input.dark() && !input.covered());
+    assert_eq!(input.return_timeout(S(102)), Some(S(3)));
+    input.close_late(S(104));
+    input.toggle_screen_power();
+    assert!(!input.dark() && !input.covered());
+    assert_eq!(input.return_timeout(S(104)), None);
+
+    // Late, with or without the event loop's timer.
+    let mut input = pin();
+    input.time_out(S(100));
+    input.close_late(S(105));
+    assert!(input.dark() && input.covered());
+    input.toggle_screen_power();
+    assert!(!input.dark() && input.covered());
+
+    // The power key closes at once.
+    let mut input = pin();
+    input.toggle_screen_power();
+    assert!(input.dark() && input.covered());
+
+    // A cover that times out stays one, and so does a session that logind
+    // closes in the dark.
+    let mut input = pin();
+    input.cover();
+    input.time_out(S(100));
+    input.toggle_screen_power();
+    assert!(input.covered());
+    let mut input = pin();
+    input.time_out(S(100));
+    input.cover();
+    input.toggle_screen_power();
+    assert!(input.covered());
 }

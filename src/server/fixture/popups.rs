@@ -249,7 +249,17 @@ fn a_grab_dismissal_cannot_also_send_back_to_the_app() {
 
 #[test]
 fn an_accepted_edge_drag_delivers_one_cancel_and_one_key_pair() {
-    let mut f = Fixture::new();
+    let alt = std::env::var("CHEETAH_BACK_KEY").as_deref() == Ok("Alt+Left");
+    back_reaches_the_app_as(Role::Desktop, if alt { 105 } else { 1 });
+}
+
+#[test]
+fn android_gets_its_own_back_key() {
+    back_reaches_the_app_as(Role::Android, 158);
+}
+
+fn back_reaches_the_app_as(role: Role, key: u32) {
+    let mut f = Fixture::with_role(role);
     f.map_fullscreen();
     let frame = f.submit();
     assert!(f.server.frames.borrow_mut().complete(frame));
@@ -276,8 +286,6 @@ fn an_accepted_edge_drag_delivers_one_cancel_and_one_key_pair() {
             _ => None,
         })
         .collect::<Vec<_>>();
-    let alt = std::env::var("CHEETAH_BACK_KEY").as_deref() == Ok("Alt+Left");
-    let key = if alt { 105 } else { 1 };
     let states: Vec<_> = events
         .into_iter()
         .filter_map(|(k, s)| (k == key).then_some(s))

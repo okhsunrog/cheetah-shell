@@ -81,13 +81,17 @@ struct Shared {
 pub struct Editor(Arc<Mutex<Shared>>);
 
 impl Editor {
-    pub fn update(&self, surrounding: Surrounding) {
+    /// `tapped` repeats the wish for a keyboard for a field that has the focus.
+    pub fn update(&self, surrounding: Surrounding, tapped: bool) {
         let mut state = self.0.lock().unwrap();
-        if surrounding == state.surrounding {
+        if surrounding == state.surrounding && !tapped {
             return;
         }
         state.surrounding = surrounding;
         if let Some((input, connection)) = &state.input {
+            if tapped {
+                input.enable();
+            }
             state.surrounding.send(input);
             input.commit();
             let _ = connection.flush();

@@ -14,8 +14,8 @@ pub use memory::Pressure;
 use windows::{Binding, Matches, Origin, Root, Windows};
 
 use crate::{
-    launcher::{App, Intent, Launcher, Service, Start, Started},
-    server::{Server, app_id},
+    launcher::{App, Intent, Launcher, Opening, Service, Start, Started},
+    server::{Server, android, app_id},
     services::Services,
     wm::{AppKey, Recovery, Reopen, TaskId, WindowId, WindowManager},
 };
@@ -88,7 +88,12 @@ impl Goal {
 struct Run {
     id: RunId,
     app: AppKey,
+    /// Of an Android application. Its windows come from droidloom's one
+    /// program, which was there before.
+    package: Option<String>,
     started: Instant,
+    /// Since when a window is due.
+    due: Instant,
     goal: Goal,
     process: Process,
     group: Option<scope::Group>,
@@ -112,7 +117,7 @@ impl Run {
         match self.process {
             Process::Starting(_) | Process::Running { .. } => true,
             Process::Activated(_) | Process::Exited { success: true } => {
-                now.saturating_duration_since(self.started) < LAUNCH_TIMEOUT
+                now.saturating_duration_since(self.due) < LAUNCH_TIMEOUT
             }
             Process::Exited { success: false } | Process::Failed => false,
         }
@@ -162,6 +167,11 @@ impl Run {
                 Err(TryRecvError::Empty) => return false,
                 Ok(Ok(status)) => {
                     tracing::info!(run=self.id.0,%status,"application process exited");
+                    // droidloom's command ends when Android has taken the
+                    // launch. It may have had to start Android before that.
+                    if self.package.is_some() {
+                        self.due = Instant::now();
+                    }
                     Process::Exited {
                         success: status.success(),
                     }
@@ -323,10 +333,13 @@ impl Applications {
             .checked_add(1)
             .expect("exhausted application runs");
         let id = RunId(self.next);
+        let now = Instant::now();
         self.runs.push(Run {
             id,
             app: key,
-            started: Instant::now(),
+            package: app.package.clone(),
+            started: now,
+            due: now,
             goal: Goal::new(intent, &self.windows),
             process: Process::Starting(app.launch(
                 intent,
@@ -354,6 +367,44 @@ impl Applications {
             .iter()
             .find(|r| r.id == id)
             .is_none_or(|r| r.failed() && !self.windows.has(id))
+    }
+
+    /// When a tile without a window gives up. Not while Android starts: that
+    /// takes half a minute, and droidloom's command waits for it.
+    pub fn deadline(&self, opening: &Opening) -> Option<Instant> {
+        let mut from = opening.start;
+        if let Some(run) = self.runs.iter().find(|r| r.id == opening.run)
+            && run.package.is_some()
+        {
+            if matches!(run.process, Process::Starting(_) | Process::Running { .. }) {
+                return None;
+            }
+            from = from.max(run.due);
+        }
+        Some(from + LAUNCH_TIMEOUT)
+    }
+
+    /// Android names the window of each launch, also of one whose tile the
+    /// user has dismissed meanwhile.
+    pub fn answered<W>(&mut self, wm: &WindowManager<W>, task: TaskId, now: Instant) {
+        let window = wm.index(task).and_then(|i| wm.tasks()[i].window_id());
+        let Some(root) = window.and_then(|w| self.windows.get(w)) else {
+            return;
+        };
+        let (window, package) = (root.id, root.package.clone());
+        let windows = &self.windows;
+        if package.is_some()
+            && let Some(run) = self
+                .runs
+                .iter()
+                .rposition(|r| r.package == package && r.pending(windows, now))
+        {
+            if !self.windows.activated(window, self.runs[run].id) {
+                // The window of another icon of this package.
+                self.runs[run].detached = Some(Detached::Forwarded);
+            }
+            self.dirty = true;
+        }
     }
 
     /// The application view is derived from the current bindings on
@@ -391,6 +442,12 @@ impl Applications {
         {
             return None;
         }
+        // Which of a package's icons a window belongs to only Android knows.
+        if let Some(package) = self.catalog.get(key.0).and_then(|a| a.package.as_deref())
+            && self.catalog.package(package).nth(1).is_some()
+        {
+            return None;
+        }
         let window = self
             .windows
             .choose(|w| w.binding.is_none() && w.reported == Some(key))?;
@@ -409,12 +466,14 @@ impl Applications {
         if let Some(task) = activated
             && let Some(window) = wm.tasks().get(wm.index(task)?)?.window_id()
             && request.goal.accepts(window)
+            && self.windows.get(window)?.package == request.package
         {
+            let android = request.package.is_some();
             if self.windows.activated(window, run) {
                 self.dirty = true;
                 return Some(task);
             }
-            if self.owner(window) == Some(key) {
+            if android || self.owner(window) == Some(key) {
                 self.runs[index].detached = Some(Detached::Forwarded);
                 return Some(task);
             }
@@ -503,12 +562,16 @@ impl Applications {
                 .iter()
                 .filter_map(|t| {
                     let surface = t.surface()?;
-                    let hint = app_id(surface).and_then(|id| self.catalog.resolve(&id));
-                    Some(Root::new(
-                        t.window_id()?,
-                        server.application_peer(surface),
-                        hint,
-                    ))
+                    let id = app_id(surface);
+                    let package = id.clone().filter(|_| android(surface));
+                    let hint = match &package {
+                        Some(name) => self.catalog.package(name).next(),
+                        None => id.and_then(|id| self.catalog.resolve(&id)),
+                    };
+                    Some(Root {
+                        package,
+                        ..Root::new(t.window_id()?, server.application_peer(surface), hint)
+                    })
                 })
                 .collect();
             self.refresh_windows(next, now);

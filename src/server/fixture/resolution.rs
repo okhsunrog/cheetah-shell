@@ -1,12 +1,20 @@
 //! Another panel mode changes pixels and scale, not the logical layout.
 use super::*;
 use wayland_client::{WEnum, protocol::wl_output};
-use wayland_protocols::wp::fractional_scale::v1::client::{
-    wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1, wp_fractional_scale_v1 as scale,
+use wayland_protocols::{
+    wp::fractional_scale::v1::client::{
+        wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1, wp_fractional_scale_v1 as scale,
+    },
+    xdg::xdg_output::zv1::client::{
+        zxdg_output_manager_v1::ZxdgOutputManagerV1,
+        zxdg_output_v1::{self, ZxdgOutputV1},
+    },
 };
 
 pub(super) type Manager = WpFractionalScaleManagerV1;
+pub(super) type Outputs = ZxdgOutputManagerV1;
 delegate_noop!(Client: ignore WpFractionalScaleManagerV1);
+delegate_noop!(Client: ignore ZxdgOutputManagerV1);
 
 impl Dispatch<wl_output::WlOutput, ()> for Client {
     fn event(
@@ -128,4 +136,33 @@ fn resolution_switch_keeps_the_client_layout_and_the_touch_point() {
     let id = f.submit();
     assert!(f.server.frames.borrow_mut().complete(id));
     assert_eq!(tap(&mut f, 7), Some(full));
+}
+
+impl Dispatch<ZxdgOutputV1, ()> for Client {
+    fn event(
+        s: &mut Self,
+        _: &ZxdgOutputV1,
+        event: zxdg_output_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zxdg_output_v1::Event::LogicalSize { width, height } = event {
+            s.logical = Some((width, height));
+        }
+    }
+}
+
+#[test]
+fn the_logical_size_of_the_output_tells_its_fractional_scale() {
+    let mut f = Fixture::new();
+    let _output = f.client.outputs.as_ref().unwrap().get_xdg_output(
+        f.client.output.as_ref().unwrap(),
+        &f.queue.handle(),
+        (),
+    );
+    f.sync();
+    let (_, height) = f.client.logical.unwrap();
+    // As droidloom reckons it, in the 120ths of fractional-scale-v1.
+    assert_eq!((3120. * 120. / f64::from(height)).round(), 3.5 * 120.);
 }

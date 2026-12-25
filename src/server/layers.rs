@@ -1,11 +1,14 @@
 //! Single-output layer policy. Place mapped exclusive surfaces first, then
 //! lay out the others against the remaining zone or the original output.
-use super::Server;
+use super::{Server, clients::Role};
 use crate::{panel::Panel, scheduler::Reason};
 use smithay::{
     backend::renderer::utils::with_renderer_surface_state,
     desktop::PopupManager,
-    reexports::wayland_server::protocol::{wl_output::WlOutput, wl_surface::WlSurface},
+    reexports::wayland_server::{
+        Resource,
+        protocol::{wl_output::WlOutput, wl_surface::WlSurface},
+    },
     utils::{Logical, Point, Rectangle, Size},
     wayland::{
         compositor::with_states,
@@ -28,6 +31,8 @@ enum Stage {
 
 struct Entry {
     surface: ProtocolLayer,
+    /// Belongs to the on-screen keyboard.
+    keyboard: bool,
     spec: Spec,
     stage: Stage,
     mapped: Option<Size<i32, Logical>>,
@@ -147,8 +152,13 @@ impl WlrLayerShellHandler for Server {
         _: Layer,
         _: String,
     ) {
+        let keyboard = surface
+            .wl_surface()
+            .client()
+            .is_some_and(|c| Role::keyboard(&c));
         self.stack.entries.push(Entry {
             surface,
+            keyboard,
             spec: Spec::default(),
             stage: Stage::Unmapped,
             mapped: None,
@@ -164,6 +174,7 @@ impl Server {
         self.stack.entries.iter().any(|e| {
             e.mapped.is_some()
                 && e.surface.alive()
+                && (!e.keyboard || self.keyboard.shown())
                 && matches!(e.spec.layer, Layer::Top | Layer::Overlay)
                 && e.surface.wl_surface() == root
         })
@@ -220,6 +231,38 @@ impl Server {
         let plan = shell.focus_plan(self.dialogs(), self.editor_surface.as_ref());
         if self.set_focus(&plan, time, !blocked) {
             shell.router.forget_client_touch();
+        }
+    }
+
+    pub(super) fn keyboard_mapped(&self) -> bool {
+        self.stack
+            .entries
+            .iter()
+            .any(|e| e.keyboard && e.mapped.is_some() && e.surface.alive())
+    }
+
+    pub(super) fn is_keyboard(&self, root: &WlSurface) -> bool {
+        self.stack
+            .entries
+            .iter()
+            .any(|e| e.keyboard && e.surface.wl_surface() == root)
+    }
+
+    pub(super) fn keyboard_changed(&mut self) {
+        self.stack.output = None;
+        if self.keyboard.shown() {
+            return;
+        }
+        let hidden: Vec<_> = self
+            .stack
+            .entries
+            .iter()
+            .filter(|e| e.keyboard)
+            .map(|e| e.surface.wl_surface().clone())
+            .collect();
+        for root in hidden {
+            self.layout.remove(&root);
+            self.release_touch(&root);
         }
     }
 
@@ -336,7 +379,12 @@ impl Server {
                         } else {
                             layer.send_pending_configure();
                         }
-                        let Some(size) = entry.mapped else {
+                        // A hidden keyboard stays configured and mapped, so
+                        // that it is there at once.
+                        let Some(size) = entry
+                            .mapped
+                            .filter(|_| !entry.keyboard || self.keyboard.shown())
+                        else {
                             continue;
                         };
                         let root = layer.wl_surface();
@@ -389,7 +437,6 @@ impl InputMethodHandler for Server {
 
 smithay::delegate_layer_shell!(Server);
 smithay::delegate_input_method_manager!(Server);
-smithay::delegate_text_input_manager!(Server);
 smithay::delegate_virtual_keyboard_manager!(Server);
 
 #[cfg(test)]

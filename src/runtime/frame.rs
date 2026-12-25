@@ -144,7 +144,10 @@ impl Compositor {
                 .take_activation(&self.shell.wm, self.shell.launch_grant())
         };
         let activated = match activation {
-            Some(Activation::Launch(id)) => Some(id),
+            Some(Activation::Launch(id)) => {
+                self.shell.apps.answered(&self.shell.wm, id, Instant::now());
+                Some(id)
+            }
             Some(Activation::Client(id)) => {
                 self.shell
                     .wm
@@ -166,7 +169,7 @@ impl Compositor {
         }
         #[cfg(feature = "phone")]
         {
-            self.shell.editing = self.output.native && self.bar.editing();
+            self.shell.editing = self.keyboard.is_some() && self.bar.editing();
         }
         let plan = self
             .shell

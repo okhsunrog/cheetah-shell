@@ -24,6 +24,7 @@ impl Compositor {
         }
         self.collect_requests();
         self.monitor.update(&mut self.shell);
+        self.rest_accelerometer();
         let timeout = self.next_timeout(now);
         self.events.dispatch(timeout, &mut self.shell)?;
         self.after_dispatch()
@@ -32,8 +33,11 @@ impl Compositor {
         [
             self.sleep
                 .timeout(now, self.session.power_requested.is_some()),
+            self.idle_sleep.timeout(now),
             self.shutdown.timeout(now),
+            self.rest_timeout(now),
             self.shell.pin.timeout(now),
+            self.server.hung_timeout(now),
             self.shell
                 .motion_running()
                 .then(|| {
@@ -63,6 +67,8 @@ impl Compositor {
                 self.shell.animating(&self.bar),
             ),
             self.shell.hold_wait(now),
+            self.server.keyboard_timeout(now),
+            self.keyboard.as_ref().and_then(|k| k.timeout(now)),
             self.probes.capture.as_ref().map(|_| Duration::from_secs(1)),
             (!self.shell.lock.held())
                 .then(slint::platform::duration_until_next_timer_update)
@@ -85,7 +91,8 @@ impl Compositor {
                 .opening
                 .as_ref()
                 .filter(|o| o.waiting())
-                .map(|o| o.deadline().saturating_duration_since(now)),
+                .and_then(|o| self.shell.apps.deadline(o))
+                .map(|t| t.saturating_duration_since(now)),
             if self.shell.lock.held() {
                 None
             } else {
@@ -150,7 +157,9 @@ impl Compositor {
         self.update_pin();
         self.update_power();
         self.sync_layer_focus();
-        self.route_events()
+        self.route_events()?;
+        self.sync_keyboard();
+        Ok(())
     }
     /// Whatever held a finger or the keyboard on the desktop lets go.
     fn leave_desktop(&mut self) {
@@ -197,9 +206,10 @@ impl Compositor {
         }
     }
     fn update_power(&mut self) {
-        use crate::power_menu::Choice;
+        use crate::{power_menu::Choice, state::Switch};
         let now = Instant::now();
         self.shell.poll_power_key(now);
+        let rest = self.rest(now);
         let power = std::mem::take(&mut self.shell.router.power_toggle);
         let stays = power && self.shell.stay();
         if stays {
@@ -217,7 +227,7 @@ impl Compositor {
         let toggle = self.sleep.step(
             now,
             choice == Some(Choice::Sleep),
-            power,
+            power || rest,
             self.shell.dark(),
             |op| op.request(&self.services),
         );
@@ -259,9 +269,18 @@ impl Compositor {
             && self.shell.dark()
             && !toggle
             && !self.server.lock.held()
-            && matches!(self.sleep, crate::sleep::ManualSleep::Idle);
+            && self.sleep.idle();
         let over = self.shell.glance_end(now).is_some_and(|t| now >= t);
-        if toggle || lit || over {
+        let why = if rest {
+            Some(Switch::Timeout)
+        } else if toggle {
+            Some(Switch::Key)
+        } else if lit {
+            Some(Switch::Notice)
+        } else {
+            over.then_some(Switch::GlanceOver)
+        };
+        if let Some(why) = why {
             if !self.shell.dark() && !self.server.lock.held() {
                 self.leave_desktop();
             }
@@ -273,13 +292,7 @@ impl Compositor {
             self.server.layout.cancel_wait();
             self.backend.toggle_power();
             self.frames.borrow_mut().invalidate();
-            if lit {
-                self.shell.glance(now);
-            } else if over {
-                self.shell.end_glance();
-            } else {
-                self.shell.toggle_screen_power();
-            }
+            self.shell.switch(why, now, crate::idle::boot_time());
             // The panel came back because sleep failed: show the reason
             // where it was asked for.
             if self.sleep.failed() && !self.shell.dark() && !self.server.lock.held() {
@@ -287,6 +300,7 @@ impl Compositor {
             }
             self.scheduler.invalidate();
         }
+        self.sleep_when_idle(now);
         self.server
             .lock
             .confirm_shown(self.frames.borrow().shown_id());
@@ -386,6 +400,9 @@ impl Compositor {
                     ));
             }
         }
+        if !self.shell.drawer.engaged() {
+            self.bar.leave_drawer();
+        }
         if self.shell.covered() {
             self.shell.router.events.retain(|e| {
                 matches!(
@@ -409,9 +426,15 @@ impl Compositor {
         {
             self.scheduler.request(Reason::Shell);
         }
+        self.bar.show_fields(self.shell.field_page());
+        #[cfg(feature = "phone")]
+        if self.bar.take_tapped() {
+            self.server.editor_tapped();
+        }
         self.notices
             .update(&mut self.shell, &mut self.bar, &self.services);
         let now = Instant::now();
+        self.shell.poll_handle(now);
         if (animate || self.shell.hold_wait(now) == Some(Duration::ZERO))
             && self.shell.wm.lift.animate(self.shell.motion_time(now))
         {
@@ -431,7 +454,7 @@ impl Compositor {
             }
             Some(wm::Content::Window(window, surface)) => {
                 self.shell.apps.close_requested(window, Instant::now());
-                self.server.request_close(&surface);
+                self.server.request_close(&surface, Instant::now());
             }
             Some(wm::Content::Reopen(_)) => {
                 self.shell.apps.history_changed();
@@ -492,9 +515,12 @@ impl Compositor {
         if std::mem::take(&mut self.server.touch_revoked) {
             self.shell.router.forget_client_touch();
         }
+        self.server.end_hung(Instant::now());
+        self.server.keep_clipboard();
         let lost = self.server.reap_locker();
         self.sync_lock(lost);
         self.sync_layer_focus();
+        self.sync_keyboard();
         if let Some(locker) = &mut self.locker {
             locker.update(&mut self.server, lost, &self.socket, &self.services);
         }

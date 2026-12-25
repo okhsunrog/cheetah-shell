@@ -283,6 +283,16 @@ impl<S: PartialEq> SceneSnapshot<S> {
         requested
     }
 
+    /// Where a surface begins in the coordinates of its window.
+    pub fn origin(&self, surface: &S) -> Option<LogicalPoint> {
+        self.windows
+            .iter()
+            .flat_map(|w| &w.nodes)
+            .chain(self.above.iter().flat_map(|l| &l.nodes))
+            .find(|node| &node.surface == surface)
+            .map(|node| node.bounds.loc.to_f64())
+    }
+
     pub fn upper_layer_hit(&self, point: PixelPoint) -> bool {
         matches!(self.access, Access::Desktop(_)) && self.layer_at(point).is_some()
     }

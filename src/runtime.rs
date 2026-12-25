@@ -3,9 +3,11 @@ mod applications;
 mod events;
 mod frame;
 mod helpers;
+mod keyboard;
 mod locker;
 mod output;
 mod probes;
+mod rest;
 mod submit;
 
 use crate::{
@@ -37,6 +39,7 @@ use std::{
 pub struct Compositor {
     // Drop children before their Wayland server, and GL resources before the backend.
     _helpers: Vec<Helper>,
+    keyboard: Option<keyboard::Keyboard>,
     protocol_events: EventLoop<'static, Server>,
     listener: ListeningSocket,
     socket: OsString,
@@ -46,6 +49,11 @@ pub struct Compositor {
     session: session::Session,
     notices: notifications::Hub,
     sleep: sleep::ManualSleep,
+    idle_sleep: sleep::IdleSleep,
+    idle: crate::idle::Idle,
+    /// The display may go dark by itself.
+    resting: bool,
+    accelerometer: Option<tokio::sync::watch::Sender<bool>>,
     shutdown: crate::power_menu::Shutdown,
     /// What the cover shows of it, and the page size that was painted for.
     pin_shown: (crate::pin::View, (i32, i32)),
@@ -122,9 +130,9 @@ impl Compositor {
         } else {
             backend::Backend::nested(attributes, &handle)?
         };
-        if native && forced_rotation.is_none() {
-            sensor::listen(&handle, &services)?;
-        }
+        let accelerometer = (native && forced_rotation.is_none())
+            .then(|| sensor::listen(&handle, &services))
+            .transpose()?;
         let rotation_mode = crate::display::RotationMode::load();
         let output = OutputState::new(&backend, native, forced_rotation, rotation_mode);
         let beside_camera = settings::load_side_bar();
@@ -184,8 +192,9 @@ impl Compositor {
         {
             server.set_edge_apps(rules);
         }
+        let keyboard = keyboard::Keyboard::new(native, test_mode);
         #[cfg(feature = "phone")]
-        if native {
+        if keyboard.is_some() {
             bar.editor().connect(server.editor_socket()?, &handle)?;
         }
         if native {
@@ -206,12 +215,6 @@ impl Compositor {
         output.wayland.create_global::<Server>(&dh);
         server.output = Some(output.wayland.clone());
         let mut helpers = Vec::new();
-        if native {
-            match server.spawn_keyboard("squeekboard".as_ref(), &socket) {
-                Ok(child) => helpers.push(Helper::watch(child, &handle)),
-                Err(e) => tracing::warn!(%e, "start on-screen keyboard"),
-            }
-        }
         if native && let Some(paths) = std::env::var_os("CHEETAH_LAYER_CLIENTS") {
             for path in std::env::split_paths(&paths) {
                 if !path.is_absolute() {
@@ -287,6 +290,7 @@ impl Compositor {
         let start = Instant::now();
         Ok(Self {
             _helpers: helpers,
+            keyboard,
             events,
             services,
             protocol_events,
@@ -298,6 +302,10 @@ impl Compositor {
             session,
             notices,
             sleep: Default::default(),
+            idle_sleep: Default::default(),
+            idle: Default::default(),
+            resting: Self::rests(native),
+            accelerometer,
             shutdown: Default::default(),
             pin_shown: Default::default(),
             #[cfg(feature = "phone")]
