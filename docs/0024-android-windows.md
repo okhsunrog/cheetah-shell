@@ -28,3 +28,8 @@ client that is a refusal. For Android it ends the launch that waits for a window
 - **A package with two icons** has the name of the icon that started the window, or of the first one if Android opened it by itself.
   A tap on either asks Android, unless there is a window from that icon. Android may well bring the window of the other one.
 - **One connection** means nothing here: a window says nothing about its neighbours.
+
+## Scale
+
+A window has the scale from `fractional-scale-v1`. For things without a window, such as the pages of a browser, Android takes
+the scale of the display from the size in `xdg-output`. Without that it would be 4 where a window has 3.5.

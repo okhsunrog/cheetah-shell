@@ -440,7 +440,7 @@ when it has verified at boot that it can switch. The panel scales the
 smaller picture to its full size. A connector with one size shows it
 read-only. Selecting a size changes the panel mode for the shell and all
 clients in one atomic commit with the CRTC on. The scanout buffers, the
-shell UI, wl_output and the preferred fractional scale follow. The output
+shell UI, wl_output, xdg-output and the preferred fractional scale follow. The output
 scale is the display scale times mode width / 1440. The default 3.5
 becomes 2.625 at 1080 × 2340, so sizes in logical pixels stay the same.
 The refresh policy chooses among the rates of the selected size. If the
