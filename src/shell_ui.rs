@@ -74,6 +74,10 @@ pub struct Atlas {
     pub list: SettingsViewport,
     /// The size of the strip with the cards of the notifications.
     pub cards: (i32, i32),
+    /// A picture of the user's is the wallpaper. It has a texture of its own.
+    pub photo: bool,
+    /// Counts the wallpapers of this session, for what is made from them.
+    pub wallpaper: u32,
 }
 impl Atlas {
     pub fn new(p: &Panel) -> Self {
@@ -97,7 +101,22 @@ impl Atlas {
             settings_open: false,
             list: SettingsViewport::default(),
             cards: (0, 0),
+            photo: false,
+            wallpaper: 0,
         }
+    }
+    /// Where the wallpaper is painted. The drawn ones are stretched, so they
+    /// have a small place among the sprites, and its rim is not theirs.
+    pub fn wallpaper_place(&self) -> crate::panel::Rect {
+        if self.photo {
+            return self.photo_place();
+        }
+        let px = |dp: f64| (dp * self.scale).round() as i32;
+        let x = self.pw.max(px(240.)) + 1;
+        crate::panel::rect(x, 1, px(286.) - 2, px(292.) - 2)
+    }
+    fn photo_place(&self) -> crate::panel::Rect {
+        crate::panel::rect(2 * self.pw, self.height, self.pw, self.ph)
     }
     /// Where the cards are painted: beside Settings.
     pub fn strip(&self) -> crate::panel::Rect {
@@ -194,6 +213,7 @@ pub enum Action {
     Application(crate::applications::Command),
     Layout(crate::layouts::Command),
     TextSize(i32),
+    Wallpaper(String),
     Media(crate::media::Command),
     Show(crate::screenshot::Open),
 }
@@ -407,6 +427,7 @@ pub fn render_bar(
     setting!(on_output(key) => Action::Toggle(Toggle::Output(key.to_string())));
     crate::bluetooth::listen(&bar, &actions);
     crate::layouts::listen(&bar.global::<KeyboardUi>(), &actions);
+    crate::wallpaper::listen(&bar.global::<WallpaperUi>(), &actions);
     crate::applications::listen(&bar.global::<AppsUi>(), &actions);
     let queue = actions.clone();
     bar.global::<StorageUi>()
@@ -596,9 +617,10 @@ impl ShellUi {
     fn configure(&mut self) {
         let a = self.atlas;
         let logical = |n: i32| (n as f64 / a.scale) as f32;
-        // With room for the strip of cards, however long it gets.
+        // With room for the strip of cards, however long it gets, and the
+        // wallpaper beside it.
         self.adapter.size.set(PhysicalSize::new(
-            a.width.max(2 * a.pw) as _,
+            a.width.max(3 * a.pw) as _,
             (a.height + a.with_settings(true).settings_height()) as _,
         ));
         self.adapter
@@ -621,6 +643,9 @@ impl ShellUi {
         self.bar.set_settings_x(logical(a.settings_x));
         self.bar.set_settings_y(logical(a.settings_y));
         self.bar.set_settings_open(a.settings_open);
+        let wall = self.bar.global::<WallpaperUi>();
+        wall.set_pixels_y(logical(a.height));
+        wall.set_photo(a.photo);
         // 2.625 at the smaller panel mode needs its third decimal.
         let scale = format!("{:.3}", a.scale);
         let scale = scale.trim_end_matches('0').trim_end_matches('.');
@@ -850,7 +875,9 @@ impl ShellUi {
     pub fn invalidate_settings(&mut self) {
         self.tiles.invalidate(&[Tile::Settings]);
     }
-    pub fn resize(&mut self, mut a: Atlas) {
+    /// True if the page has another size now, and the picture behind it has to
+    /// be cut again.
+    pub fn resize(&mut self, mut a: Atlas) -> bool {
         let prefs = self.bar.global::<Preferences>();
         a.list = SettingsViewport::new(
             a.ph,
@@ -859,9 +886,12 @@ impl ShellUi {
             prefs.get_bottom_inset(),
         );
         a.cards = self.atlas.cards;
+        a.wallpaper = self.atlas.wallpaper;
+        // It has been cut to the size of the page.
+        a.photo = self.atlas.photo && (a.pw, a.ph) == (self.atlas.pw, self.atlas.ph);
         let old = self.atlas;
         if old == a {
-            return;
+            return false;
         }
         self.atlas = a;
         self.configure();
@@ -874,6 +904,39 @@ impl ShellUi {
         } else {
             self.invalidate_settings();
         }
+        old.photo && !a.photo
+    }
+
+    /// One of the drawn ones. Returns whether that is a change.
+    pub fn draw_wallpaper(&mut self, drawn: i32) -> bool {
+        let state = self.bar.global::<WallpaperUi>();
+        if !self.atlas.photo && state.get_drawn() == drawn {
+            return false;
+        }
+        state.set_drawn(drawn);
+        state.set_pixels(Default::default());
+        self.change_wallpaper(false);
+        self.tiles.release(Tile::Wallpaper);
+        true
+    }
+
+    /// `picture` has the size of the page.
+    pub fn show_wallpaper(&mut self, picture: slint::Image) {
+        let size = picture.size();
+        if (size.width as i32, size.height as i32) != (self.atlas.pw, self.atlas.ph) {
+            // For the page before it was turned. The next one is on its way.
+            return;
+        }
+        self.bar.global::<WallpaperUi>().set_pixels(picture);
+        self.tiles.invalidate(&[Tile::Wallpaper]);
+        self.change_wallpaper(true);
+    }
+
+    fn change_wallpaper(&mut self, photo: bool) {
+        self.atlas.photo = photo;
+        self.atlas.wallpaper += 1;
+        self.bar.global::<WallpaperUi>().set_photo(photo);
+        self.invalidate_chrome();
     }
 
     pub fn scroll_px(&self) -> i32 {

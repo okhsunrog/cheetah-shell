@@ -72,6 +72,7 @@ mod sheet;
 mod touch_test;
 #[cfg(feature = "phone")]
 mod vulkan;
+mod wallpaper;
 mod wifi;
 mod wm;
 use anyhow::{Context, Result, ensure};

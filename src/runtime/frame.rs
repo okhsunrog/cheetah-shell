@@ -80,9 +80,12 @@ impl Compositor {
             }
         }
         self.shell.touch_transform = self.output.transform();
-        self.bar.resize(
-            shell_ui::Atlas::new(&panel).with_settings(self.shell.wm.settings_index().is_some()),
-        );
+        let atlas = shell_ui::Atlas::new(&panel);
+        let settings = self.shell.wm.settings_index().is_some();
+        if self.bar.resize(atlas.with_settings(settings)) {
+            // The session asks for that in its next update.
+            self.shell.requests.request(Reason::Shell);
+        }
         self.shell.configure_geometry(&panel, self.bar.atlas);
         self.shell.media.line = self.bar.media_line();
         let shade =

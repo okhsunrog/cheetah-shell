@@ -135,6 +135,8 @@ pub struct Plan {
     pub clear: [f32; 4],
     pub reuse: Reuse,
     pub backdrop: Option<Rect>,
+    /// Which wallpaper that is.
+    pub wallpaper: u32,
     pub steps: Vec<Paint>,
 }
 
@@ -200,6 +202,7 @@ impl Plan {
             clear: [13. / 255., 23. / 255., 31. / 255., 1.],
             reuse: Reuse::None,
             backdrop: None,
+            wallpaper: a.wallpaper,
             steps: Vec::with_capacity(24),
         };
         let home = (layout.progress - 1.).clamp(0., 1.);
@@ -275,6 +278,9 @@ impl Plan {
                 Plane::Cover => {
                     if let Some(dst) = layout.cover {
                         plan.clear = [0.063, 0.137, 0.173, 1.];
+                        if a.photo {
+                            plan.sprite(a.wallpaper_place(), dst, 1., Clip::Output);
+                        }
                         plan.sprite(
                             rect(a.shade_x, a.shade_y, a.pw, a.ph),
                             dst,
@@ -314,7 +320,7 @@ impl Plan {
         let a = f.atlas;
         let app = self.panel.app;
         let px = |dp: f64| (dp * a.scale).round() as i32;
-        let wallpaper = rect(a.pw.max(px(240.)) + 1, 1, px(286.) - 2, px(292.) - 2);
+        let wallpaper = a.wallpaper_place();
         if home > 0. && blur < 1. {
             self.blit(
                 wallpaper,

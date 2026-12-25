@@ -1,0 +1,73 @@
+// The picture behind Home and the cover. src/wallpaper.rs chooses it.
+export struct WallpaperColors { sky1: color, sky2: color, sky3: color, back1: color, back2: color, back3: color, mid1: color, mid2: color, mid3: color, near1: color, near2: color, near3: color, night1: color, night2: color, night3: color, hill1: color, hill2: color, hill3: color, shore1: color, shore2: color }
+export struct WallpaperPhoto { path: string, preview: image }
+export global WallpaperUi {
+    // The colours of the drawn one.
+    in property <int> drawn;
+    // A picture of the user's is behind Home and the cover, in a texture of its own.
+    in property <bool> photo;
+    // Its pixels, only until they have been painted into that texture.
+    in property <image> pixels;
+    in property <length> pixels-y;
+    // The number of a drawn one, or a path.
+    in property <string> chosen;
+    in property <[WallpaperPhoto]> photos;
+    in property <bool> looking;
+    // Looked, and found nothing.
+    in property <bool> none;
+    callback choose(string);
+    out property <[WallpaperColors]> palettes: [
+        // The first one, for whoever has not chosen
+        { sky1: #19363a, sky2: #38685a, sky3: #538375, back1: #88aa85, back2: #447d70, back3: #255251, mid1: #315c65, mid2: #427573, mid3: #487669, near1: #162e3e, near2: #294e5b, near3: #355b61, night1: #10232c, night2: #274d51, night3: #153b43, hill1: #70b79d, hill2: #27595b, hill3: #224655, shore1: #416c75, shore2: #122a38 },
+        // Blue
+        { sky1: #16193b, sky2: #334d68, sky3: #4d6783, back1: #7da99d, back2: #3e597d, back3: #212c53, mid1: #2c2d66, mid2: #3c4a75, mid3: #425b76, near1: #1b123f, near2: #27245c, near3: #303361, night1: #110d2d, night2: #232852, night3: #111244, hill1: #6595ba, hill2: #222b5c, hill3: #231d56, shore1: #3b3d75, shore2: #160f39 },
+        // Plum
+        { sky1: #33192d, sky2: #56375c, sky3: #6f5075, back1: #7c7a9d, back2: #6b426f, back3: #482544, mid1: #59314d, mid2: #684064, mid3: #644569, near1: #361726, near2: #502941, near3: #56344d, night1: #27111d, night2: #482740, night3: #3a162f, hill1: #9a66a9, hill2: #502749, hill3: #4b233a, shore1: #683f5c, shore2: #311322 },
+        // Graphite
+        { sky1: #212326, sky2: #414647, sky3: #585d5e, back1: #7d8480, back2: #4e5456, back3: #303336, mid1: #3c3f43, mid2: #4a4e51, mid3: #4e5354, near1: #212226, near2: #35363b, near3: #3d3f43, night1: #18181b, night2: #303236, night3: #222429, hill1: #778284, hill2: #34373b, hill3: #2f3136, shore1: #4a4c51, shore2: #1d1e22 }
+    ];
+}
+
+export component Landscape inherits Rectangle {
+    in property <int> drawn;
+    private property <WallpaperColors> c: WallpaperUi.palettes[root.drawn];
+    clip: true;
+    background: @linear-gradient(145deg, c.sky1 0%, c.sky2 67%, c.sky3 100%);
+    Path {
+        viewbox-width: 286; viewbox-height: 292;
+        commands: "M -3 83 C 75 110 67 178 168 189 S 246 176 289 158 L 289 295 L -3 295 Z";
+        fill: @linear-gradient(143deg, c.back1 0%, c.back2 40%, c.back3 100%);
+    }
+    Path {
+        viewbox-width: 286; viewbox-height: 292;
+        commands: "M -3 173 C 55 142 99 147 142 179 S 227 260 289 202 L 289 295 L -3 295 Z";
+        fill: @linear-gradient(122deg, c.mid1 0%, c.mid2 48%, c.mid3 100%);
+    }
+    Path {
+        viewbox-width: 286; viewbox-height: 292;
+        commands: "M -3 226 C 60 244 117 242 174 207 S 242 166 289 173 L 289 295 L -3 295 Z";
+        fill: @linear-gradient(118deg, c.near1 0%, c.near2 63%, c.near3 100%);
+    }
+}
+
+// Behind the text of the cover.
+export component CoverLandscape inherits Rectangle {
+    private property <WallpaperColors> c: WallpaperUi.palettes[WallpaperUi.drawn];
+    // A path keeps its proportions: on a wide page it goes on below.
+    property <length> waves-height: max(root.height, (root.width + 24px) * 2);
+    property <length> waves-y: min(0px, root.height * 0.42 - root.waves-height * 0.39);
+    clip: true;
+    background: @linear-gradient(155deg, c.night1 0%, c.night2 58%, c.night3 100%);
+    Path {
+        x: -12px; width: parent.width + 24px; y: root.waves-y; height: root.waves-height;
+        viewbox-width: 400; viewbox-height: 800;
+        commands: "M -3 310 C 147 350 166 601 402 465 L 402 810 L -3 810 Z";
+        fill: @linear-gradient(160deg, c.hill1 0%, c.hill2 60%, c.hill3 100%);
+    }
+    Path {
+        x: -12px; width: parent.width + 24px; y: root.waves-y; height: root.waves-height;
+        viewbox-width: 400; viewbox-height: 800;
+        commands: "M -3 691 C 123 685 176 414 402 497 L 402 810 L -3 810 Z";
+        fill: @linear-gradient(146deg, c.shore1 0%, c.shore2 90%);
+    }
+}
