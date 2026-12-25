@@ -127,3 +127,5 @@ replies and never suspend the host. Restart and Power off are one logind
 `Reboot` or `PowerOff` call each, not interactive and never repeated. An
 accepted call keeps the menu busy for at most 30 seconds, a refusal shows
 for three. Only the native session sends any of the three.
+[Sleep when idle](0025-idle.md#sleep-when-idle) has a state machine of its own, which does
+ask again.

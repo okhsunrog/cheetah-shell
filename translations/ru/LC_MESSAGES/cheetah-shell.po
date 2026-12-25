@@ -902,3 +902,45 @@ msgstr "Вкл."
 msgctxt "tile"
 msgid "Off"
 msgstr "Выкл."
+
+msgid "Never"
+msgstr "Никогда"
+
+msgid "15 seconds"
+msgstr "15 секунд"
+
+msgid "30 seconds"
+msgstr "30 секунд"
+
+msgid "1 minute"
+msgstr "1 минута"
+
+msgid "2 minutes"
+msgstr "2 минуты"
+
+msgid "5 minutes"
+msgstr "5 минут"
+
+msgid "10 minutes"
+msgstr "10 минут"
+
+msgid "{} s"
+msgstr "{} с"
+
+msgid "Screen timeout"
+msgstr "Отключение экрана"
+
+msgid "The display dims a few seconds before. The first touch only lights it again. It stays on while a film plays, and the lock screen goes dark after 10 seconds."
+msgstr "За несколько секунд до этого экран темнеет, первое касание только возвращает яркость. Во время фильма экран не гаснет, а экран блокировки гаснет через 10 секунд."
+
+msgid "15 minutes"
+msgstr "15 минут"
+
+msgid "Sleep when idle"
+msgstr "Автоматический сон"
+
+msgid "Counts from the moment the display goes dark, on battery only. Messages do not arrive while the phone sleeps, and downloads stop. Press the power button to wake it."
+msgstr "Время идёт с момента, когда экран погас, и только при работе от батареи. Пока телефон спит, сообщения не приходят, а загрузки останавливаются. Разбудить его можно кнопкой питания."
+
+msgid "Sound, a charger, a login over SSH and applications that ask for it keep the phone awake."
+msgstr "Телефон не заснёт, пока играет звук, подключена зарядка, открыт вход по SSH или об этом просит приложение."

@@ -610,6 +610,7 @@ impl Control {
                 "lift":input.wm.lift.progress,"row":input.wm.lift.row,"drawer":input.drawer.position,"shade":input.shade.position,
                 "wayland_display":self.display, "frame":frame_id(input),
                 "overlay":input.playground.as_ref().map(|p|p.overlay.name()),
+                "display":if input.dark() {"dark"} else if input.dimmed {"dim"} else {"lit"},"covered":input.covered(),
                 "recording":input.playground.as_ref().is_some_and(super::Playground::capturing)
             })
         };

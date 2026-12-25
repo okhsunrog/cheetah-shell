@@ -41,6 +41,8 @@ pub struct InputRouter {
     pub power_key: crate::power_menu::Key,
     pub power_toggle: bool,
     pub activity: bool,
+    /// Contacts that only lit a dimmed display. Nobody else hears of them.
+    pub(super) swallowed: Vec<TouchSlot>,
     pub touch_time_us: Option<u64>,
 }
 
@@ -96,6 +98,10 @@ impl InputRouter {
     }
     pub fn touching(&self) -> bool {
         !matches!(self.sequence, Sequence::Idle)
+    }
+    /// Whether a finger or a mouse button is down, whoever has it.
+    pub fn held(&self) -> bool {
+        self.touching() || self.contact.is_some() || !self.swallowed.is_empty()
     }
 
     #[cfg(test)]

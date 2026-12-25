@@ -626,3 +626,98 @@ fn escape_closes_the_keyboard_before_the_page_under_it() {
         [ShellEvent::SettingsBack]
     ));
 }
+
+#[test]
+fn the_first_touch_of_a_dimmed_display_only_lights_it() {
+    let now = Instant::now();
+    let (first, second) = (Some(0).into(), Some(1).into());
+    let mut input = ShellState::new(false);
+    input.wm.lift.reconcile(1, 0.);
+    input.height_dp = 800.;
+    input.dimmed = true;
+    input.touch(Touch::Down(first, [0.5, 0.5]), 1000, now);
+    assert!(!input.dimmed && input.router.activity && input.router.held());
+    // The next finger does not wait for the first one, nor for a frame.
+    input.touch(Touch::Down(second, [0.4, 0.5]), 2000, now);
+    input.touch(Touch::Motion(first, [0.5, 0.2]), 3000, now);
+    input.touch(Touch::Up(first), 4000, now);
+    input.touch(Touch::Up(second), 5000, now);
+    assert!(matches!(
+        input.router.client_events.as_slice(),
+        [ClientEvent::TouchDown(a, _, 2), ClientEvent::TouchUp(b, 5)] if *a == second && *b == second
+    ));
+    assert!(!input.router.held());
+    // The same finger once more is an ordinary one.
+    input.router.client_events.clear();
+    input.touch(Touch::Down(first, [0.5, 0.5]), 6000, now);
+    assert!(matches!(
+        input.router.client_events.as_slice(),
+        [ClientEvent::TouchDown(..)]
+    ));
+}
+
+#[test]
+fn a_finger_that_lit_the_display_is_forgotten_when_it_goes_dark() {
+    let now = Instant::now();
+    let slot = Some(0).into();
+    let mut input = ShellState::new(false);
+    input.wm.lift.reconcile(1, 0.);
+    input.height_dp = 800.;
+    input.dimmed = true;
+    input.touch(Touch::Down(slot, [0.5, 0.5]), 1000, now);
+    input.cancel(now);
+    input.toggle_screen_power();
+    input.touch(Touch::Up(slot), 2000, now);
+    input.toggle_screen_power();
+    assert!(!input.router.held());
+    input.router.client_events.clear();
+    input.touch(Touch::Down(slot, [0.5, 0.5]), 3000, now);
+    input.touch(Touch::Up(slot), 4000, now);
+    assert_eq!(input.router.client_events.len(), 2);
+}
+
+#[test]
+fn whoever_comes_back_at_once_after_a_timeout_need_not_unlock() {
+    const S: fn(u64) -> Duration = Duration::from_secs;
+    let pin = || {
+        let mut input = ShellState::new(true);
+        input.pin = crate::pin::Pin::set_for_test();
+        input.open();
+        assert!(!input.covered());
+        input
+    };
+    let mut input = pin();
+    input.time_out(S(100));
+    assert!(input.dark() && !input.covered());
+    assert_eq!(input.return_timeout(S(102)), Some(S(3)));
+    input.close_late(S(104));
+    input.toggle_screen_power();
+    assert!(!input.dark() && !input.covered());
+    assert_eq!(input.return_timeout(S(104)), None);
+
+    // Late, with or without the event loop's timer.
+    let mut input = pin();
+    input.time_out(S(100));
+    input.close_late(S(105));
+    assert!(input.dark() && input.covered());
+    input.toggle_screen_power();
+    assert!(!input.dark() && input.covered());
+
+    // The power key closes at once.
+    let mut input = pin();
+    input.toggle_screen_power();
+    assert!(input.dark() && input.covered());
+
+    // A cover that times out stays one, and so does a session that logind
+    // closes in the dark.
+    let mut input = pin();
+    input.cover();
+    input.time_out(S(100));
+    input.toggle_screen_power();
+    assert!(input.covered());
+    let mut input = pin();
+    input.time_out(S(100));
+    input.cover();
+    input.toggle_screen_power();
+    assert!(input.covered());
+}

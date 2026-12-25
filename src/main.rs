@@ -15,6 +15,7 @@ mod focus;
 mod gesture;
 #[cfg(feature = "phone")]
 mod haptics;
+mod idle;
 #[cfg(feature = "phone")]
 mod kms;
 mod monitor;
@@ -27,6 +28,7 @@ mod pin;
 mod policy;
 mod power_menu;
 mod presentation;
+mod pulse;
 mod recents;
 mod render;
 mod scene;
