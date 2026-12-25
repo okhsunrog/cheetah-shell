@@ -15,7 +15,7 @@ export struct NetworkRow {
     key: string, name: string, state: NetworkState, strength: int, connected: bool, password: bool, supported: bool,
 }
 export struct OutputRow { key: string, name: string, active: bool, speakers: bool }
-export enum Section { main, wifi, password, sound, display, battery, charge, pd, cable, health, readings, about, language, colors, night, motion, security, timeout, sleep, android, bluetooth, bluetooth-device, storage, apps, app, keyboard }
+export enum Section { main, wifi, password, sound, display, battery, charge, pd, cable, health, readings, about, language, colors, night, motion, security, timeout, sleep, android, bluetooth, bluetooth-device, storage, apps, app, keyboard, accessibility }
 export struct ScreenPrefs {
     profile: int, kelvin: int, saturation: int, correction: int,
     night: int, start: int, end: int, warmth: int,
@@ -163,6 +163,9 @@ export global Preferences {
             net.state == NetworkState.sae ? "WPA3" : @tr("Other security type"), net.strength);
     }
     in-out property <float> volume;
+    // In percent, zero if it cannot be read.
+    in property <int> text-size: 100;
+    callback set-text-size(int);
     in-out property <string> resolution;
     // Mode sizes of the connector, largest first, and the one in use.
     // The desktop preview has none.
@@ -848,6 +851,7 @@ export component SettingsPage inherits Rectangle {
         root.page == Section.apps ? @tr("Apps") :
         root.page == Section.app ? AppsUi.selected.title :
         root.page == Section.keyboard ? @tr("Keyboard") :
+        root.page == Section.accessibility ? @tr("Accessibility") :
         root.page == Section.timeout ? @tr("Screen timeout") :
         root.page == Section.sleep ? @tr("Sleep when idle") :
         root.page == Section.bluetooth ? "Bluetooth" :
@@ -900,7 +904,7 @@ export component SettingsPage inherits Rectangle {
                     subtitle: Preferences.pin == PinState.on ? @tr("Screen lock: PIN") : Preferences.wake-screen ? @tr("Screen lock: swipe") : @tr("No screen lock");
                     clicked => {Preferences.section = Section.security;} }
                 Row { title: @tr("Keyboard"); subtitle: @tr("Layouts on the screen"); glyph: @image-url("icons/material/hardware_keyboard.svg"); clicked => {Preferences.section = Section.keyboard;} }
-                Pending { title: @tr("Accessibility"); glyph: @image-url("icons/material/action_accessibility.svg"); }
+                Row { title: @tr("Accessibility"); subtitle: @tr("Text size, color correction"); glyph: @image-url("icons/material/action_accessibility.svg"); clicked => {Preferences.section = Section.accessibility;} }
                 Row { title: @tr("About device"); subtitle: "Cheetah Shell"; glyph: @image-url("icons/material/action_info.svg"); clicked => {Preferences.section = Section.about;} }
             }
             if root.page == Section.language : VerticalLayout {
@@ -1027,6 +1031,14 @@ export component SettingsPage inherits Rectangle {
             }
             if root.page == Section.app : ApplicationPanel {}
             if root.page == Section.keyboard : KeyboardPanel {}
+            if root.page == Section.accessibility : VerticalLayout {
+                spacing: 5px;
+                if Preferences.text-size > 0 : Level { label: @tr("Text size in apps"); low: 80; high: 160; step: 5; amount: Preferences.text-size; apply(v) => { Preferences.set-text-size(v); } }
+                Hint { text: @tr("For applications that follow the desktop's setting. Android has its own."); }
+                Row { title: @tr("Display scale"); subtitle: @tr("Makes everything larger, the shell too"); clicked => { Preferences.section = Section.motion; } }
+                Row { title: @tr("Color correction"); subtitle: Preferences.screen.correction == 0 ? @tr("Off") : @tr("On");
+                    clicked => { Preferences.section = Section.colors; } }
+            }
             if root.page == Section.android : VerticalLayout {
                 spacing: 5px;
                 Row {

@@ -223,6 +223,18 @@ msgstr "Безопасность"
 msgid "Layouts on the screen"
 msgstr "Раскладки на экране"
 
+msgid "Text size, color correction"
+msgstr "Размер текста, цветокоррекция"
+
+msgid "Text size in apps"
+msgstr "Размер текста в приложениях"
+
+msgid "For applications that follow the desktop's setting. Android has its own."
+msgstr "Для приложений, которые следуют настройке рабочего стола. У Android своя."
+
+msgid "Makes everything larger, the shell too"
+msgstr "Увеличивает всё, и оболочку тоже"
+
 msgid "The layouts cannot be read or changed now."
 msgstr "Сейчас раскладки нельзя прочитать или изменить."
 

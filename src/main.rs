@@ -47,6 +47,7 @@ mod state;
 mod status;
 mod storage;
 mod system;
+mod text_size;
 mod timeline;
 mod torch;
 #[cfg(feature = "phone")]

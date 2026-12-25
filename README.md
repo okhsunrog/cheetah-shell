@@ -90,7 +90,7 @@ Storage shows the disk as one bar: the system in `/nix/store`, the files of the 
 
 Apps lists what the drawer has. An application can be opened and stopped, its notifications turned off, its icon left out of the drawer (the search still finds it) and its windows extended under the gesture bar. Stop ends the scope in which the shell has started the application, and otherwise the program behind its windows. Of an Android application it closes the windows, because one program shows all of them. A notification that is not wanted is refused when it arrives, by its desktop entry or, if it has none, by the name of the application. The lists are `muted-apps`, `hidden-apps` and `edge-to-edge` in `$XDG_CONFIG_HOME/cheetah-shell`, one ID in a line.
 
-Keyboard sets the layouts of the on-screen keyboard and their order. They are the input sources of GNOME's settings (`org.gnome.desktop.input-sources`), which Squeekboard follows. The page uses the `dconf` command.
+Keyboard sets the layouts of the on-screen keyboard and their order. They are the input sources of GNOME's settings (`org.gnome.desktop.input-sources`), which Squeekboard follows. Accessibility sets the size of the text in applications (`text-scaling-factor` of `org.gnome.desktop.interface`) and leads to the display scale and the color correction. Both pages use the `dconf` command.
 
 The rotation tile and the Display page share a single preference. Turning
 off auto-rotate locks the angle of the displayed frame. The choice
