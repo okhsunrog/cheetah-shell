@@ -173,6 +173,7 @@ pub enum Action {
     ToggleBar,
     ToggleWakeScreen,
     ScreenLock(crate::pin::Change),
+    Android(crate::android::Request),
     Toggle(Toggle),
     Close,
 }
@@ -341,6 +342,8 @@ pub fn render_bar(
     });
     setting!(on_toggle_wake_screen() => Action::ToggleWakeScreen);
     setting!(on_change_pin() => Action::ScreenLock(crate::pin::Change::Set));
+    setting!(on_android_run(on) => Action::Android(crate::android::Request::Run(on)));
+    setting!(on_android_start_with_phone(on) => Action::Android(crate::android::Request::AtStart(on)));
     setting!(on_remove_pin() => Action::ScreenLock(crate::pin::Change::Remove));
     setting!(on_show() => Action::Settings);
     setting!(on_leave() => Action::LeaveSettings);

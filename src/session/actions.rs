@@ -211,6 +211,7 @@ impl Session {
                     services.save(Edit::Wake(self.wake.next(input.wake_screen)))
                 }
                 Action::ScreenLock(change) => input.pin.change(change),
+                Action::Android(request) => self.android.push(request),
                 Action::ToggleBar => {
                     services.save(Edit::SideBar(self.placement.next(self.beside_camera)))
                 }

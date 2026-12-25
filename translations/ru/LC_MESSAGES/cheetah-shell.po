@@ -944,3 +944,36 @@ msgstr "Время идёт с момента, когда экран погас,
 
 msgid "Sound, a charger, a login over SSH and applications that ask for it keep the phone awake."
 msgstr "Телефон не заснёт, пока играет звук, подключена зарядка, открыт вход по SSH или об этом просит приложение."
+
+msgid "Running"
+msgstr "Работает"
+
+msgid "Starting, half a minute"
+msgstr "Запускается, около полуминуты"
+
+msgid "Stopping"
+msgstr "Останавливается"
+
+msgid "Could not start"
+msgstr "Не удалось запустить"
+
+msgid "Starts with its first application"
+msgstr "Запустится с первым приложением"
+
+msgid "Stop Android"
+msgstr "Остановить Android"
+
+msgid "Start Android"
+msgstr "Запустить Android"
+
+msgid "Start with the phone"
+msgstr "Запускать вместе с телефоном"
+
+msgid "Its applications open at once"
+msgstr "Приложения открываются сразу"
+
+msgid "The first application takes half a minute"
+msgstr "Первое приложение ждёт полминуты"
+
+msgid "While it runs Android takes about 800 MB of memory and some of the battery, also with the display off. Stopping it closes its applications."
+msgstr "Пока Android работает, он занимает около 800 МБ памяти и немного расходует батарею, даже с погасшим экраном. При остановке его приложения закроются."

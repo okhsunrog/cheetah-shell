@@ -4,13 +4,14 @@ import { Palette } from "std-widgets.slint";
 
 export enum NetworkState { connected, saved, open, psk, sae, other }
 export enum WifiNotice { none, scanning, missing, connecting, failed, unavailable }
+export enum AndroidState { missing, stopped, starting, running, stopping, failed }
 export enum PinState { missing, off, on, unknown }
 export enum Language { system, english, russian }
 export struct NetworkRow {
     key: string, name: string, state: NetworkState, strength: int, connected: bool, password: bool, supported: bool,
 }
 export struct OutputRow { key: string, name: string, active: bool, speakers: bool }
-export enum Section { main, wifi, password, sound, display, battery, charge, pd, cable, health, readings, about, language, colors, night, motion, security, timeout, sleep }
+export enum Section { main, wifi, password, sound, display, battery, charge, pd, cable, health, readings, about, language, colors, night, motion, security, timeout, sleep, android }
 export struct ScreenPrefs {
     profile: int, kelvin: int, saturation: int, correction: int,
     night: int, start: int, end: int, warmth: int,
@@ -120,6 +121,14 @@ export global Preferences {
     in-out property <PinState> pin;
     callback change-pin();
     callback remove-pin();
+    in-out property <AndroidState> android;
+    in-out property <bool> android-at-start;
+    callback android-run(bool);
+    callback android-start-with-phone(bool);
+    out property <string> android-text: self.android == AndroidState.running ? @tr("Running") :
+        self.android == AndroidState.starting ? @tr("Starting, half a minute") :
+        self.android == AndroidState.stopping ? @tr("Stopping") :
+        self.android == AndroidState.failed ? @tr("Could not start") : @tr("Starts with its first application");
     in-out property <ScreenPrefs> screen;
     in-out property <bool> calibrated;
     in-out property <int> depth;
@@ -557,6 +566,7 @@ export component SettingsPage inherits Rectangle {
         root.page == Section.health ? @tr("Battery health") :
         root.page == Section.readings ? @tr("Readings") :
         root.page == Section.security ? @tr("Security") :
+        root.page == Section.android ? "Android" :
         root.page == Section.timeout ? @tr("Screen timeout") :
         root.page == Section.sleep ? @tr("Sleep when idle") :
         root.page == Section.battery ? @tr("Battery") : @tr("About device");
@@ -597,6 +607,8 @@ export component SettingsPage inherits Rectangle {
                 Label { text: @tr("System"); }
                 Row { title: @tr("Shell language"); subtitle: root.language-name; glyph: @image-url("icons/material/action_language.svg"); clicked => {Preferences.section = Section.language;} }
                 Pending { title: @tr("Apps"); glyph: @image-url("icons/material/navigation_apps.svg"); }
+                if Preferences.android != AndroidState.missing : Row { title: "Android"; subtitle: Preferences.android-text;
+                    glyph: @image-url("icons/material/action_android.svg"); accent: #9be7a8; clicked => {Preferences.section = Section.android;} }
                 Row { title: @tr("Notifications"); subtitle: SystemUi.quiet ? @tr("Do not disturb") : @tr("Show banners");
                     glyph: @image-url("icons/material/social_notifications.svg"); accent: #c3b4ff;
                     toggle: true; checked: !SystemUi.quiet; clicked => {SystemUi.toggle-quiet();} }
@@ -723,6 +735,21 @@ export component SettingsPage inherits Rectangle {
                     clicked => { Preferences.screen.hdr = 1 - Preferences.screen.hdr; } }
                 if Preferences.screen.hdr == 1 : Level { label: @tr("Intensity"); amount: Preferences.screen.intensity; apply(v) => { Preferences.screen.intensity = v; } }
                 Hint { text: @tr("Saved for HDR playback. The current session outputs SDR only."); }
+            }
+            if root.page == Section.android : VerticalLayout {
+                spacing: 5px;
+                Row {
+                    title: Preferences.android == AndroidState.running || Preferences.android == AndroidState.stopping ? @tr("Stop Android") : @tr("Start Android");
+                    subtitle: Preferences.android-text;
+                    interactive: Preferences.android != AndroidState.starting && Preferences.android != AndroidState.stopping;
+                    clicked => { Preferences.android-run(Preferences.android != AndroidState.running); }
+                }
+                Row {
+                    title: @tr("Start with the phone"); toggle: true; checked: Preferences.android-at-start;
+                    subtitle: Preferences.android-at-start ? @tr("Its applications open at once") : @tr("The first application takes half a minute");
+                    clicked => { Preferences.android-start-with-phone(!Preferences.android-at-start); }
+                }
+                Hint { text: @tr("While it runs Android takes about 800 MB of memory and some of the battery, also with the display off. Stopping it closes its applications."); }
             }
             if root.page == Section.security : VerticalLayout {
                 spacing: 5px;
