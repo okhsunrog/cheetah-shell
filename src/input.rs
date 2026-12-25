@@ -615,6 +615,7 @@ impl ShellState {
     }
 
     pub fn cancel(&mut self, now: Instant) {
+        self.router.swallowed.clear();
         self.reset_pointer();
         self.router.arena = self.gesture();
         self.router.arena.cancel();
@@ -629,8 +630,38 @@ impl ShellState {
         }
         self.router.cancel_touch();
     }
+    /// The first touch of a dimmed display answers whether anybody is there.
+    /// It does nothing else until it is lifted. The next finger counts.
+    fn only_lights(&mut self, sample: Touch) -> bool {
+        let swallowed = &mut self.router.swallowed;
+        match sample {
+            Touch::Down(slot, _) => {
+                swallowed.retain(|s| *s != slot);
+                let first = std::mem::take(&mut self.dimmed);
+                if first {
+                    swallowed.push(slot);
+                }
+                first
+            }
+            Touch::Motion(slot, _) => swallowed.contains(&slot),
+            Touch::Up(slot) => {
+                let count = swallowed.len();
+                swallowed.retain(|s| *s != slot);
+                swallowed.len() != count
+            }
+            Touch::Cancel => {
+                swallowed.clear();
+                false
+            }
+            Touch::Frame => false,
+        }
+    }
     pub fn touch(&mut self, sample: Touch, us: u64, now: Instant) {
         if self.dark() {
+            return;
+        }
+        self.router.activity = true;
+        if self.only_lights(sample) {
             return;
         }
         self.record_touch(now, sample);

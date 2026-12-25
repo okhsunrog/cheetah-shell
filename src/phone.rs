@@ -113,8 +113,10 @@ pub struct Phone {
     buffers: Buffers,
     output: Rc<RefCell<Display>>,
     resumed: Rc<Cell<bool>>,
-    light: tokio::sync::mpsc::UnboundedSender<crate::shell_ui::ScreenPrefs>,
-    light_key: Option<(i32, i32, i32)>,
+    light: tokio::sync::mpsc::UnboundedSender<crate::sensor::Backlight>,
+    light_key: Option<(i32, i32, i32, bool)>,
+    /// The display is about to go dark.
+    pub dim: bool,
     pub depth: i32,
     presentation: DisplayedScene,
     session: LibSeatSession,
@@ -435,6 +437,7 @@ impl Phone {
             depth,
             light: crate::sensor::backlight(services),
             light_key: None,
+            dim: false,
             gbm,
             presentation,
             next: None,
@@ -516,9 +519,12 @@ impl Phone {
         if !self.session.is_active() || !self.output.borrow().powered {
             return;
         }
-        let key = (p.brightness, p.auto, p.outdoor);
+        let key = (p.brightness, p.auto, p.outdoor, self.dim);
         if self.light_key != Some(key) {
-            let _ = self.light.send(p.clone());
+            let _ = self.light.send(crate::sensor::Backlight {
+                prefs: p.clone(),
+                dim: self.dim,
+            });
             self.light_key = Some(key);
         }
         self.check_link();

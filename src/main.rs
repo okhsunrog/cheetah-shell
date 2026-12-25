@@ -15,6 +15,7 @@ mod focus;
 mod gesture;
 #[cfg(feature = "phone")]
 mod haptics;
+mod idle;
 #[cfg(feature = "phone")]
 mod kms;
 mod monitor;

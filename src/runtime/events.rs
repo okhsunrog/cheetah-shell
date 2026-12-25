@@ -33,6 +33,7 @@ impl Compositor {
             self.sleep
                 .timeout(now, self.session.power_requested.is_some()),
             self.shutdown.timeout(now),
+            self.rest_timeout(now),
             self.shell.pin.timeout(now),
             self.shell
                 .motion_running()
@@ -196,6 +197,7 @@ impl Compositor {
         use crate::power_menu::Choice;
         let now = Instant::now();
         self.shell.poll_power_key(now);
+        let rest = self.rest(now);
         let power = std::mem::take(&mut self.shell.router.power_toggle);
         // Only the phone's own session sleeps, restarts or powers off. A
         // nested shell closes the menu and leaves its host alone.
@@ -208,7 +210,7 @@ impl Compositor {
         let toggle = self.sleep.step(
             now,
             choice == Some(Choice::Sleep),
-            power,
+            power || rest,
             self.shell.dark(),
             |op| op.request(&self.services),
         );
@@ -257,7 +259,11 @@ impl Compositor {
             self.server.layout.cancel_wait();
             self.backend.toggle_power();
             self.frames.borrow_mut().invalidate();
-            self.shell.toggle_screen_power();
+            if rest {
+                self.shell.time_out(crate::idle::boot_time());
+            } else {
+                self.shell.toggle_screen_power();
+            }
             // The panel came back because sleep failed: show the reason
             // where it was asked for.
             if self.sleep.failed() && !self.shell.dark() && !self.server.lock.held() {

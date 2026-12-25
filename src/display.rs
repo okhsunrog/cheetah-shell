@@ -115,6 +115,8 @@ options! {
     // and dropped at the next save.
     width: 0, 0, 16384;
     height: 0, 0, 16384;
+    // Seconds without a touch until the display goes dark. Zero is never.
+    timeout: 60, 0, 600;
 }
 
 /// Pixel size of a connector mode.
@@ -238,9 +240,42 @@ pub fn brightness(p: &ScreenPrefs, lux: Option<f64>) -> u32 {
     (fraction * 2047.).round().clamp(4., 1900.) as u32
 }
 
+/// The panel level of a display that is about to go dark.
+#[cfg(any(feature = "phone", test))]
+pub fn dimmed(level: u32) -> u32 {
+    (level / 4).clamp(4.min(level), 160)
+}
+
+/// The next level on the way down, half a second in steps of 25 ms.
+#[cfg(any(feature = "phone", test))]
+pub fn fade(from: u32, to: u32) -> u32 {
+    let rest = from.saturating_sub(to);
+    if rest < 12 { to } else { from - rest / 4 }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_dimmed_display_can_still_be_read_and_gets_there_in_steps() {
+        assert_eq!(dimmed(2047), 160);
+        assert_eq!(dimmed(400), 100);
+        assert_eq!(dimmed(20), 5);
+        assert_eq!(dimmed(8), 4);
+        assert_eq!(dimmed(3), 3);
+        for from in [20, 400, 1024, 2047] {
+            let to = dimmed(from);
+            let mut level = from;
+            let mut steps = 0;
+            while level != to {
+                let next = fade(level, to);
+                assert!(next < level && next >= to);
+                level = next;
+                steps += 1;
+            }
+            assert!(steps <= 20, "{steps}");
+        }
+    }
     #[test]
     fn settings_round_trip() {
         let p = parse("profile=3\nkelvin=4800\nbrightness=0\nhz=9\ndensity=325");

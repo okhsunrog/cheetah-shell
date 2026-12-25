@@ -6,6 +6,7 @@ mod helpers;
 mod locker;
 mod output;
 mod probes;
+mod rest;
 mod submit;
 
 use crate::{
@@ -46,6 +47,9 @@ pub struct Compositor {
     session: session::Session,
     notices: notifications::Hub,
     sleep: sleep::ManualSleep,
+    idle: crate::idle::Idle,
+    /// The display may go dark by itself.
+    resting: bool,
     shutdown: crate::power_menu::Shutdown,
     /// What the cover shows of it, and the page size that was painted for.
     pin_shown: (crate::pin::View, (i32, i32)),
@@ -296,6 +300,8 @@ impl Compositor {
             session,
             notices,
             sleep: Default::default(),
+            idle: Default::default(),
+            resting: Self::rests(native),
             shutdown: Default::default(),
             pin_shown: Default::default(),
             #[cfg(feature = "phone")]

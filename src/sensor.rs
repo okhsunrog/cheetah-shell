@@ -118,18 +118,26 @@ fn publish(value: &str, send: &mut impl FnMut(Rotation) -> bool) -> bool {
     send(orientation)
 }
 
+/// What the backlight follows.
+#[cfg(feature = "phone")]
+pub struct Backlight {
+    pub prefs: crate::shell_ui::ScreenPrefs,
+    /// The display is about to go dark.
+    pub dim: bool,
+}
+
 #[cfg(feature = "phone")]
 pub fn backlight(
     services: &crate::services::Services,
-) -> tokio::sync::mpsc::UnboundedSender<crate::shell_ui::ScreenPrefs> {
+) -> tokio::sync::mpsc::UnboundedSender<Backlight> {
     use std::time::Duration;
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<crate::shell_ui::ScreenPrefs>();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Backlight>();
     const SUNLIGHT: &str = "/sys/class/backlight/1c2c0000.dsi.0/sunlight_boost";
     services.spawn(async move {
         let mut last = None;
         let mut boosting = false;
         let mut policy = rx.recv().await;
-        while let Some(mut prefs) = policy.take() {
+        while let Some(Backlight { mut prefs, mut dim }) = policy.take() {
             // Dropping the dedicated bus connection releases the claim, even
             // if SensorProxy disappears during suspend.
             let bus = if prefs.auto == 1 {
@@ -150,6 +158,7 @@ pub fn backlight(
                 None
             };
             let mut filtered: Option<f64> = None;
+            let mut fading = false;
             loop {
                 let lux = match &sensor {
                     Some(sensor) => sensor
@@ -159,10 +168,24 @@ pub fn backlight(
                         .filter(|x| x.is_finite() && *x >= 0.),
                     None => None,
                 };
-                filtered = lux.map(|v| filtered.map_or(v, |old| old * 0.75 + v * 0.25));
-                let value = crate::display::brightness(&prefs, filtered);
+                // The filter counts in seconds. The steps of a fade are shorter.
+                if !fading {
+                    filtered = lux.map(|v| filtered.map_or(v, |old| old * 0.75 + v * 0.25));
+                }
+                let level = crate::display::brightness(&prefs, filtered);
+                let target = if dim {
+                    crate::display::dimmed(level)
+                } else {
+                    level
+                };
+                // Down in steps, up at once: a finger waits for it.
+                let value = match last {
+                    Some(last) if dim => crate::display::fade(last, target),
+                    _ => target,
+                };
+                fading = value != target;
                 if last.is_none_or(|v: u32| {
-                    v.abs_diff(value) >= if filtered.is_some() { 8 } else { 1 }
+                    v.abs_diff(value) >= if filtered.is_some() && !dim { 8 } else { 1 }
                 }) {
                     match tokio::fs::write(
                         "/sys/class/backlight/1c2c0000.dsi.0/brightness",
@@ -174,7 +197,10 @@ pub fn backlight(
                             last = Some(value);
                             tracing::debug!(?lux, value, "panel brightness");
                         }
-                        Err(e) => tracing::warn!(%e,"panel brightness unavailable"),
+                        Err(e) => {
+                            tracing::warn!(%e,"panel brightness unavailable");
+                            fading = false;
+                        }
                     }
                 }
                 // Renew a short kernel lease only under sustained sunlight.
@@ -194,12 +220,13 @@ pub fn backlight(
                     let _ = tokio::fs::write(SUNLIGHT, "0").await;
                     boosting = false;
                 }
-                let next = if prefs.auto == 1 {
-                    match tokio::time::timeout(Duration::from_secs(1), rx.recv()).await {
+                let next = if prefs.auto == 1 || fading {
+                    let pause = Duration::from_millis(if fading { 25 } else { 1000 });
+                    match tokio::time::timeout(pause, rx.recv()).await {
                         Ok(p) => p,
-                        Err(_) if lux.is_some() => continue,
+                        Err(_) if lux.is_some() || fading => continue,
                         Err(_) => {
-                            policy = Some(prefs);
+                            policy = Some(Backlight { prefs, dim });
                             break;
                         }
                     }
@@ -212,7 +239,9 @@ pub fn backlight(
                     next = Some(update);
                 }
                 match next {
-                    Some(new) if new.auto == prefs.auto => prefs = new,
+                    Some(new) if new.prefs.auto == prefs.auto => {
+                        Backlight { prefs, dim } = new;
+                    }
                     other => {
                         policy = other;
                         break;

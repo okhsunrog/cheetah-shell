@@ -467,6 +467,10 @@ sunlight boost requires the matching S6E3HC4 driver, ambient light of at
 least 5725 lux and kernel temperature/time checks. Do not grant the shell
 access to fingerprint illumination.
 
+Without a touch the display dims and goes dark after a minute.
+Settings → Display → Screen timeout changes that. See
+[when nobody is there](docs/0025-idle.md).
+
 ## Wake screen, sound and notifications
 
 **Settings → Security → Swipe to unlock** controls the built-in cover

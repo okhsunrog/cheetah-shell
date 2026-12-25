@@ -7,7 +7,7 @@ use crate::{
     wm::WindowManager,
 };
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Physical blanking and the wake cover, which takes a swipe and, if there is
 /// one, the PIN. The independent Wayland lock has a single writer in server::lock and always takes priority.
@@ -52,6 +52,11 @@ pub struct ShellState {
     pub pin: crate::pin::Pin,
     pub wake_screen: bool,
     screen: Screen,
+    /// The display went dark by itself, and until this boot time it comes
+    /// back without the cover.
+    returns_until: Option<Duration>,
+    /// The display is about to go dark. A touch only lights it.
+    pub dimmed: bool,
     pub pull: f64,
     pub overlays: crate::system::Overlays,
     pub notices: crate::notifications::Model,
@@ -99,6 +104,8 @@ impl ShellState {
             } else {
                 Screen::Workspace
             },
+            returns_until: None,
+            dimmed: false,
             pull: 0.,
             overlays: Default::default(),
             notices: Default::default(),
@@ -177,6 +184,7 @@ impl ShellState {
             return;
         }
         self.pin.close();
+        self.returns_until = None;
         self.screen = match self.screen {
             Screen::Blank { .. } => Screen::Blank {
                 require_swipe: false,
@@ -190,6 +198,7 @@ impl ShellState {
     pub fn cover(&mut self) {
         if self.wake_screen || self.pin.required() {
             self.pin.close();
+            self.returns_until = None;
             self.screen = match self.screen {
                 Screen::Blank { .. } => Screen::Blank {
                     require_swipe: true,
@@ -199,7 +208,42 @@ impl ShellState {
         }
     }
 
+    /// The display goes dark because nobody was there. `now` is boot time.
+    pub fn time_out(&mut self, now: Duration) {
+        let open = !self.covered() && !self.lock.held();
+        self.toggle_screen_power();
+        if open {
+            self.screen = Screen::Blank {
+                require_swipe: false,
+            };
+            self.returns_until = Some(now + crate::idle::RETURN);
+        }
+    }
+
+    /// Nobody came back in time. Ask before each wake too: the timer of the
+    /// event loop stands still while the system sleeps.
+    pub fn close_late(&mut self, now: Duration) {
+        if self.returns_until.is_some_and(|until| now >= until) {
+            self.returns_until = None;
+            self.screen = Screen::Blank {
+                require_swipe: true,
+            };
+        }
+    }
+
+    pub fn return_timeout(&self, now: Duration) -> Option<Duration> {
+        Some(self.returns_until?.saturating_sub(now))
+    }
+
+    /// Whether the display shows a cover or a locker instead of the session.
+    /// A PIN that is being changed is work in Settings.
+    pub fn at_cover(&self) -> bool {
+        self.screen == Screen::Cover || self.lock.held()
+    }
+
     pub fn toggle_screen_power(&mut self) {
+        self.returns_until = None;
+        self.dimmed = false;
         self.pin.close();
         self.pin.refresh();
         self.screen = match self.screen {
