@@ -3,7 +3,7 @@
 //! layout only while the policy wants it.
 mod panel;
 
-use super::Server;
+use super::{Room, Server};
 use crate::{
     osk::{Field, Osk},
     scheduler::Reason,
@@ -51,6 +51,8 @@ struct Pending {
 pub(super) struct Keyboard {
     osk: Osk<WlSurface>,
     pending: HashMap<ObjectId, Pending>,
+    /// The window that makes room.
+    typing: Option<WlSurface>,
 }
 
 impl Keyboard {
@@ -162,9 +164,54 @@ impl Server {
     }
 
     pub fn refresh_keyboard(&mut self, now: Instant) {
-        if self.keyboard.osk.refresh(now) {
+        let changed = self.keyboard.osk.refresh(now);
+        if changed {
             self.keyboard_changed();
             self.requests.request(Reason::Layout);
+        }
+        let typing = self.keyboard.osk.typing().cloned();
+        if typing != self.keyboard.typing {
+            let last = std::mem::replace(&mut self.keyboard.typing, typing.clone());
+            for (window, caret) in [(last, None), (typing, Some(0.))] {
+                if let Some(window) = window.filter(Resource::is_alive) {
+                    Room::change(&window, |room| room.caret = caret);
+                }
+            }
+            let field = self.active_field();
+            let caret = field.and_then(|id| self.keyboard.pending.get(&id)?.field.caret);
+            if let Some([_, bottom]) = caret {
+                self.follow_caret(bottom);
+            }
+            // Otherwise the work area changes, which has the same effect.
+            if !changed {
+                self.configure_windows();
+                self.requests.request(Reason::Layout);
+            }
+        }
+    }
+
+    /// A text field has the focus, but not the keyboard.
+    pub fn keyboard_offered(&self) -> bool {
+        self.keyboard.osk.offered()
+    }
+
+    pub fn hardware_keyboard(&mut self, present: bool) {
+        self.keyboard.osk.hardware(present);
+    }
+
+    /// Where the caret is in the window that makes room.
+    fn follow_caret(&mut self, bottom: f64) {
+        let Some(window) = &self.keyboard.typing else {
+            return;
+        };
+        let focus = self.seat_handle.text_input().focus();
+        let Some(origin) = focus.and_then(|s| self.frames.borrow().shown()?.origin(&s)) else {
+            return;
+        };
+        let caret = Some(origin.y + bottom);
+        if Room::of(window).caret != caret {
+            Room::change(window, |room| room.caret = caret);
+            self.requests.request(Reason::Client);
         }
     }
 
@@ -188,6 +235,9 @@ impl Server {
         let now = Instant::now();
         if active {
             self.keyboard.osk.field(state, enable == Some(true), now);
+            if let Some([_, bottom]) = state.caret {
+                self.follow_caret(bottom);
+            }
         } else if was_active && enable == Some(false) {
             // A field that lost the seat's focus is disabled as well. That is
             // not what the user or the application chose.

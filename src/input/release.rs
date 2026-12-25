@@ -24,6 +24,7 @@ pub(super) enum Action {
     Home,
     LeaveOverview,
     ClearSelection,
+    Keyboard,
     ClosePowerMenu,
     OpenShade,
     CloseShade,
@@ -80,6 +81,15 @@ impl ShellState {
             return Finish::cancel(contact, p, now);
         }
         let moved = !self.gesture().accepts(Kind::Tap);
+        if let Contact::Navigation { keys: true, .. } | Contact::HomeEdge { keys: true, .. } =
+            contact
+            && !moved
+        {
+            return Finish {
+                action: Action::Keyboard,
+                ..Finish::cancel(contact, p, now)
+            };
+        }
         let action = match contact {
             Contact::Cover(start) => {
                 let up = (start[1] - p[1]) * self.height_dp;
@@ -134,7 +144,7 @@ impl ShellState {
             Contact::Power(Some(_)) => Action::None,
             Contact::Power(None) => Action::ClosePowerMenu,
             Contact::Light { .. } => Action::Brightness(p[0]),
-            Contact::HomeEdge { start, shade } => {
+            Contact::HomeEdge { start, shade, .. } => {
                 let travel = start[1] - p[1];
                 if travel * self.height_dp >= 32. && travel > (p[0] - start[0]).abs() {
                     return Finish::new(Motion::None, Action::Home);
@@ -197,7 +207,7 @@ impl ShellState {
                     self.launcher_action(start, p, top, now.duration_since(down)),
                 );
             }
-            Contact::Navigation { tap_at } => {
+            Contact::Navigation { tap_at, .. } => {
                 let tap = tap_at
                     .filter(|_| !moved)
                     .map_or(Action::None, Action::ClientTap);
@@ -305,6 +315,7 @@ mod tests {
             Contact::HomeEdge {
                 start: p,
                 shade: true,
+                keys: true,
             },
         ] {
             let finish = Finish::cancel(contact, p, now);

@@ -3,8 +3,7 @@ use crate::wm::{AppKey, TaskId};
 use crate::{
     launcher::SETTINGS_ID,
     panel::{Panel, Rect, rect},
-    server::app_id,
-    server::edge_to_edge,
+    server::{Room, app_id, edge_to_edge},
     shell_ui::{AppTile, CardAction, Header, ShellUi},
     state::ShellState,
 };
@@ -118,7 +117,7 @@ pub fn bounds(
     client: Option<&WlSurface>,
 ) -> Rect {
     let area = panel.app;
-    let client = client.map_or(area, |s| panel.client_area(edge_to_edge(s)));
+    let client = client.map_or(area, |s| Room::of(s).area(panel));
     let zoom = lift.scale();
     // At rest use the client's exact work area. In Overview center the
     // reduced card regardless of the edge carrying an exclusive layer.

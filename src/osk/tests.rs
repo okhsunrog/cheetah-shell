@@ -331,3 +331,27 @@ fn an_outspoken_client_opens_with_its_request_and_not_near_the_caret() {
     seat.release();
     assert!(seat.shown());
 }
+
+#[test]
+fn real_keys_leave_the_screen_to_the_window_unless_asked() {
+    let mut seat = Seat::new();
+    seat.typing();
+    seat.osk.hardware(true);
+    assert!(!seat.shown() && seat.osk.offered());
+    seat.tap(ELSEWHERE);
+    seat.enable(EDITOR);
+    seat.wait(500);
+    assert!(!seat.shown());
+    seat.osk.ask();
+    seat.update(EDITOR);
+    assert!(seat.shown() && !seat.osk.offered());
+    seat.osk.dismiss();
+    assert!(!seat.shown());
+    seat.osk.hardware(false);
+    assert!(!seat.shown());
+    seat.typing();
+    seat.osk.hardware(true);
+    assert!(!seat.shown());
+    seat.osk.hardware(false);
+    assert!(seat.shown());
+}

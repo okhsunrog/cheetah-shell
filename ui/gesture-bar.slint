@@ -211,6 +211,16 @@ export component GestureBar inherits Window {
         query <=> root.query; message:root.launch-message;
         search(s) => {root.search(s);} turn(n) => {root.turn(n);} launch(app,x,y,size) => {root.launch(app,x,y,size);}
     }
+    // Beside the gesture handle: put the on-screen keyboard away, or call it.
+    // src/layout.rs has the same places.
+    for index in 2 : Rectangle {
+        x: 244px + index * 48px; y: 1px; width: 44px; height: 24px; border-radius: 12px;
+        background: index == 0 ? transparent : #0e292e;
+        Image {
+            width: index == 0 ? 24px : 20px; height: self.width; colorize: #d3ebe4;
+            source: index == 0 ? @image-url("icons/material/navigation_expand_more.svg") : @image-url("icons/material/hardware_keyboard.svg");
+        }
+    }
     // Four constant samples for the compositor's non-interactive Back layer.
     for index in 4 : Rectangle {
         x: index * 52px + 2px; y: 475px; width: 46px; height: 46px;

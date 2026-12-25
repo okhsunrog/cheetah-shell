@@ -26,6 +26,63 @@ pub struct Launch {
     pub badge: f32,
 }
 
+/// The button of the on-screen keyboard beside the gesture handle.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Keys {
+    /// The strip under the keyboard and the handle in it. Without them the
+    /// button calls the keyboard.
+    pub strip: Option<(Rect, Rect)>,
+    pub button: Rect,
+}
+
+impl Keys {
+    /// Logical. gesture-bar.slint has the sprites.
+    const SIZE: [f64; 2] = [44., 24.];
+    /// Clear of the round corners of the display.
+    const INSET: f64 = 30.;
+
+    fn new(s: &ShellState, panel: &Panel, scale: f64) -> Option<Self> {
+        let px = |dp: f64| (dp * scale).round() as i32;
+        let app = panel.app;
+        let bottom = app.loc.y + app.size.h;
+        let [w, h] = Self::SIZE.map(px);
+        if s.keyboard_up {
+            let top = bottom - px(crate::gesture::NAVIGATION_HEIGHT_DP);
+            let strip = rect(app.loc.x, top, app.size.w, panel.output_size.h - top);
+            return Some(Self {
+                strip: Some((strip, panel.handle)),
+                button: rect(app.loc.x + px(Self::INSET), (top + bottom - h) / 2, w, h),
+            });
+        }
+        let resting = s.wm.lift.active_index().is_some()
+            && s.opening.is_none()
+            && !s.shade.engaged()
+            && !s.drawer.engaged();
+        (s.keyboard_offered && resting && !panel.handle.is_empty()).then(|| Self {
+            strip: None,
+            button: rect(
+                app.loc.x + app.size.w - px(Self::INSET) - w,
+                bottom - h,
+                w,
+                h,
+            ),
+        })
+    }
+
+    pub fn source(self, scale: f64) -> Rect {
+        let px = |dp: f64| (dp * scale).round() as i32;
+        let x = if self.strip.is_some() { 244. } else { 292. };
+        rect(px(x), px(1.), self.button.size.w, self.button.size.h)
+    }
+
+    /// A finger needs more than the picture.
+    fn hit(self, p: smithay::utils::Point<f64, smithay::utils::Physical>, scale: f64) -> bool {
+        let around = 14. * scale;
+        let x = f64::from(self.button.loc.x);
+        (x - around..x + f64::from(self.button.size.w) + around).contains(&p.x)
+    }
+}
+
 #[derive(PartialEq)]
 pub struct ShellFrame {
     pub panel: Panel,
@@ -59,6 +116,7 @@ pub struct ShellFrame {
     pub layers: crate::system::Stack,
     pub notices: crate::notifications::Revision,
     pub immersive: bool,
+    pub keys: Option<Keys>,
 }
 
 impl ShellFrame {
@@ -74,6 +132,8 @@ impl ShellFrame {
         let immersive =
             fullscreen && s.opening.is_none() && s.shade.position == 0. && s.drawer.position == 0.;
         let work = panel.app;
+        let shown = (!immersive || s.keyboard_up) && !s.covered();
+        let keys = shown.then(|| Keys::new(s, &panel, a.scale)).flatten();
         let panel = if immersive { panel.fullscreen() } else { panel };
         let app = panel.app;
         let px = |dp: f64| (dp * a.scale).round() as i32;
@@ -178,6 +238,7 @@ impl ShellFrame {
                 Default::default()
             },
             immersive,
+            keys,
         }
     }
 
@@ -187,6 +248,11 @@ impl ShellFrame {
             f64::from(self.work.loc.y) + p[1] * f64::from(self.work.size.h),
         )
             .into()
+    }
+    /// At the height of the gesture handle.
+    pub fn keys_hit(&self, p: [f64; 2]) -> bool {
+        self.keys
+            .is_some_and(|keys| keys.hit(self.pixel(p), self.atlas.scale))
     }
     pub fn drawer_top(&self) -> f64 {
         f64::from(self.drawer.loc.y - self.work.loc.y) / f64::from(self.work.size.h)
@@ -215,5 +281,46 @@ impl ShellState {
             && zoom >= 0.001
             && center + zoom / 2. > 0.
             && center - zoom / 2. < 1.
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::panel::Rotation;
+    use smithay::utils::Rectangle;
+
+    #[test]
+    fn the_button_of_the_keyboard_keeps_clear_of_the_handle_and_the_corners() {
+        for (size, rotation) in [
+            ((1440, 3120), Rotation::Upright),
+            ((3120, 1440), Rotation::Right),
+            ((3120, 1440), Rotation::Left),
+        ] {
+            let panel = Panel::new(size.into(), rotation, true);
+            let atlas = Atlas::new(&panel);
+            let mut shell = ShellState::new(false);
+            shell.configure_geometry(&panel, atlas);
+            let frame = |shell: &ShellState| ShellFrame::new(shell, panel, atlas, 0, 0, 0, false);
+            assert_eq!(frame(&shell).keys, None);
+            shell.wm.lift.reconcile(1, 0.);
+            shell.keyboard_offered = true;
+            let call = frame(&shell).keys.unwrap();
+            assert_eq!(call.strip, None);
+            shell.keyboard_up = true;
+            let hide = frame(&shell).keys.unwrap();
+            let (strip, handle) = hide.strip.unwrap();
+            assert!(strip.contains_rect(hide.button) && strip.contains_rect(handle));
+            assert_eq!(strip.loc.y + strip.size.h, panel.output_size.h);
+            for keys in [call, hide] {
+                assert!(!keys.button.overlaps(handle));
+                assert!(panel.app.contains_rect(keys.button));
+                assert!(
+                    Rectangle::from_size((atlas.width, atlas.top).into())
+                        .contains_rect(keys.source(atlas.scale))
+                );
+            }
+            assert!(call.button.loc.x > hide.button.loc.x);
+        }
     }
 }

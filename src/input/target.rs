@@ -23,6 +23,8 @@ pub(super) enum Target {
     HomeEdge {
         shade: bool,
         position: f64,
+        /// On the button of the on-screen keyboard.
+        keys: bool,
     },
     Light,
     Shade(f64, crate::notifications::Revision),
@@ -38,9 +40,12 @@ pub(super) enum Target {
     SettingsEdge,
     Settings,
     Client,
-    Layer,
+    Layer {
+        keyboard: bool,
+    },
     Navigation {
         tap: bool,
+        keys: bool,
         binding: CardBinding,
     },
 }
@@ -67,7 +72,8 @@ impl Target {
             Self::SettingsEdge => "settings-edge",
             Self::Settings => "settings",
             Self::Client => "client",
-            Self::Layer => "layer",
+            Self::Layer { keyboard: true } => "keyboard",
+            Self::Layer { .. } => "layer",
             Self::Navigation { tap: true, .. } => "navigation-tap",
             Self::Navigation { .. } => "navigation",
         }
@@ -115,6 +121,9 @@ impl ShellState {
             || (frame.is_none() && self.wm.lift.in_overview());
         let home = displayed.view() == Some(View::Home);
         let bottom = p[1] >= self.handle_top;
+        let keys = bottom && frame.is_some_and(|f| f.keys_hit(p));
+        // No window shows in the strip under the keyboard.
+        let strip = bottom && frame.is_some_and(|f| f.keys.is_some_and(|k| k.strip.is_some()));
         let light = || {
             self.hit_light(p, frame)
                 && frame.is_none_or(|f| {
@@ -131,7 +140,8 @@ impl ShellState {
                 return Target::Blocked;
             }
             Target::Navigation {
-                tap: self.over_app_in(p, shown) && !self.on_handle(p),
+                tap: self.over_app_in(p, shown) && !self.on_handle(p) && !strip,
+                keys,
                 binding: if frame.is_some() && overview {
                     CardBinding::Displayed(index)
                 } else {
@@ -186,9 +196,10 @@ impl ShellState {
                         return Target::HomeEdge {
                             shade: shade > 0.,
                             position: if shade > 0. { shade } else { drawer },
+                            keys,
                         };
                     }
-                    if self.on_handle(p) {
+                    if self.on_handle(p) || strip {
                         return navigation();
                     }
                 }
@@ -213,9 +224,9 @@ impl ShellState {
                 Plane::UpperLayers => {
                     if live.accepts_layers()
                         && let (Some(shown), Some(frame)) = (shown, frame)
-                        && shown.upper_layer_hit(frame.pixel(p))
+                        && let Some(keyboard) = shown.upper_layer_at(frame.pixel(p))
                     {
-                        return Target::Layer;
+                        return Target::Layer { keyboard };
                     }
                 }
                 Plane::Drawer => {

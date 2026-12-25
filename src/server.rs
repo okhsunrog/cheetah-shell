@@ -35,7 +35,7 @@ use smithay::{
         viewporter::ViewporterState,
     },
 };
-pub use windows::{Dialogs, app_id, edge_to_edge, window_geometry, window_stack};
+pub use windows::{Dialogs, Room, app_id, edge_to_edge, window_geometry, window_stack};
 pub struct Server {
     pub output: Option<smithay::output::Output>,
     stack: layers::Stack,

@@ -50,6 +50,9 @@ pub struct Panel {
     pub handle: Rect,
     pub navigation_height: i32,
     pub layer_zone: Rect,
+    /// From the bottom of the output to the top of the on-screen keyboard.
+    /// Only the window that is typed into makes room for it.
+    pub keyboard: i32,
     pub camera: Rect,
 }
 
@@ -66,6 +69,7 @@ impl Panel {
         &mut self,
         total: Size<i32, smithay::utils::Logical>,
         zone: Rectangle<i32, smithay::utils::Logical>,
+        keyboard: i32,
     ) {
         // Convert insets rather than endpoints. Zero inset must leave the
         // physical edge intact even at a non-integral logical output size.
@@ -74,6 +78,7 @@ impl Panel {
         let top = px(zone.loc.y);
         let right = px(total.w - zone.loc.x - zone.size.w);
         let bottom = px(total.h - zone.loc.y - zone.size.h);
+        self.keyboard = px(keyboard);
         self.layer_zone = rect(
             left,
             top,
@@ -95,6 +100,14 @@ impl Panel {
         let right = (app.loc.x + app.size.w).min(zone.loc.x + zone.size.w);
         let bottom = (app.loc.y + app.size.h - nav).min(zone.loc.y + zone.size.h);
         rect(x, y, (right - x).max(1), (bottom - y).max(1))
+    }
+
+    /// The client area above the keyboard.
+    pub fn typing_area(&self, edge_to_edge: bool) -> Rect {
+        let mut area = self.client_area(edge_to_edge);
+        let bottom = self.output_size.h - self.keyboard;
+        area.size.h = area.size.h.min(bottom - area.loc.y).max(1);
+        area
     }
 
     pub fn client_height(&self, edge_to_edge: bool) -> i32 {
@@ -212,6 +225,7 @@ impl Panel {
             output_size: size,
             navigation_height: dp(24.),
             layer_zone: Rectangle::from_size(size),
+            keyboard: 0,
             pixels_per_logical: density,
             app: rect(
                 left,
@@ -403,15 +417,27 @@ fn reservations_intersect_rather_than_double_counting_the_safe_area() {
     let mut panel = Panel::new((1440, 3120).into(), Rotation::Upright, false);
     let output = (411, 891).into();
     let original = panel.client_area(false);
-    panel.reserve_layers(output, Rectangle::from_size(output));
+    panel.reserve_layers(output, Rectangle::from_size(output), 0);
     assert_eq!(panel.client_area(false), original);
-    panel.reserve_layers(output, Rectangle::new((20, 10).into(), (361, 871).into()));
+    panel.reserve_layers(
+        output,
+        Rectangle::new((20, 10).into(), (361, 871).into()),
+        0,
+    );
     assert_eq!(panel.client_area(false), rect(70, 144, 1265, 2892));
     assert_eq!(panel.client_area(true), rect(70, 144, 1265, 2941));
     assert_eq!(
         panel.fullscreen().client_area(false),
         rect(70, 35, 1265, 3050)
     );
-    panel.reserve_layers(output, Rectangle::new((0, 60).into(), (411, 731).into()));
+    panel.reserve_layers(output, Rectangle::new((0, 60).into(), (411, 731).into()), 0);
     assert_eq!(panel.client_area(false), rect(0, 210, 1440, 2560));
+    // The keyboard takes room only from the window that it types into.
+    panel.reserve_layers(output, Rectangle::from_size(output), 274);
+    assert_eq!(panel.client_area(false), original);
+    for edge_to_edge in [false, true] {
+        let mut typing = panel.client_area(edge_to_edge);
+        typing.size.h = 3120 - 959 - typing.loc.y;
+        assert_eq!(panel.typing_area(edge_to_edge), typing);
+    }
 }

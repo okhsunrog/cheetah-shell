@@ -55,7 +55,7 @@ impl Target {
             Self::SettingsEdge => [110, 32, 8, 128],
             Self::Settings => [36, 72, 80, 92],
             Self::Client => [4, 58, 78, 92],
-            Self::Layer => [72, 12, 108, 126],
+            Self::Layer { .. } => [72, 12, 108, 126],
             Self::HomeEdge { .. } | Self::Navigation { tap: false, .. } => [142, 81, 4, 162],
             Self::Navigation { tap: true, .. } => [97, 82, 12, 114],
         }

@@ -1,7 +1,7 @@
 //! The process of the on-screen keyboard. It shows itself when a text field
 //! activates it, and only its bus interface can ask for it without one.
 use super::{Compositor, helpers::Helper};
-use crate::osk::Request;
+use crate::{osk::Request, scheduler::Reason};
 use std::{
     ffi::OsString,
     time::{Duration, Instant},
@@ -110,8 +110,16 @@ impl Compositor {
             }
             None => {}
         }
+        self.server
+            .hardware_keyboard(self.shell.hardware_keyboards > 0);
         self.server.refresh_keyboard(now);
-        self.shell.keyboard_up = self.server.keyboard_up();
+        let up = self.server.keyboard_up();
+        let running = self.keyboard.as_ref().is_some_and(|k| k.running.is_some());
+        let offered = running && self.server.keyboard_offered();
+        if (self.shell.keyboard_up, self.shell.keyboard_offered) != (up, offered) {
+            (self.shell.keyboard_up, self.shell.keyboard_offered) = (up, offered);
+            self.scheduler.request(Reason::Shell);
+        }
         let Some(keyboard) = &mut self.keyboard else {
             return;
         };

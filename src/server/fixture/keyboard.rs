@@ -112,9 +112,10 @@ impl Typist {
         self.f.server.refresh_keyboard(Instant::now());
         let mut panel = self.f.server.panel.unwrap();
         self.f.server.layout_layers(&mut panel);
-        let reserved = panel.output_size.h - panel.layer_zone.size.h;
         let placed = self.f.server.placed_layers().len() == 1;
-        assert_eq!(reserved, if placed { 840 } else { 0 });
+        // With 34 logical pixels for the handle, which cover the last one.
+        assert_eq!(panel.keyboard, if placed { 956 } else { 0 });
+        assert_eq!(panel.layer_zone.size, panel.output_size);
         assert_eq!(self.f.server.keyboard_up(), placed);
         placed
     }
@@ -329,5 +330,43 @@ fn a_client_hears_when_the_user_closes_its_keyboard() {
         assert!(!t.placed());
         t.back();
         assert_eq!(t.f.client.dismissals.len(), 1);
+    }
+}
+
+#[test]
+fn the_window_makes_room_and_gets_it_back() {
+    let mut t = Typist::new();
+    let tall = t.f.client.size.1;
+    let resize = |t: &mut Typist| {
+        t.f.server.refresh_keyboard(Instant::now());
+        let mut panel = t.f.server.panel.unwrap();
+        t.f.server.layout_layers(&mut panel);
+        t.f.server.configure_work_area(&panel);
+        t.f.sync();
+        t.f.client.size.1
+    };
+    t.drag(&[MIDDLE]);
+    t.enable();
+    assert_eq!(resize(&mut t), tall - 273);
+    t.f.server.dismiss_keyboard();
+    assert_eq!(resize(&mut t), tall);
+    // Nothing on the screen types into it.
+    t.f.input.shade.open(t.f.start);
+    t.focus_plan();
+    t.f.server.toggle_keyboard();
+    assert_eq!(resize(&mut t), tall);
+}
+
+#[test]
+fn in_landscape_no_key_is_under_the_status() {
+    let mut t = Typist::new();
+    for rotation in [Rotation::Right, Rotation::Left] {
+        let mut panel = Panel::new((3120, 1440).into(), rotation, true);
+        let app = f64::from(panel.app.size.w) / panel.pixels_per_logical;
+        assert!(app < 860.);
+        t.f.server.layout_layers(&mut panel);
+        t.f.sync();
+        let (_, width, _) = *t.f.client.layer_configures.last().unwrap();
+        assert!((f64::from(width) - app).abs() < 1.);
     }
 }

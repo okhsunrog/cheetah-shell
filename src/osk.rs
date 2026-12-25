@@ -76,6 +76,8 @@ pub struct Osk<K> {
     /// When a field that had the focus before the tap has kept it, and whether
     /// it said that the tap was for it.
     trial: Option<(Instant, bool)>,
+    /// There are real keys to type on.
+    hardware: bool,
     shown: bool,
 }
 
@@ -88,6 +90,7 @@ impl<K> Default for Osk<K> {
             gap: None,
             tap: None,
             trial: None,
+            hardware: false,
             shown: false,
         }
     }
@@ -97,6 +100,21 @@ impl<K: Eq + Hash + Clone> Osk<K> {
     /// The decision as of the last `refresh`.
     pub fn shown(&self) -> bool {
         self.shown
+    }
+
+    /// The window under the keyboard.
+    pub fn typing(&self) -> Option<&K> {
+        self.root.as_ref().filter(|_| self.shown)
+    }
+
+    /// There is a field, but no keyboard for it.
+    pub fn offered(&self) -> bool {
+        self.field.is_some() && !self.shown
+    }
+
+    /// Without one the windows are as before it was attached.
+    pub fn hardware(&mut self, present: bool) {
+        self.hardware = present;
     }
 
     /// Nobody will activate the keyboard for this window.
@@ -172,7 +190,7 @@ impl<K: Eq + Hash + Clone> Osk<K> {
             }
             return;
         }
-        if window == Some(Window::Asked) {
+        if window == Some(Window::Asked) && !self.hardware {
             self.windows.insert(root.clone(), Window::Open);
         } else if window.is_none() && enabled && field.terminal {
             self.open("new terminal");
@@ -231,7 +249,7 @@ impl<K: Eq + Hash + Clone> Osk<K> {
     pub fn ask(&mut self) {
         if let Some(root) = &self.root {
             let window = match self.field {
-                Some(field) if !field.quiet => Window::Open,
+                Some(field) if !field.quiet && !self.hardware => Window::Open,
                 _ => Window::Asked,
             };
             tracing::info!(why = "request", "on-screen keyboard opened");
@@ -267,7 +285,7 @@ impl<K: Eq + Hash + Clone> Osk<K> {
             }
         }
         let shown = match self.root.as_ref().and_then(|k| self.windows.get(k)) {
-            Some(Window::Open) => self.field.is_some() || self.gap.is_some(),
+            Some(Window::Open) => !self.hardware && (self.field.is_some() || self.gap.is_some()),
             Some(Window::Asked) => true,
             Some(Window::Closed) | None => false,
         };

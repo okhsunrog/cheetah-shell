@@ -113,6 +113,9 @@ impl Glass {
     }
 }
 
+/// The background of squeekboard's dark style goes on below it.
+const STRIP: [f32; 4] = [0., 0., 0., 1.];
+
 /// Tints: `Theme.surface` in look/theme.slint, and what the drawer and the
 /// banner were painted with before they became glass.
 const SHADE: [f32; 4] = [21. / 255., 37. / 255., 44. / 255., 1.];
@@ -518,9 +521,17 @@ impl Plan {
     fn handle(&mut self, f: &ShellFrame, edge_to_edge: bool) {
         let p = self.panel;
         let shown = f.shade.size.h;
-        let bounds = p.handle;
+        let mut bounds = p.handle;
+        if let Some(keys) = f.keys {
+            if let Some((strip, handle)) = keys.strip {
+                self.steps.push(Paint::Solid(strip, STRIP));
+                bounds = handle;
+            }
+            self.sprite(keys.source(f.atlas.scale), keys.button, 1., Clip::Output);
+        }
         if !bounds.is_empty() {
             let adaptive = edge_to_edge
+                && f.keys.is_none_or(|k| k.strip.is_none())
                 && shown < p.app.size.h
                 && f.workspace == 0.
                 && f.drawer_position == 0.;

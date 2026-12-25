@@ -598,3 +598,112 @@ fn escape_closes_the_keyboard_before_the_page_under_it() {
         [ShellEvent::SettingsBack]
     ));
 }
+
+/// A finger on the keyboard, as if there were one, at the edge of the display.
+fn on_key(input: &mut ShellState, sample: Touch, ms: u32, t: Instant) {
+    let now = t + Duration::from_millis(ms.into());
+    input
+        .router
+        .route(sample, router::Recipient::Keyboard, ms, now);
+}
+
+#[test]
+fn a_key_at_the_edge_waits_until_it_cannot_be_back() {
+    let slot = Some(0).into();
+    let t = Instant::now();
+    let edge = [0.02, 0.8];
+    // Lifted before the delay.
+    let mut input = ShellState::new(false);
+    on_key(&mut input, Touch::Down(slot, edge), 10, t);
+    on_key(&mut input, Touch::Frame, 10, t);
+    assert!(
+        !input
+            .router
+            .client_events
+            .iter()
+            .any(|e| matches!(e, ClientEvent::TouchDown(..)))
+    );
+    input.router.client_events.clear();
+    on_key(&mut input, Touch::Up(slot), 50, t);
+    assert!(matches!(
+        input.router.client_events.as_slice(),
+        [
+            ClientEvent::TouchDown(_, [0.02, 0.8], 10),
+            ClientEvent::TouchUp(_, 50)
+        ]
+    ));
+    assert!(!input.router.touching());
+
+    // Held for the second letter of the key.
+    let mut input = ShellState::new(false);
+    on_key(&mut input, Touch::Down(slot, edge), 10, t);
+    input.router.poll_key(t + Duration::from_millis(60));
+    assert!(input.router.client_events.is_empty());
+    input.router.poll_key(t + Duration::from_millis(90));
+    assert!(matches!(
+        input.router.client_events.as_slice(),
+        [ClientEvent::TouchDown(_, _, 10), ClientEvent::TouchFrame]
+    ));
+    assert_eq!(input.router.key_timeout(t), None);
+
+    // The middle of the keyboard has no delay.
+    let mut input = ShellState::new(false);
+    on_key(&mut input, Touch::Down(slot, [0.5, 0.8]), 10, t);
+    assert!(matches!(
+        input.router.client_events.as_slice(),
+        [ClientEvent::TouchDown(..)]
+    ));
+}
+
+#[test]
+fn back_from_a_key_at_the_edge_types_nothing() {
+    let slot = Some(0).into();
+    let t = Instant::now();
+    for back in [true, false] {
+        let mut input = ShellState::new(false);
+        on_key(&mut input, Touch::Down(slot, [0.02, 0.8]), 10, t);
+        on_key(&mut input, Touch::Motion(slot, [0.3, 0.8]), 40, t);
+        if !back {
+            on_key(&mut input, Touch::Motion(slot, [0.04, 0.8]), 60, t);
+        }
+        input.router.poll_key(t + Duration::from_millis(500));
+        on_key(&mut input, Touch::Up(slot), 600, t);
+        if back {
+            assert!(matches!(
+                input.router.client_events.as_slice(),
+                [ClientEvent::Back(600)]
+            ));
+        } else {
+            assert!(input.router.client_events.is_empty());
+        }
+        assert!(!input.router.touching());
+    }
+    // Down the edge of the keys is no gesture.
+    let mut input = ShellState::new(false);
+    on_key(&mut input, Touch::Down(slot, [0.02, 0.8]), 10, t);
+    on_key(&mut input, Touch::Motion(slot, [0.02, 0.9]), 40, t);
+    assert!(matches!(
+        input.router.client_events.as_slice(),
+        [ClientEvent::TouchDown(..), ClientEvent::TouchMotion(..)]
+    ));
+}
+
+#[test]
+fn a_tap_beside_the_handle_works_the_keyboard_but_a_swipe_goes_home() {
+    use crate::osk::Request;
+    let t = Instant::now();
+    for swipe in [false, true] {
+        let mut input = typing(t);
+        let contact = Contact::Navigation {
+            tap_at: None,
+            keys: true,
+        };
+        input.wm.lift.down(0.15, 0.98, input.height_dp, t);
+        input.router.contact = Some(contact);
+        input.router.pointer = [0.15, if swipe { 0.5 } else { 0.98 }];
+        input.motion(input.router.pointer, t);
+        input.up(t + Duration::from_millis(80));
+        let asked = input.keyboard_request.take() == Some(Request::Toggle);
+        assert_eq!(asked, !swipe);
+    }
+}

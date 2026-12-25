@@ -82,6 +82,7 @@ enum Contact {
     HomeEdge {
         start: [f64; 2],
         shade: bool,
+        keys: bool,
     },
     Card {
         hit: Option<crate::recents::CardHit>,
@@ -96,6 +97,7 @@ enum Contact {
     SideBar([f64; 2]),
     Navigation {
         tap_at: Option<[f64; 2]>,
+        keys: bool,
     },
     Client,
     Launcher {
@@ -130,8 +132,8 @@ mod release;
 mod target;
 use target::Target;
 mod router;
-use router::Dispatch;
 pub use router::InputRouter;
+use router::{Dispatch, Recipient};
 
 impl ShellState {
     /// Map a fraction of the panel, as libinput reports a contact, to a
@@ -345,7 +347,11 @@ impl ShellState {
             Target::Power(row) => Contact::Power(row),
             Target::Banner(banner, close) => Contact::Banner(banner, close, p),
             Target::SideBar => Contact::SideBar(p),
-            Target::HomeEdge { shade, position } => {
+            Target::HomeEdge {
+                shade,
+                position,
+                keys,
+            } => {
                 self.router.client_events.push(ClientEvent::Leave);
                 let sheet = if shade {
                     &mut self.shade
@@ -354,7 +360,11 @@ impl ShellState {
                 };
                 sheet.position = position;
                 sheet.begin(p[1], now);
-                Contact::HomeEdge { start: p, shade }
+                Contact::HomeEdge {
+                    start: p,
+                    shade,
+                    keys,
+                }
             }
             Target::Light => {
                 self.light.slide(p[0]);
@@ -404,14 +414,14 @@ impl ShellState {
                     .push(ShellEvent::SettingsTouch(p, TouchPhase::Started, now));
                 Contact::Settings
             }
-            Target::Client | Target::Layer => {
+            Target::Client | Target::Layer { .. } => {
                 self.router.client_events.extend([
                     ClientEvent::Motion(p),
                     ClientEvent::Button(ButtonState::Pressed),
                 ]);
                 Contact::Client
             }
-            Target::Navigation { tap, binding } => {
+            Target::Navigation { tap, keys, binding } => {
                 self.router.client_events.push(ClientEvent::Leave);
                 self.wm.lift.down(p[0], p[1], self.height_dp, now);
                 if let target::CardBinding::Displayed(index) = binding {
@@ -419,6 +429,7 @@ impl ShellState {
                 }
                 Contact::Navigation {
                     tap_at: tap.then_some(p),
+                    keys,
                 }
             }
         };
@@ -463,7 +474,7 @@ impl ShellState {
             {
                 return;
             }
-            Some(Contact::HomeEdge { start, shade }) => {
+            Some(Contact::HomeEdge { start, shade, .. }) => {
                 let sheet = if shade {
                     &mut self.shade
                 } else {
@@ -585,6 +596,7 @@ impl ShellState {
             }
             Action::LeaveOverview => self.wm.lift.go_home(now),
             Action::ClearSelection => self.cards.selected = None,
+            Action::Keyboard => self.keyboard_request = Some(crate::osk::Request::Toggle),
             Action::ClosePowerMenu => self.close_power_menu(),
             Action::CloseShade => self.shade.close(now),
             Action::OpenShade => self.shade.open(now),
@@ -670,12 +682,14 @@ impl ShellState {
             }
             _ => Target::Blocked,
         };
-        let protected = self.lock.held() || matches!(target, Target::Layer);
-        let client = protected || matches!(target, Target::Client);
-        match self
-            .router
-            .route(sample, client, protected, (us / 1000) as u32)
-        {
+        let to = match target {
+            _ if self.lock.held() => Recipient::Panel,
+            Target::Layer { keyboard: true } => Recipient::Keyboard,
+            Target::Layer { keyboard: false } => Recipient::Panel,
+            Target::Client => Recipient::Client,
+            _ => Recipient::Shell,
+        };
+        match self.router.route(sample, to, (us / 1000) as u32, now) {
             Dispatch::Down(p) => {
                 self.router.pointer = p;
                 self.begin_contact(target, p, now);

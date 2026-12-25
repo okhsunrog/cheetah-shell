@@ -11,7 +11,14 @@ A text field with focus does not ask for the keyboard: applications focus one wh
 - by a **long press on the gesture handle**, in any application, also in one that never asks for text. The same press closes
   it. In All Apps it starts a search.
 
-**Back** closes the keyboard first, and only the next Back goes to the application. It also goes when the field does.
+**Back** closes the keyboard first, and only the next Back goes to the application. The gesture may begin on the keys. The
+keyboard also goes when the field does.
+
+The strip with the gesture handle is below the keys, so the handle is not in the way of the space bar. The arrow in it closes the
+keyboard. While a field has the focus and there is no keyboard, a button at the right end of the strip opens it. A swipe that
+begins on either is the usual one.
+
+With a real keyboard attached nothing opens by itself. The button and the long press still work.
 
 Every window remembers whether its keyboard was up, so it is there again after the shade, a dialog or another application. This
 is forgotten when the window closes.
@@ -40,6 +47,17 @@ The window of the tap and that of the field are compared, not their clients: one
 applications. Android also has to hear when the user closes the keyboard, or it goes on believing that it is there and never asks
 again. `denial_text_input_panel_v1`, from droidloom's own compositor, tells it.
 
+## The window makes room
+
+Only the window with the field gets smaller. The others, also those behind All Apps, keep their size and need no new picture. The
+keyboard itself stays clear of the status, which is at the side in landscape, and of the gesture handle, which has a strip under it.
+
+A window has a smallest size, and in landscape there is less room than that. It is not scaled down for the keyboard, as it is for
+a screen that is too narrow. It keeps its size and moves up until the line of the caret shows.
+
+A key types when it is pressed. For a finger at the edge of the display, where Back begins, the keyboard hears of the press when
+the finger is lifted, moves another way or stays for 80 ms.
+
 ## Squeekboard's side
 
 Squeekboard gets every activation, so it knows the kind of the field and has its layout ready. Only its surface is left out of
@@ -59,7 +77,8 @@ and waits longer each time it does not stay.
 [osk.rs](../src/osk.rs) is the decision, without a clock or a Wayland type of its own. [Its tests](../src/osk/tests.rs) are the
 rules above. [server/keyboard.rs](../src/server/keyboard.rs) tells it about fields, focus and touches,
 [layers.rs](../src/server/layers.rs) places the surface or not, [keyboard/panel.rs](../src/server/keyboard/panel.rs) tells clients
-that it was closed, [input/keyboard.rs](../src/input/keyboard.rs) is the long press
+that it was closed, [input/keyboard.rs](../src/input/keyboard.rs) is the long press,
+[layout.rs](../src/layout.rs) has the places in the strip
 and [runtime/keyboard.rs](../src/runtime/keyboard.rs) the process.
 
 The journal says why the keyboard opened. `cheetahctl inspect focus` of a test session has `on_screen_keyboard`. With

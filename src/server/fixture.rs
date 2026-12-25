@@ -708,7 +708,7 @@ fn rotation_waits_for_keyboard_and_application_commits() {
     let output = f.server.output.clone().unwrap();
     let mut portrait = f.server.panel.unwrap();
     f.server.layout_layers(&mut portrait);
-    assert!(portrait.layer_zone.size.h < portrait.output_size.h);
+    assert!(portrait.keyboard > 0);
     f.server.configure_work_area(&portrait);
     f.sync();
     assert!(!f.layout_ready(0));

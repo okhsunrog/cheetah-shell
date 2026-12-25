@@ -682,7 +682,7 @@ pub(crate) fn hit_test(
     let mut name = target.name();
     let candidate = if matches!(
         target,
-        Target::Client | Target::Layer | Target::Navigation { tap: true, .. }
+        Target::Client | Target::Layer { .. } | Target::Navigation { tap: true, .. }
     ) {
         server.input_at(pixel).and_then(|(coords,hit)| {
             if server.dismisses_popup(hit.as_ref().map(|(surface,_)|surface)) {

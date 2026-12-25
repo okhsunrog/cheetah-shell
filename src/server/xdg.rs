@@ -1,5 +1,5 @@
 //! XDG configure policy and popup grabs.
-use super::{Server, app_id, surfaces::send_scale, window_geometry, windows::EdgeToEdge};
+use super::{Room, Server, app_id, surfaces::send_scale, window_geometry};
 use smithay::reexports::wayland_server::Resource;
 use smithay::wayland::compositor::with_states;
 use smithay::{
@@ -104,7 +104,7 @@ impl Server {
         }
         self.requests.request(crate::scheduler::Reason::Layout);
     }
-    fn configure_windows(&mut self) {
+    pub(super) fn configure_windows(&mut self) {
         for top in self.xdg.toplevel_surfaces() {
             self.configure_window(top);
             if top.is_initial_configure_sent()
@@ -147,13 +147,7 @@ impl Server {
     }
     pub(super) fn configure_window(&self, top: &ToplevelSurface) {
         let edge = app_id(top.wl_surface()).is_some_and(|id| self.edge_apps.contains(&id));
-        smithay::wayland::compositor::with_states(top.wl_surface(), |state| {
-            state
-                .data_map
-                .get_or_insert(EdgeToEdge::default)
-                .0
-                .set(edge);
-        });
+        Room::change(top.wl_surface(), |room| room.edge_to_edge = edge);
         let Some(panel) = self.panel else { return };
         let panel = if self.layout.requested(top.wl_surface()) {
             panel.fullscreen()
@@ -165,6 +159,11 @@ impl Server {
             h: height,
             ..
         } = panel.client_area(edge).size;
+        // A dialog has the room of its window.
+        let room = Room::of(self.window_root(top.wl_surface()))
+            .area(&panel)
+            .size
+            .h;
         let (min, max) = with_states(top.wl_surface(), |state| {
             let mut cached = state.cached_state.get::<SurfaceCachedState>();
             let hints = cached.current();
@@ -185,7 +184,8 @@ impl Server {
                 },
             )
         };
-        let size = (axis(width, min.w, max.w), axis(height, min.h, max.h));
+        // A keyboard makes no window smaller than it can be. It moves instead.
+        let size = (axis(width, min.w, max.w), axis(room, min.h, max.h));
         let dialog = top.parent().is_some();
         top.with_pending_state(|s| {
             let bounds = Size::from(size);

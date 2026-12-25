@@ -63,6 +63,7 @@ impl Compositor {
                 self.shell.animating(&self.bar),
             ),
             self.shell.hold_wait(now),
+            self.shell.router.key_timeout(self.shell.motion_time(now)),
             self.server.keyboard_timeout(now),
             self.keyboard.as_ref().and_then(|k| k.timeout(now)),
             self.probes.capture.as_ref().map(|_| Duration::from_secs(1)),
@@ -148,6 +149,8 @@ impl Compositor {
         self.update_pin();
         self.update_power();
         self.sync_layer_focus();
+        let now = self.shell.motion_time(Instant::now());
+        self.shell.router.poll_key(now);
         self.route_events()?;
         self.sync_keyboard();
         Ok(())

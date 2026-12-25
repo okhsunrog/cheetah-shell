@@ -179,6 +179,7 @@ fn layer_capture_cannot_redirect_a_contact_or_leak_through_lock() {
     scene.above.push(LayerTree {
         plane: Layer::Top,
         keyboard: Default::default(),
+        types: false,
         coords: Coordinates {
             origin: (50, 100).into(),
             scale: 2.5,
@@ -220,6 +221,7 @@ fn direct_requires_a_single_interactive_root_without_overlay() {
     scene.above.push(LayerTree {
         plane: Layer::Top,
         keyboard: Default::default(),
+        types: false,
         coords: Coordinates::unscaled(),
         nodes: window().nodes,
         trees: vec![3],
@@ -326,4 +328,22 @@ fn subpixel_input_uses_the_pixel_containing_the_point() {
     assert!(node.accepts((14.99, 20.).into()));
     assert!(!node.accepts((15., 20.).into()));
     assert!(node.accepts((34.99, 15.).into()));
+}
+
+#[test]
+fn a_window_above_the_keyboard_is_never_scaled_and_follows_its_caret() {
+    let full = (1000, 2000).into();
+    let card = crate::panel::rect(0, 100, 1000, 1200);
+    let place = |height: i32, caret: f64| {
+        let placement = Placement::typing(card, full, (500, height).into(), caret);
+        assert_eq!(placement.coords.scale, 2.);
+        placement.coords.origin.y
+    };
+    // It fits, wherever the caret is.
+    assert_eq!((place(600, 0.), place(600, 590.)), (100, 100));
+    // It has not made room yet, or cannot.
+    assert_eq!(place(1000, 0.), 100);
+    assert_eq!(place(1000, 588.), 100);
+    assert_eq!(place(1000, 688.), -100);
+    assert_eq!(place(1000, 5000.), 100 - 800);
 }

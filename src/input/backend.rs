@@ -59,6 +59,19 @@ impl ShellState {
         &mut self,
         event: InputEvent<smithay::backend::libinput::LibinputInputBackend>,
     ) {
+        // The volume and power keys are keyboards too.
+        let letters =
+            |device: &smithay::reexports::input::Device| device.keyboard_has_key(30) == Ok(true);
+        match &event {
+            InputEvent::DeviceAdded { device } if letters(device) => {
+                tracing::info!(name = %device.name(), "keyboard attached");
+                self.hardware_keyboards += 1;
+            }
+            InputEvent::DeviceRemoved { device } if letters(device) => {
+                self.hardware_keyboards = self.hardware_keyboards.saturating_sub(1);
+            }
+            _ => {}
+        }
         self.router.activity = true;
         if let InputEvent::Keyboard { event } = event {
             let code = event.key_code().raw();

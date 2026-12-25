@@ -53,6 +53,7 @@ impl Arena {
             Card { start, .. }
             | Navigation {
                 tap_at: Some(start),
+                ..
             }
             | Launcher { start, .. }
             | Shade { start, .. }

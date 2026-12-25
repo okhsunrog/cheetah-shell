@@ -53,6 +53,10 @@ pub struct ShellState {
     pub layer_focus: Option<WlSurface>,
     /// The on-screen keyboard is up. A wish to change that goes to the server.
     pub keyboard_up: bool,
+    /// It is not, but there is a field to type into.
+    pub keyboard_offered: bool,
+    /// Attached ones, with letters.
+    pub hardware_keyboards: usize,
     pub keyboard_request: Option<crate::osk::Request>,
     pub editing: bool,
     pub lock: crate::server::LockView,
@@ -99,6 +103,8 @@ impl ShellState {
             presented: None,
             layer_focus: None,
             keyboard_up: false,
+            keyboard_offered: false,
+            hardware_keyboards: 0,
             keyboard_request: None,
             editing: false,
             lock: Default::default(),
