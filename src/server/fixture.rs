@@ -57,6 +57,8 @@ struct Client {
     output_scale: i32,
     preferred: u32,
     scales: Option<resolution::Manager>,
+    outputs: Option<resolution::Outputs>,
+    logical: Option<(i32, i32)>,
     contexts: Option<access::Manager>,
     compositor: Option<wl_compositor::WlCompositor>,
     layers: Option<layer_shell::ZwlrLayerShellV1>,
@@ -106,6 +108,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Client {
                 "ext_session_lock_manager_v1" => s.lock_manager = Some(r.bind(name, 1, q, ())),
                 "wl_output" => s.output = Some(r.bind(name, 2, q, ())),
                 "wp_fractional_scale_manager_v1" => s.scales = Some(r.bind(name, 1, q, ())),
+                "zxdg_output_manager_v1" => s.outputs = Some(r.bind(name, 1, q, ())),
                 "wp_security_context_manager_v1" => s.contexts = Some(r.bind(name, 1, q, ())),
                 "wl_compositor" => {
                     let compositor = r.bind::<wl_compositor::WlCompositor, _, _>(name, 1, q, ());

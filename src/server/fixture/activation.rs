@@ -131,6 +131,30 @@ fn one_focused_press_can_issue_one_one_shot_token() {
 }
 
 #[test]
+fn an_android_window_that_nobody_asked_for_can_only_end_a_launch() {
+    use crate::server::Activation;
+    for role in [Role::Desktop, Role::Android] {
+        let mut f = Fixture::with_role(role);
+        f.map_fullscreen();
+        let frame = f.submit();
+        assert!(f.server.frames.borrow_mut().complete(frame));
+        let token = f.issue_token(None);
+        // The way to Home takes the rights of clients away.
+        f.server.revoke_activation(false);
+        let surface = f.client.surface.clone().unwrap();
+        let manager = f.client.activation.clone().unwrap();
+        manager.activate(token, &surface);
+        f.sync();
+        let request = f.server.take_activation(&f.input.wm, None);
+        match role {
+            Role::Android => assert!(matches!(request, Some(Activation::Launch(_)))),
+            _ => assert!(request.is_none()),
+        }
+        assert!(f.server.take_activation(&f.input.wm, None).is_none());
+    }
+}
+
+#[test]
 fn shade_and_lock_revoke_client_authority() {
     let mut f = Fixture::new();
     f.map_fullscreen();

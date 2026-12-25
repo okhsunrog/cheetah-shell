@@ -19,7 +19,10 @@ impl std::ops::Deref for Catalog {
 }
 impl Catalog {
     pub fn load() -> Self {
-        let apps = App::installed();
+        Self::new(App::installed())
+    }
+
+    pub(super) fn new(apps: Vec<App>) -> Self {
         let mut catalog = Self::default();
         for (index, app) in apps.iter().enumerate() {
             catalog.insert(AppKey(index), &app.id, app.startup_class.as_deref());
@@ -69,6 +72,18 @@ impl Catalog {
                 .copied()
                 .flatten()
         })
+    }
+}
+
+impl Catalog {
+    /// An Android package has an entry for each of its launcher icons. Its
+    /// windows do not say which one they belong to.
+    pub fn package<'a>(&'a self, name: &'a str) -> impl Iterator<Item = AppKey> + 'a {
+        self.entries
+            .iter()
+            .enumerate()
+            .filter(move |(_, app)| app.package.as_deref() == Some(name))
+            .map(|(index, _)| AppKey(index))
     }
 }
 

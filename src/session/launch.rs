@@ -75,7 +75,7 @@ impl Session {
                     input.opening = None;
                     input.requests.request(crate::scheduler::Reason::Animation);
                 }
-            } else if now >= opening.deadline() {
+            } else if input.apps.deadline(opening).is_some_and(|t| now >= t) {
                 input.opening = None;
                 ui.bar.set_launch_notice(LaunchNotice::Timeout);
                 dirty = true;

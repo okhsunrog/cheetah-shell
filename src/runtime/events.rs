@@ -81,7 +81,8 @@ impl Compositor {
                 .opening
                 .as_ref()
                 .filter(|o| o.waiting())
-                .map(|o| o.deadline().saturating_duration_since(now)),
+                .and_then(|o| self.shell.apps.deadline(o))
+                .map(|t| t.saturating_duration_since(now)),
             if self.shell.lock.held() {
                 None
             } else {

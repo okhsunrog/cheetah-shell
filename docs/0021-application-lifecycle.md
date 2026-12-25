@@ -33,7 +33,7 @@ root's card. Each unmap ends a WindowId even if the same surface is reused.
 | `child` | The ordinary Wayland peer PID matches a running child and the connection is new enough | Navigation, history and possible recovery after an abnormal exit. Reclaim still requires an owned scope. |
 | `scope` | A worker found the peer in the pinned cgroup of a launch, including after a wrapper exited | Navigation and history. No authority to reclaim from the helper. |
 | `dbus` | A live pidfd pins the process that sent the activation reply | Navigation and history. Closing a service connection gives no exit status. |
-| `activation` | The client redeemed the current one-use launch token on a mapped root | Select that window and remember the launch. A different confirmed binding cannot be overwritten. |
+| `activation` | The client redeemed the current one-use launch token on a mapped root, or [Android named the window](0024-android-windows.md#launches-and-names) of the launch | Select that window and remember the launch. A different confirmed binding cannot be overwritten. |
 | `connection` | Another root in the same live Wayland connection has an unambiguous binding | Associate sibling windows without extending process privileges. |
 | `reported` | A client reports a matching desktop ID or an unambiguous alias | Label the card and allow an explicit tap to return to it. No control over history, launch completion or resources. |
 
@@ -89,7 +89,8 @@ the grant too. The server retires unused tokens before dispatch and
 rechecks an already-consumed token before it activates a window. The
 launcher and the [service runtime](0012-service-runtime.md) retain process
 ownership after the animation ends. A late first mapping can enter the deck
-without taking over Home. The tile times out after eight seconds. While
+without taking over Home. The tile times out after eight seconds, or later
+[while Android starts](0024-android-windows.md#launches-and-names). While
 the original child is still running and has yet to map its first window,
 another tap waits for it again. After a successful wrapper exit or D-Bus
 delivery, deduplication without a window lasts for the remainder of the

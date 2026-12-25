@@ -4,6 +4,7 @@ A Smithay compositor for the Pixel 7 Pro. The native session drives the DSI pane
 
 [Scene policy and ownership](docs/0020-scene-policy.md) maps each decision to its writer, the displayed frame and the checks a new layer needs.
 [Application lifecycle](docs/0021-application-lifecycle.md) covers foreground and background windows, pressure handling and manual reopening.
+[Android windows](docs/0024-android-windows.md) says what the shell does for the applications of droidloom.
 [Architecture decision](docs/0005-shell-boundaries.md) — Smithay and the built-in Slint UI share one process. The compositor owns Overview, including card headers and menus. Blocking service calls run outside the frame loop.
 [Compositor rework and acceptance](docs/0014-compositor-completion.md) tracks the integration checks and the separate on-device checklist.
 [Architecture review](docs/0019-compositor-review.md) follows an interaction through the new code and ranks the remaining risks.
@@ -390,7 +391,7 @@ display power, sensors and real authentication require the device.
 
 The nested output advertises its scale through wl_output and fractional-scale-v1. Windows with a minimum size wider than the phone receive a larger logical work area with the same aspect ratio and a corresponding surface scale. Window placement and hit testing use the xdg window geometry.
 
-App content receives native Wayland touch and keyboard events. A desktop mouse uses the same shell gestures. The shell starts Squeekboard on its own socket for text-input-v3 clients. Swipe inward from either edge for Back. Release when the arrow lights up and the phone ticks, or drag back to the edge to cancel. The default key is Escape. Set `CHEETAH_BACK_KEY=Alt+Left` for browser-style navigation. A short Power press only toggles the display, on release. Hold the key for half a second to open the centered power menu with Sleep, Restart and Power off. Tap outside the menu, press Escape or press Power again to leave it. On the phone, Sleep requests suspend through logind after the panel turns off. Disconnect USB and lift the phone off the pad first. Wireless detection can remain enabled. Restart and Power off go to logind as well, once, and their row shows the progress or a refusal. A nested shell shows the menu and closes it without acting on its host. With the panel off or a session locker on screen, the key acts on the press and opens no menu. The volume buttons change the default sink.
+App content receives native Wayland touch and keyboard events. A desktop mouse uses the same shell gestures. The shell starts Squeekboard on its own socket for text-input-v3 clients. Swipe inward from either edge for Back. Release when the arrow lights up and the phone ticks, or drag back to the edge to cancel. The default key is Escape. Set `CHEETAH_BACK_KEY=Alt+Left` for browser-style navigation. [Android applications](docs/0024-android-windows.md) get Android's own Back key. A short Power press only toggles the display, on release. Hold the key for half a second to open the centered power menu with Sleep, Restart and Power off. Tap outside the menu, press Escape or press Power again to leave it. On the phone, Sleep requests suspend through logind after the panel turns off. Disconnect USB and lift the phone off the pad first. Wireless detection can remain enabled. Restart and Power off go to logind as well, once, and their row shows the progress or a refusal. A nested shell shows the menu and closes it without acting on its host. With the panel off or a session locker on screen, the key acts on the press and opens no menu. The volume buttons change the default sink.
 
 ## Native phone session
 
@@ -439,7 +440,7 @@ when it has verified at boot that it can switch. The panel scales the
 smaller picture to its full size. A connector with one size shows it
 read-only. Selecting a size changes the panel mode for the shell and all
 clients in one atomic commit with the CRTC on. The scanout buffers, the
-shell UI, wl_output and the preferred fractional scale follow. The output
+shell UI, wl_output, xdg-output and the preferred fractional scale follow. The output
 scale is the display scale times mode width / 1440. The default 3.5
 becomes 2.625 at 1080 × 2340, so sizes in logical pixels stay the same.
 The refresh policy chooses among the rates of the selected size. If the

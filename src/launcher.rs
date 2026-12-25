@@ -132,9 +132,6 @@ impl Opening {
         }
     }
 
-    pub fn deadline(&self) -> Instant {
-        self.start + crate::lifecycle::LAUNCH_TIMEOUT
-    }
     pub fn waiting(&self) -> bool {
         self.revealed_at().is_none()
     }
@@ -187,6 +184,8 @@ pub struct App {
     pub id: String,
     pub icon: Option<String>,
     pub startup_class: Option<String>,
+    /// What an entry of droidloom starts.
+    pub package: Option<String>,
     method: Method,
     new_window: Option<Method>,
 }
@@ -290,6 +289,7 @@ impl App {
             russian_name: None,
             icon: None,
             startup_class: None,
+            package: None,
             method: Method::Settings,
             new_window: None,
         }];
@@ -322,11 +322,28 @@ impl App {
                 name: name.into_owned(),
                 icon: entry.icon().map(str::to_owned),
                 startup_class: entry.startup_wm_class().map(str::to_owned),
+                package: entry
+                    .desktop_entry("X-Droidloom-Package")
+                    .filter(|_| entry.desktop_entry("X-Droidloom-Managed") == Some("true"))
+                    .map(str::to_owned),
                 method,
                 new_window: Method::from_entry(&entry, Intent::NewWindow),
             });
         }
         apps
+    }
+    #[cfg(test)]
+    pub(crate) fn android(id: &str, package: &str) -> Self {
+        Self {
+            id: id.into(),
+            name: id.into(),
+            russian_name: None,
+            icon: None,
+            startup_class: Some(package.into()),
+            package: Some(package.into()),
+            method: Method::Settings,
+            new_window: None,
+        }
     }
     pub fn supports_new_window(&self) -> bool {
         self.new_window.is_some()
@@ -446,6 +463,7 @@ mod tests {
                 name: "test".into(),
                 id: "org.test.Launch".into(),
                 startup_class: None,
+                package: None,
                 new_window: None,
                 method: Method::Exec(Exec {
                     program: program.into(),

@@ -16,8 +16,8 @@ use crate::panel::Panel;
 pub use activation::Activation;
 use buffers::Buffers;
 pub use buffers::Offer;
-pub use clients::ApplicationPeer;
 use clients::Role;
+pub use clients::{ApplicationPeer, android};
 pub use lock::{Lock, LockView};
 use smithay::{
     input::{Seat, SeatState, pointer::PointerHandle},
@@ -91,6 +91,8 @@ impl Server {
         smithay::wayland::cursor_shape::CursorShapeManagerState::new::<Self>(dh);
         smithay::wayland::single_pixel_buffer::SinglePixelBufferState::new::<Self>(dh);
         smithay::wayland::idle_inhibit::IdleInhibitManagerState::new::<Self>(dh);
+        // The size in logical pixels tells the scale exactly. wl_output alone has 4 for 3.5.
+        smithay::wayland::output::OutputManagerState::new_with_xdg_output::<Self>(dh);
         let pointer = seat_handle.add_pointer();
         seat_handle.add_touch();
         seat_handle.add_keyboard(Default::default(), 400, 25)?;
