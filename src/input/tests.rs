@@ -368,6 +368,34 @@ fn changing_the_pin_covers_the_desktop_and_only_a_cancel_returns_to_it() {
 }
 
 #[test]
+fn a_pull_down_on_home_brings_the_shade_from_anywhere() {
+    let now = Instant::now();
+    let later = now + Duration::from_millis(400);
+    let pull = |to: [f64; 2]| {
+        let mut input = ShellState::new(false);
+        input.down([0.5, 0.4], now);
+        for step in 1..=4 {
+            let t = f64::from(step) / 4.;
+            let p = [0.5 + (to[0] - 0.5) * t, 0.4 + (to[1] - 0.4) * t];
+            input.router.pointer = p;
+            input.motion(p, now);
+        }
+        input
+    };
+    let mut input = pull([0.5, 0.95]);
+    assert!((input.shade.position - 0.55).abs() < 1e-9);
+    assert_eq!(input.drawer.position, 0.);
+    input.up(later);
+    input.shade.tick(later + Duration::from_secs(1));
+    assert_eq!(input.shade.position, 1.);
+    // Up is the drawer, as before, and sideways neither of them.
+    let input = pull([0.5, 0.1]);
+    assert!(input.drawer.position > 0. && input.shade.position == 0.);
+    let input = pull([0.9, 0.42]);
+    assert!(input.drawer.position == 0. && input.shade.position == 0.);
+}
+
+#[test]
 fn power_cannot_unlock_an_external_locker() {
     let mut input = ShellState::new(false);
     input.lock = crate::server::LockView::sealed();

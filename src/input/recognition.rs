@@ -37,6 +37,9 @@ impl Arena {
             SideBar(_) => Self::new(&[Kind::Tap, Kind::Back]),
             Shade { .. } => Self::new(&[Kind::Tap, Kind::Shade]),
             HomeEdge { .. } => Self::new(&[Kind::Tap, Kind::HomeEdge]),
+            Launcher { home: true, .. } => {
+                Self::new(&[Kind::Tap, Kind::Drawer, Kind::Page, Kind::Shade])
+            }
             Launcher { .. } => Self::new(&[Kind::Tap, Kind::Drawer, Kind::Page]),
             // The deck supplies its own candidates when it accepted the
             // press. The fallback covers menus and non-interactive cards.
@@ -66,13 +69,19 @@ impl Arena {
         let decisive = dx.max(dy) > 0.012;
         let drag = dx > 0.025 || dy > 0.016;
         match contact {
-            Launcher { .. } if decisive => {
-                if dy > dx && self.claim(Kind::Drawer) {
+            Launcher { home, .. } if decisive => {
+                let way = if *home && p[1] > start[1] {
+                    Kind::Shade
+                } else {
+                    Kind::Drawer
+                };
+                if dy > dx && self.claim(way) {
                     return;
                 }
                 // Tiny horizontal drift can still end as a tap. It rules
                 // out a late jump to vertical scrolling on the next sample.
                 self.reject(Kind::Drawer);
+                self.reject(Kind::Shade);
                 if drag {
                     self.claim(Kind::Page);
                 }
@@ -131,6 +140,7 @@ mod tests {
             start: [0.5, 0.5],
             top: 0.,
             down: std::time::Instant::now(),
+            home: false,
         };
         let mut race = Arena::for_contact(&c);
         race.observe(&c, [0.485, 0.5], Extent::default());

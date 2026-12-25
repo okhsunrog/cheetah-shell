@@ -34,6 +34,7 @@ impl Compositor {
                 .timeout(now, self.session.power_requested.is_some()),
             self.shutdown.timeout(now),
             self.shell.pin.timeout(now),
+            self.server.hung_timeout(now),
             self.shell
                 .motion_running()
                 .then(|| {
@@ -356,6 +357,9 @@ impl Compositor {
             self.shell.drawer.tick_on_output(now, self.bar.atlas.ph);
             self.shell.shade.tick_on_output(now, self.bar.atlas.ph);
         }
+        if !self.shell.drawer.engaged() {
+            self.bar.leave_drawer();
+        }
         if self.shell.covered() {
             self.shell.router.events.retain(|e| {
                 matches!(
@@ -401,7 +405,7 @@ impl Compositor {
             }
             Some(wm::Content::Window(window, surface)) => {
                 self.shell.apps.close_requested(window, Instant::now());
-                self.server.request_close(&surface);
+                self.server.request_close(&surface, Instant::now());
             }
             Some(wm::Content::Reopen(_)) => {
                 self.shell.apps.history_changed();
@@ -462,6 +466,7 @@ impl Compositor {
         if std::mem::take(&mut self.server.touch_revoked) {
             self.shell.router.forget_client_touch();
         }
+        self.server.end_hung(Instant::now());
         let lost = self.server.reap_locker();
         self.sync_lock(lost);
         self.sync_layer_focus();

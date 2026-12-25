@@ -183,7 +183,9 @@ impl ShellState {
                 };
                 return Finish::new(Motion::FinishShade(p[1]), action);
             }
-            Contact::Launcher { start, down, top } => {
+            Contact::Launcher {
+                start, down, top, ..
+            } => {
                 if self.router.arena.winner() == Some(Kind::Drawer) {
                     let travel = 1. - self.wm.lift.sheet_fraction();
                     return Finish::new(Motion::FinishDrawer(-p[1] / travel), Action::None);
@@ -297,6 +299,7 @@ mod tests {
                 down: now,
                 start: p,
                 top: 0.,
+                home: false,
             },
             Contact::HomeEdge {
                 start: p,
@@ -320,6 +323,7 @@ mod tests {
             start: [0.5, 0.6],
             down: now,
             top: 0.,
+            home: false,
         };
         input.router.arena = super::super::Arena::for_contact(&contact);
         input

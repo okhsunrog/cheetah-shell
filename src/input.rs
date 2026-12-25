@@ -101,6 +101,8 @@ enum Contact {
         start: [f64; 2],
         down: Instant,
         top: f64,
+        /// On Home the other way brings the shade, from anywhere.
+        home: bool,
     },
     Shade {
         start: [f64; 2],
@@ -390,6 +392,7 @@ impl ShellState {
                     start: p,
                     down: now,
                     top,
+                    home: position == 0. && self.wm.view() == crate::wm::View::Home,
                 }
             }
             Target::SettingsEdge => Contact::SettingsEdge {
@@ -490,6 +493,19 @@ impl ShellState {
             }
             Some(Contact::Shade { .. }) => {
                 self.shade.motion(p[1]);
+            }
+            Some(Contact::Launcher { start, .. })
+                if self.router.arena.winner() == Some(Kind::Shade) =>
+            {
+                self.drawer.cancel(now);
+                self.router.client_events.push(ClientEvent::Leave);
+                self.shade.begin(start[1], now);
+                self.shade.motion(p[1]);
+                self.router.contact = Some(Contact::Shade {
+                    start,
+                    open: false,
+                    revision: self.notices.revision,
+                });
             }
             Some(Contact::Launcher { .. }) => {
                 if self.router.arena.winner() == Some(Kind::Drawer) {

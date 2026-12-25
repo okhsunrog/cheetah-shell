@@ -37,6 +37,8 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 
 #[derive(Default)]
 struct Client {
+    /// xdg_wm_base pings, which this client leaves without an answer.
+    pings: Vec<u32>,
     globals: Vec<String>,
     presentation: Option<frames::Manager>,
     subcompositor: Option<wayland_client::protocol::wl_subcompositor::WlSubcompositor>,
@@ -84,7 +86,21 @@ delegate_noop!(Client: ignore wl_seat::WlSeat);
 delegate_noop!(Client: ignore wp_viewport::WpViewport);
 delegate_noop!(Client: ignore wp_viewporter::WpViewporter);
 delegate_noop!(Client: ignore spb::WpSinglePixelBufferManagerV1);
-delegate_noop!(Client: ignore xdg_wm_base::XdgWmBase);
+
+impl Dispatch<xdg_wm_base::XdgWmBase, ()> for Client {
+    fn event(
+        s: &mut Self,
+        _: &xdg_wm_base::XdgWmBase,
+        e: xdg_wm_base::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_wm_base::Event::Ping { serial } = e {
+            s.pings.push(serial);
+        }
+    }
+}
 
 impl Dispatch<wl_registry::WlRegistry, ()> for Client {
     fn event(
@@ -735,5 +751,6 @@ mod layers;
 mod popups;
 
 mod frames;
+mod hung;
 
 mod resolution;

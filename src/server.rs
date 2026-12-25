@@ -4,6 +4,7 @@ mod activation;
 mod activity;
 mod buffers;
 mod clients;
+mod hung;
 pub(crate) mod layers;
 mod lock;
 mod protocols;
@@ -55,6 +56,7 @@ pub struct Server {
     pub editor_surface: Option<WlSurface>,
     pub layout: crate::layout_transaction::LayoutTransaction<WlSurface>,
     windows: windows::Windows,
+    questions: hung::Questions,
     focus: Option<WlSurface>,
     popup_grab: Option<smithay::desktop::PopupGrab<Self>>,
     idle: smithay::wayland::idle_notify::IdleNotifierState<Self>,
@@ -128,6 +130,7 @@ impl Server {
             editor_surface: None,
             layout: Default::default(),
             windows: Default::default(),
+            questions: Default::default(),
             focus: None,
             popup_grab: None,
             idle: smithay::wayland::idle_notify::IdleNotifierState::new(dh, timers),

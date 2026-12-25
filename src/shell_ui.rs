@@ -538,17 +538,17 @@ impl ShellUi {
         let count = columns * rows;
         let q = self.bar.get_query().to_lowercase();
         let settings = self.bar.get_settings_title();
-        let found: Vec<_> = self
+        let mut found: Vec<_> = self
             .order
             .iter()
-            .copied()
-            .filter(|&i| {
-                self.apps[i]
-                    .title(self.locale, &settings)
-                    .to_lowercase()
-                    .contains(&q)
+            .filter_map(|&i| {
+                let app = &self.apps[i];
+                Some((app.found(&q, app.title(self.locale, &settings))?, i))
             })
             .collect();
+        // Titles first, each group in the order of the alphabet.
+        found.sort_by_key(|(rank, _)| *rank);
+        let found: Vec<_> = found.into_iter().map(|(_, i)| i).collect();
         let pages = found.len().div_ceil(count).max(1);
         let page = page.clamp(0, pages as i32 - 1);
         let visible: Vec<_> = found
@@ -633,6 +633,14 @@ impl ShellUi {
         }
         let tiles = self.tiles(&suggestions);
         self.bar.set_suggestions(tiles);
+    }
+    /// The next search starts empty.
+    pub fn leave_drawer(&mut self) {
+        if !self.bar.get_query().is_empty() {
+            self.bar.set_query("".into());
+            self.update_page(0);
+            self.tiles.invalidate(&[Tile::Drawer]);
+        }
     }
     pub fn launched(&mut self, index: usize) {
         self.recent.retain(|i| *i != index);
