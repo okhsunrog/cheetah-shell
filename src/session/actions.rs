@@ -5,6 +5,7 @@ use crate::{
     services::{Services, preferences::Edit},
     shell_ui::{Action, CardAction, LaunchNotice, Preferences, ShellUi},
     state::ShellState,
+    wifi::Request,
     wm::TaskId,
 };
 use slint::ComponentHandle;
@@ -116,6 +117,7 @@ impl Session {
                         | Action::Search
                         | Action::Page(_)
                         | Action::Close
+                        | Action::Media(_)
                         | Action::Expand
                         | Action::Card(_, CardAction::Menu | CardAction::Close)
                         | Action::Launch(..)
@@ -147,8 +149,18 @@ impl Session {
                 Action::Language(language) => services.save(Edit::Language(language)),
                 Action::Scan => self.wifi.scan(services, &ui.bar.global::<Preferences>()),
                 Action::Connect(key, password) => {
-                    self.wifi
-                        .join(services, &ui.bar.global::<Preferences>(), key, password)
+                    let prefs = ui.bar.global::<Preferences>();
+                    self.wifi.act(services, &prefs, &key, |network| {
+                        Request::Connect(network, password)
+                    });
+                }
+                Action::Disconnect(key) => {
+                    let prefs = ui.bar.global::<Preferences>();
+                    self.wifi.act(services, &prefs, &key, Request::Disconnect);
+                }
+                Action::Forget(key) => {
+                    let prefs = ui.bar.global::<Preferences>();
+                    self.wifi.act(services, &prefs, &key, Request::Forget);
                 }
                 Action::Search => ui.update_page(0),
                 Action::Page(n) => ui.update_page(ui.bar.get_page() + n),
@@ -220,9 +232,10 @@ impl Session {
                 Action::Notification(action) => input.notice_actions.push(
                     crate::notifications::Request::At(input.notices.revision, action),
                 ),
-                Action::ToggleQuiet => input
+                Action::ToggleNotices(setting) => input
                     .notice_actions
-                    .push(crate::notifications::Request::ToggleQuiet),
+                    .push(crate::notifications::Request::Toggle(setting)),
+                Action::ToggleNotice(spot) => input.list.toggle(&spot),
                 Action::Rotate => {
                     let Some(shown) = input.shown() else { continue };
                     let Some(frame) = shown.shell.as_ref() else {
@@ -235,7 +248,10 @@ impl Session {
                     services.save(Edit::Rotation(mode));
                     tracing::info!(?mode, "rotation preference changed");
                 }
-                Action::Power(key, value) => self.power.change(key, value),
+                Action::Power(key, value) => {
+                    self.power
+                        .change(&ui.bar.global::<crate::shell_ui::PowerUi>(), key, value)
+                }
                 Action::Toggle(kind) => self.controls.push(kind),
                 Action::Application(command) => {
                     actions.extend(self.applications.act(command, ui, input, services));
@@ -244,6 +260,9 @@ impl Session {
                 Action::TextSize(percent) => self.text_size.set(percent),
                 Action::CountStorage => self.storage.count(services),
                 Action::Bluetooth(command) => self.bluetooth.act(command),
+                Action::Media(command) => {
+                    input.media_orders.push(crate::media::Order::Card(command))
+                }
             }
         }
         changed

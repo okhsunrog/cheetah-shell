@@ -12,6 +12,7 @@ accesskit_unix = { version = "0.24", default-features = false, features = ["toki
 anyhow = "1.0.105"
 cheetah-look = { version = "0.1.0", path = "look" }
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
+data-url = "0.3.2"
 evdev = { version = "0.13.2", optional = true }
 freedesktop-desktop-entry = "0.8.4"
 freedesktop-icons = "0.4.0"
@@ -20,6 +21,7 @@ glow = "0.18.0"
 i-slint-core = { version = "1.20.0", path = ".deps/slint/internal/core", default-features = false, features = ["accessibility-text"] }
 i-slint-renderer-femtovg = { version = "1.20.0", path = ".deps/slint/internal/renderers/femtovg", features = ["opengl"] }
 i-slint-renderer-skia = { version = "1.20.0", path = ".deps/slint/internal/renderers/skia", default-features = false, features = ["vulkan", "wgpu-31"], optional = true }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 libpulse-binding = "2.30.1"
 png = "0.18.1"
 serde = { version = "1.0.230", features = ["derive"] }
@@ -35,6 +37,7 @@ udev = { version = "0.9.3", features = ["sync"] }
 usbpd = { git = "https://github.com/okhsunrog/usbpd", rev = "5f83f4af6ef161b4585d7aa2a01663a4c50fd4cf", version = "3.1.0" }
 wayland-client = { version = "0.31.15", optional = true }
 wayland-protocols = { version = "0.32.13", features = ["client", "unstable"], optional = true }
+wayland-scanner = "0.31"
 wgpu = { version = "31.0.1", default-features = false, features = ["vulkan"], optional = true }
 zeroize = { version = "1", features = ["serde"] }
 zbus = { version = "5", default-features = false, features = ["tokio"] }

@@ -22,7 +22,9 @@ temporary charging policies still have their own deadlines.
 
 The orientation task retains its owner-change subscription. The ambient
 light task keeps a dedicated bus connection so that dropping it releases
-the claim. Notifications own a session bus name. PulseAudio calls use
+the claim. Notifications own a session bus name. The media players have a
+session connection of their own, which waits for signals and sleeps between
+them. PulseAudio calls use
 `spawn_blocking` and panel writes use Tokio filesystem operations. These
 operations may create auxiliary threads. AccessKit also runs its own
 accessibility context. The separate power daemon uses its own Tokio
@@ -47,7 +49,12 @@ disabled in the playground.
 An inotify watch follows the edge-to-edge file across atomic replacements.
 If a directory is missing, the watch starts at the nearest existing parent.
 The worker installs the watch before reading the file and retries failed
-subscriptions after five seconds.
+subscriptions after five seconds. The directories of desktop entries have
+such watches too. Half a second after a change the worker reads all entries,
+and the [catalog](../src/lifecycle/catalog.rs) takes over the difference
+without changing the key of an application. A directory behind a symbolic
+link that then points elsewhere is not noticed, as after a switch of the
+NixOS system profile.
 
 A single [preference writer](../src/services/preferences.rs) serializes
 display, language, wake cover, status bar, quiet mode, shortcut and inset
@@ -113,7 +120,10 @@ the affected tiles dirty. SVGs are rasterized with a 192-pixel long edge.
 
 For Wi-Fi activation subscribe to the active connection's
 [StateChanged signal](https://networkmanager.pages.freedesktop.org/NetworkManager/NetworkManager/gdbus-org.freedesktop.NetworkManager.Connection.Active.html)
-before reading its state. Keep the 35-second timeout. The visible network
+before reading its state. The device's own StateChanged signal has the reason of a failure and comes
+before the connection gives up. The timeout of 75 seconds is longer than
+NetworkManager's own for the access point and the address, so its reason
+arrives. The visible network
 list has its own refresh interval. Telemetry on visible Battery pages still
 samples powerd once a second when available.
 

@@ -27,7 +27,7 @@ impl Arena {
         use Contact::*;
         match contact {
             Client => Self::exclusive(Kind::Client),
-            Cover(_) | Pad => Self::exclusive(Kind::Cover),
+            Cover(..) | Pad => Self::exclusive(Kind::Cover),
             Audio(_) => Self::exclusive(Kind::Volume),
             Banner(..) => Self::exclusive(Kind::Banner),
             Power(_) => Self::new(&[Kind::Tap]),
@@ -36,7 +36,9 @@ impl Arena {
             SettingsEdge { .. } => Self::new(&[Kind::Tap, Kind::Back, Kind::Settings]),
             SideBar(_) => Self::new(&[Kind::Tap, Kind::Back]),
             Shade { .. } => Self::new(&[Kind::Tap, Kind::Shade]),
+            Notices { .. } => Self::new(&[Kind::Tap, Kind::Page, Kind::Dismiss, Kind::Shade]),
             HomeEdge { .. } => Self::new(&[Kind::Tap, Kind::HomeEdge]),
+            Seek { .. } => Self::new(&[Kind::Tap, Kind::Seek, Kind::Shade]),
             Launcher { home: true, .. } => {
                 Self::new(&[Kind::Tap, Kind::Drawer, Kind::Page, Kind::Shade])
             }
@@ -52,14 +54,37 @@ impl Arena {
             return;
         }
         use Contact::*;
+        if let Notices {
+            start, spot, reach, ..
+        } = contact
+        {
+            let (dx, dy) = (
+                (p[0] - start[0]) * extent.width,
+                (p[1] - start[1]) * extent.height,
+            );
+            if dx.abs().max(dy.abs()) > 8. {
+                let aside = dx.abs() > dy.abs();
+                // At its end the list lets the shade go.
+                self.claim(if aside && spot.is_some() {
+                    Kind::Dismiss
+                } else if !aside && dy < 0. && !reach.0 {
+                    Kind::Shade
+                } else {
+                    Kind::Page
+                });
+            }
+            return;
+        }
         let start = match *contact {
             Card { start, .. }
             | Navigation {
                 tap_at: Some(start),
+                ..
             }
             | Launcher { start, .. }
             | Shade { start, .. }
             | HomeEdge { start, .. }
+            | Seek { start, .. }
             | SettingsEdge { start, .. }
             | SideBar(start) => start,
             _ => return,
@@ -102,6 +127,13 @@ impl Arena {
             },
             Shade { .. } if drag => {
                 self.claim(Kind::Shade);
+            }
+            // Along the line, or away with the shade.
+            Seek { .. } => {
+                let (x, y) = (dx * extent.width, dy * extent.height);
+                if x.max(y) > 8. {
+                    self.claim(if y > x { Kind::Shade } else { Kind::Seek });
+                }
             }
             HomeEdge { .. } if drag => {
                 self.claim(Kind::HomeEdge);

@@ -22,6 +22,7 @@ mod haptics;
 mod idle;
 #[cfg(feature = "phone")]
 mod kms;
+mod media;
 mod monitor;
 mod notifications;
 mod osk;
@@ -60,6 +61,7 @@ mod layout;
 mod layout_transaction;
 mod layouts;
 mod lifecycle;
+mod low_battery;
 mod runtime;
 mod session;
 mod settings;

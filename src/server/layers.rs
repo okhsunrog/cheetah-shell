@@ -1,7 +1,11 @@
 //! Single-output layer policy. Place mapped exclusive surfaces first, then
 //! lay out the others against the remaining zone or the original output.
 use super::{Server, clients::Role};
-use crate::{panel::Panel, scheduler::Reason};
+use crate::{
+    gesture::NAVIGATION_HEIGHT_DP,
+    panel::{Panel, Rect},
+    scheduler::Reason,
+};
 use smithay::{
     backend::renderer::utils::with_renderer_surface_state,
     desktop::PopupManager,
@@ -42,6 +46,8 @@ pub(crate) struct Placement {
     pub root: WlSurface,
     pub plane: Layer,
     pub keyboard: KeyboardInteractivity,
+    /// The on-screen keyboard.
+    pub types: bool,
     pub origin: Point<i32, Logical>,
 }
 
@@ -49,8 +55,11 @@ pub(crate) struct Placement {
 pub(super) struct Stack {
     entries: Vec<Entry>,
     placements: Vec<Placement>,
-    output: Option<Area>,
+    /// The output and what the status leaves of it, in physical pixels.
+    output: Option<(Area, Rect)>,
     usable: Area,
+    /// Height that the keyboard takes with the strip under it.
+    keyboard: i32,
     selected: Option<WlSurface>,
 }
 
@@ -347,9 +356,25 @@ impl Server {
     pub fn layout_layers(&mut self, panel: &mut Panel) {
         let scale = panel.pixels_per_logical;
         let output = Area::from_size(panel.output_size.to_f64().to_logical(scale).to_i32_round());
-        if self.stack.output != Some(output) {
-            self.stack.output = Some(output);
+        let app = panel.app;
+        if self.stack.output != Some((output, app)) {
+            self.stack.output = Some((output, app));
             self.stack.placements.clear();
+            self.stack.keyboard = 0;
+            // The gesture handle stays below the keys, or it would take the
+            // presses of the space bar. In landscape the status is at the side.
+            // Both are painted above the keyboard, so it rather ends below them
+            // than leaves a line of the window between.
+            let logical = |px: i32| f64::from(px) / scale;
+            let [right, bottom] = [app.loc.x + app.size.w, app.loc.y + app.size.h].map(logical);
+            let around = [
+                (
+                    Anchor::BOTTOM,
+                    f64::from(output.size.h) - bottom + NAVIGATION_HEIGHT_DP,
+                ),
+                (Anchor::LEFT, logical(app.loc.x)),
+                (Anchor::RIGHT, f64::from(output.size.w) - right),
+            ];
             let mut zone = output;
             for exclusive in [true, false] {
                 for plane in [Layer::Overlay, Layer::Top, Layer::Bottom, Layer::Background] {
@@ -365,11 +390,16 @@ impl Server {
                         if edge.is_some() != exclusive {
                             continue;
                         }
-                        let area = if spec.exclusive_zone == ExclusiveZone::DontCare {
+                        let mut area = if spec.exclusive_zone == ExclusiveZone::DontCare {
                             output
                         } else {
                             zone
                         };
+                        if entry.keyboard {
+                            for (edge, amount) in around {
+                                reserve(&mut area, edge, amount.floor() as i32);
+                            }
+                        }
                         let target = place(area, spec, None).size;
                         let layer = &entry.surface;
                         layer.with_pending_state(|state| state.size = Some(target));
@@ -394,10 +424,15 @@ impl Server {
                             root: root.clone(),
                             plane,
                             keyboard: spec.keyboard_interactivity,
+                            types: entry.keyboard,
                             origin,
                         });
-                        if let Some((edge, amount)) = edge {
-                            reserve(&mut zone, edge, amount);
+                        match edge {
+                            Some(_) if entry.keyboard => {
+                                self.stack.keyboard = output.size.h - origin.y;
+                            }
+                            Some((edge, amount)) => reserve(&mut zone, edge, amount),
+                            None => {}
                         }
                     }
                 }
@@ -408,7 +443,7 @@ impl Server {
                 .sort_by_key(|layer| std::cmp::Reverse(layer.plane as u8));
             self.stack.usable = zone;
         }
-        panel.reserve_layers(output.size, self.stack.usable);
+        panel.reserve_layers(output.size, self.stack.usable, self.stack.keyboard);
     }
 }
 

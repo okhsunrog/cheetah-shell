@@ -29,7 +29,7 @@ pub enum Edit {
     Rotation(crate::display::RotationMode),
     TaskHistory(PathBuf, Vec<String>),
     Display(String),
-    Quiet(bool),
+    Notices(crate::notifications::Setting, bool),
     Language(Language),
     Wake(bool),
     SideBar(bool),
@@ -153,7 +153,7 @@ fn save(dir: Option<&Path>, edit: Edit) -> Option<Saved> {
         }
         Edit::TaskHistory(dir, ids) => crate::lifecycle::history::write(&dir, ids),
         Edit::Display(value) => scalar("display", &value),
-        Edit::Quiet(value) => scalar("quiet", flag(value)),
+        Edit::Notices(setting, value) => scalar(setting.file(), flag(value)),
         Edit::Inset(id) => prepare().and_then(|dir| toggle_inset(dir, &id)),
         Edit::List(name, ids) => {
             let ids: Vec<_> = ids.into_iter().filter(|id| valid_id(id)).collect();
@@ -252,7 +252,8 @@ mod tests {
             pin(),
             Edit::Inset("app".into()),
             Edit::Language(Language::Russian),
-            Edit::Quiet(true),
+            Edit::Notices(crate::notifications::Setting::Quiet, true),
+            Edit::Notices(crate::notifications::Setting::Names, false),
             Edit::List("hidden-apps", ["b".into(), "a".into(), "#c".into()].into()),
         ] {
             send.send(edit).unwrap();
@@ -283,6 +284,7 @@ mod tests {
         for (name, value) in [
             ("display", "new\n"),
             ("quiet", "1\n"),
+            ("notice-names", "0\n"),
             ("language", "ru\n"),
             ("wake-screen", "0\n"),
             ("landscape-status-bar", "top\n"),

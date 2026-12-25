@@ -3,6 +3,7 @@ use super::*;
 const EDITOR: Field = Field {
     terminal: false,
     quiet: false,
+    outspoken: false,
     caret: Some([100., 120.]),
 };
 const TERMINAL: Field = Field {
@@ -271,15 +272,15 @@ fn a_requested_keyboard_needs_no_field_and_leaves_with_its_dismissal() {
     let mut seat = Seat::new();
     seat.wait(1000);
     assert!(!seat.shown());
-    seat.osk.toggle(false);
+    seat.osk.ask();
     assert!(seat.shown() && seat.osk.without_field());
     seat.wait(60_000);
     assert!(seat.shown());
-    seat.osk.toggle(true);
+    seat.osk.dismiss();
     assert!(!seat.shown());
     // Nothing to type into.
     seat.osk.focus(None, seat.now());
-    seat.osk.toggle(false);
+    seat.osk.ask();
     assert!(!seat.shown());
 }
 
@@ -291,7 +292,7 @@ fn an_application_with_keys_of_its_own_opens_only_by_request() {
     seat.enable(CALCULATOR);
     seat.wait(500);
     assert!(!seat.shown());
-    seat.osk.toggle(false);
+    seat.osk.ask();
     assert!(seat.shown());
     seat.update(CALCULATOR);
     assert!(seat.shown());
@@ -301,4 +302,56 @@ fn an_application_with_keys_of_its_own_opens_only_by_request() {
     seat.typing();
     seat.update(CALCULATOR);
     assert!(!seat.shown());
+}
+
+/// GTK 4 and Qt with the second version of text-input-v3.
+#[test]
+fn an_outspoken_client_opens_with_its_request_and_not_near_the_caret() {
+    const FIELD: Field = Field {
+        outspoken: true,
+        ..EDITOR
+    };
+    let mut seat = Seat::new();
+    seat.enable(FIELD);
+    // Qt Quick asks for every field with focus.
+    seat.osk.wanted(seat.now());
+    assert!(!seat.shown());
+    seat.tap([300., 110.]);
+    seat.update(FIELD);
+    seat.wait(500);
+    assert!(!seat.shown());
+    seat.osk.wanted(seat.now());
+    assert!(seat.shown());
+    seat.osk.unwanted();
+    assert!(!seat.shown());
+    // GTK focuses at the press and asks at the release.
+    seat.press(1, ELSEWHERE);
+    seat.osk.wanted(seat.now());
+    assert!(!seat.shown());
+    seat.release();
+    assert!(seat.shown());
+}
+
+#[test]
+fn real_keys_leave_the_screen_to_the_window_unless_asked() {
+    let mut seat = Seat::new();
+    seat.typing();
+    seat.osk.hardware(true);
+    assert!(!seat.shown() && seat.osk.offered());
+    seat.tap(ELSEWHERE);
+    seat.enable(EDITOR);
+    seat.wait(500);
+    assert!(!seat.shown());
+    seat.osk.ask();
+    seat.update(EDITOR);
+    assert!(seat.shown() && !seat.osk.offered());
+    seat.osk.dismiss();
+    assert!(!seat.shown());
+    seat.osk.hardware(false);
+    assert!(!seat.shown());
+    seat.typing();
+    seat.osk.hardware(true);
+    assert!(!seat.shown());
+    seat.osk.hardware(false);
+    assert!(seat.shown());
 }

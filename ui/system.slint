@@ -1,6 +1,13 @@
+import {MediaUi, MediaCard} from "media.slint";
+export struct NoticeAction { key: string, label: string }
 export struct Notice {
-    id: int, app: string, title: string, body: string, urgent: bool,
-    primary: string, secondary: string, primary-key: string, secondary-key: string,
+    id: int, app: string, title: string, body: string, time: string, urgent: bool,
+    icon: image, has-icon: bool, picture: image, has-picture: bool, actions: [NoticeAction],
+    // In dp: the place in the strip of cards and the heights of the texts.
+    top: float, height: float, title-height: float, body-height: float,
+    expandable: bool, open: bool, first: bool, last: bool,
+    // If not 0, this is no notification but the line that shows so many more of its group.
+    hidden: int, group: string,
 }
 export enum PadTitle { enter, old, new, repeat }
 export enum PadNote { none, wrong, wait, different, easy, unavailable }
@@ -9,11 +16,15 @@ export struct PadView {
     open: bool, left: float, top: float, key: float, gap: float,
     title: PadTitle, note: PadNote, time: string, typed: int, pressed: int,
 }
+// An application on the cover and how many notifications it has.
+export struct CoverApp { name: string, icon: image, has-icon: bool, count: int }
 export global SystemUi {
     in property <PadView> pad;
     in property <bool> covered;
     in property <bool> quiet;
-    in property <[Notice]> notices;
+    in property <int> notice-count;
+    // The part of the list that is painted. src/notifications/list.rs moves it.
+    in property <[Notice]> cards;
     in property <Notice> banner;
     in property <int> level: -1;
     in property <bool> muted;
@@ -23,7 +34,17 @@ export global SystemUi {
     callback invoke-notice(int, string);
     callback dismiss-notice(int);
     callback clear-notices();
+    callback expand-notice(int);
+    callback spread-notices(string);
     callback toggle-quiet();
+    in property <bool> wake-notices;
+    callback toggle-wake-notices();
+    in property <bool> cover-names;
+    callback toggle-cover-names();
+    // Empty if the cover only counts.
+    in property <[CoverApp]> cover-apps;
+    // Notifications of applications that have no room there.
+    in property <int> cover-rest;
     callback power-choice(int);
 }
 component Pad inherits Rectangle {
@@ -107,14 +128,41 @@ export component Cover inherits Rectangle {
         text: root.clock; font-size: root.clock-size;
         font-weight: 350; horizontal-alignment: center; color: #e2fff0;
     }
-    if SystemUi.notices.length > 0 && !root.keys : Rectangle {
-        y: time-label.y + time-label.height + 8px; height: 42px; width: min(root.width - 30px, 250px);
-        border-radius: 21px; background: #102b30bc;
-        HorizontalLayout {
-            alignment: center; spacing: 9px;
-            Rectangle { width: 19px; Image { width: 19px; height: 19px; source: @image-url("icons/material/social_notifications.svg"); colorize: #b7ebd8; } }
-            Text { text: @tr("Notifications") + "  ·  " + SystemUi.notices.length; color: #edf8f4; font-size: 15px; vertical-alignment: center; }
+    if SystemUi.notice-count > 0 && !root.keys : Rectangle {
+        property <int> count: max(1, SystemUi.cover-apps.length);
+        // Below each other on a tall page, side by side on a wide one.
+        property <length> room: min(root.width - 30px, root.wide ? 660px : 270px);
+        property <length> cell: root.wide ? min(270px, (self.room - (self.count - 1) * 8px) / self.count) : self.room;
+        y: time-label.y + time-label.height + 8px;
+        width: root.wide ? self.count * self.cell + (self.count - 1) * 8px : self.cell;
+        height: root.wide ? 40px : self.count * 40px + (self.count - 1) * 6px;
+        if SystemUi.cover-apps.length == 0 : Rectangle {
+            border-radius: 20px; background: #102b30bc;
+            HorizontalLayout {
+                alignment: center; spacing: 9px;
+                Rectangle { width: 19px; Image { width: 19px; height: 19px; source: @image-url("icons/material/social_notifications.svg"); colorize: #b7ebd8; } }
+                Text { text: @tr("Notifications") + "  ·  " + SystemUi.notice-count; color: #edf8f4; font-size: 15px; vertical-alignment: center; }
+            }
         }
+        for app[i] in SystemUi.cover-apps : Rectangle {
+            x: root.wide ? i * (parent.cell + 8px) : 0; y: root.wide ? 0 : i * 46px;
+            width: parent.cell; height: 40px; border-radius: 20px; background: #102b30bc;
+            if app.has-icon : Image { x: 12px; width: 22px; height: 22px; source: app.icon; }
+            if !app.has-icon : Image { x: 13px; width: 19px; height: 19px; source: @image-url("icons/material/social_notifications.svg"); colorize: #b7ebd8; }
+            Text { x: 44px; width: parent.width - 44px - number.width - 26px; height: parent.height; vertical-alignment: center;
+                text: app.name; overflow: elide; color: #edf8f4; font-size: 15px; }
+            number := Text { x: parent.width - self.width - 16px; height: parent.height; vertical-alignment: center;
+                text: app.count; color: #b7ebd8; font-size: 15px; font-weight: 600; }
+        }
+        // Lying down the player needs its place.
+        if SystemUi.cover-rest > 0 && !(root.wide && MediaUi.view.shown) : Text {
+            y: parent.height + 6px; width: parent.width; horizontal-alignment: center;
+            text: @tr("{} more", SystemUi.cover-rest); color: #bcd6d5; font-size: 13px;
+        }
+    }
+    if MediaUi.view.shown && !root.keys : MediaCard {
+        strip: true; cover: true; key: MediaUi.cover.key * 1px;
+        x: MediaUi.cover.left * 1px; y: MediaUi.cover.top * 1px; width: MediaUi.cover.width * 1px; height: MediaUi.cover.height * 1px;
     }
     if !root.keys : Path { y: root.height - 89px; x: (root.width - 18px)/2; width: 18px; height: 9px;
         commands: "M 1 8 L 9 1 L 17 8"; stroke: #b7ebd8; stroke-width: 2px; }
@@ -173,36 +221,102 @@ export component PowerButton inherits Rectangle {
         }
     }
 }
+global NoticeText {
+    out property <length> title: 16px;
+    out property <length> body: 14px;
+}
+// How high the texts of a card get. The shell sets a title, a body and their width, and reads the rest.
+export component NoticeRuler inherits Rectangle {
+    in property <string> title;
+    in property <string> body;
+    in property <length> room;
+    out property <length> title-line: title-one.preferred-height;
+    out property <length> title-height: title-all.preferred-height;
+    out property <length> body-lines: body-two.preferred-height;
+    out property <length> body-height: body-all.preferred-height;
+    title-one := Text { text: "X"; font-size: NoticeText.title; font-weight: 600; }
+    title-all := Text { width: root.room; text: root.title; wrap: word-wrap; font-size: NoticeText.title; font-weight: 600; }
+    body-two := Text { text: "X\nX"; font-size: NoticeText.body; }
+    body-all := Text { width: root.room; text: root.body; wrap: word-wrap; font-size: NoticeText.body; }
+}
+// A card of the list or, `floating`, the banner on its glass. src/notifications/list.rs has the same places.
 export component NoticeCard inherits Rectangle {
     in property <Notice> item;
     in property <bool> floating;
-    // A floating one lies on glass.
-    background: root.floating ? transparent : #233940; border-radius: 21px;
+    property <color> accent: root.item.urgent ? #ffb5ab : #acebd6;
+    // The banner has less room and always two lines.
+    property <length> head-top: root.floating ? 7px : 10px;
+    property <length> text-top: root.head-top + 24px;
+    property <length> text-width: self.width - 32px - (root.item.has-picture ? 64px : 0px);
+    // Cards of one application are close together.
+    property <length> upper: root.floating || root.item.first ? 21px : 7px;
+    property <length> lower: root.floating || root.item.last ? 21px : 7px;
+    background: root.floating ? transparent : #233940;
     border-width: root.floating ? 1px : 0; border-color: #455e62;
-    Image { x: 15px; y: 12px; width: 16px; height: 16px;
-        source: @image-url("icons/material/social_notifications.svg"); colorize: item.urgent ? #ffb5ab : #acebd6; }
-    Text { x: 38px; y: 10px; height: 20px; width: parent.width - 86px; overflow: elide;
-        text: root.item.app; font-size: 13px; color: #acebd6; }
-    Text { x: 16px; y: 31px; height: 21px; width: parent.width - 58px; overflow: elide;
-        text: root.item.title; font-size: 16px; font-weight: 600; color: white; }
-    Text { x: 16px; y: 54px; height: 35px; width: parent.width - 32px; overflow: elide;
-        text: root.item.body; wrap: word-wrap; vertical-alignment: top; font-size: 14px; color: #c3d7d6; }
-    TouchArea { height: 92px; clicked => { SystemUi.invoke-notice(root.item.id, "default"); } }
-    Rectangle { x: parent.width - 44px; y: 0; width: 44px; height: 44px;
+    border-top-left-radius: root.upper; border-top-right-radius: root.upper;
+    border-bottom-left-radius: root.lower; border-bottom-right-radius: root.lower;
+    accessible-role: list-item;
+    accessible-label: root.item.app + ", " + root.item.title + (root.item.body == "" ? "" : ", " + root.item.body) + (root.item.time == "" ? "" : ", " + root.item.time);
+    accessible-action-default => { SystemUi.invoke-notice(root.item.id, "default"); }
+    if root.item.has-icon : Image { x: 14px; y: root.head-top; width: 20px; height: 20px; source: root.item.icon; }
+    if !root.item.has-icon : Image { x: 16px; y: root.head-top + 2px; width: 16px; height: 16px;
+        source: @image-url("icons/material/social_notifications.svg"); colorize: root.accent; }
+    Text { x: 42px; y: root.head-top; height: 20px; width: time.x - 8px - self.x; overflow: elide; vertical-alignment: center;
+        text: root.item.app; font-size: 13px; color: root.accent; }
+    time := Text { x: parent.width - self.width - (root.floating || root.item.expandable ? 44px : 16px); y: root.head-top; height: 20px;
+        vertical-alignment: center; text: root.item.time; font-size: 12px; color: #9fb8b9; }
+    Text { x: 16px; y: root.text-top; height: root.item.title-height * 1px; width: root.text-width;
+        overflow: elide; wrap: root.item.open ? word-wrap : no-wrap; vertical-alignment: top;
+        text: root.item.title; font-size: NoticeText.title; font-weight: 600; color: white; }
+    Text { x: 16px; y: root.text-top + root.item.title-height * 1px + (root.floating ? 0px : 2px); height: root.item.body-height * 1px; width: root.text-width;
+        overflow: elide; wrap: word-wrap; vertical-alignment: top;
+        text: root.item.body; font-size: NoticeText.body; color: #c3d7d6; }
+    if root.item.has-picture : Rectangle {
+        x: parent.width - 68px; y: root.text-top + (root.floating ? 4px : 0px); width: 52px; height: 52px; border-radius: 12px; clip: true;
+        Image { width: 100%; height: 100%; image-fit: cover; source: root.item.picture; }
+    }
+    if root.item.expandable : Rectangle {
+        x: parent.width - 44px; y: 0; width: 44px; height: 44px;
+        accessible-role: button; accessible-label: root.item.open ? @tr("Show less") : @tr("Show more");
+        accessible-expandable: true; accessible-expanded: root.item.open;
+        accessible-action-default => { SystemUi.expand-notice(root.item.id); }
+        accessible-action-expand => { SystemUi.expand-notice(root.item.id); }
+        Image { y: 9px; width: 22px; height: 22px; colorize: #daeae6;
+            source: root.item.open ? @image-url("icons/material/navigation_expand_less.svg") : @image-url("icons/material/navigation_expand_more.svg"); }
+    }
+    // A finger swipes a card away. The cross of the banner is for a mouse, and this for a screen reader.
+    Rectangle {
+        x: parent.width - self.width; y: root.floating ? 0 : parent.height - self.height;
+        width: root.floating ? 44px : 24px; height: self.width;
         accessible-role: button; accessible-label: @tr("Dismiss");
-        Image { width: 19px; height: 19px; source: @image-url("icons/material/navigation_close.svg"); colorize: #daeae6; }
-        TouchArea { clicked => { SystemUi.dismiss-notice(root.item.id); } }
+        accessible-action-default => { SystemUi.dismiss-notice(root.item.id); }
+        if root.floating : Image { y: 10px; width: 19px; height: 19px; source: @image-url("icons/material/navigation_close.svg"); colorize: #daeae6; }
     }
     if !root.floating : Rectangle {
-        x: 10px; width: parent.width - 20px; y: 90px; height: 36px;
-        for label[i] in [root.item.primary,root.item.secondary] : Rectangle {
-            x: i * (self.width + 6px); y: 0px; width: (parent.width - 6px) / 2; height: parent.height;
-            if label != "" : Rectangle {
-                border-radius: 18px; background: #37565a;
-                Text { width: parent.width - 12px; text: label; overflow: elide; font-size: 14px;
-                    font-weight: 600; color: #b7ebd8; horizontal-alignment: center; }
-                TouchArea { clicked => { SystemUi.invoke-notice(root.item.id, i == 0 ? root.item.primary-key : root.item.secondary-key); } }
-            }
+        property <int> count: root.item.actions.length;
+        x: 10px; width: parent.width - 20px; y: parent.height - 46px; height: 36px;
+        for action[i] in root.item.actions : Rectangle {
+            width: (parent.width + 6px) / parent.count - 6px; x: i * (self.width + 6px); height: parent.height;
+            border-radius: 18px; background: #37565a;
+            accessible-role: button; accessible-label: action.label;
+            accessible-action-default => { SystemUi.invoke-notice(root.item.id, action.key); }
+            Text { width: parent.width - 16px; height: parent.height; text: action.label; overflow: elide; font-size: 14px; font-weight: 600;
+                color: #b7ebd8; horizontal-alignment: center; vertical-alignment: center; }
         }
     }
+}
+// The last line of a group: opens and closes it.
+export component NoticeLine inherits Rectangle {
+    in property <Notice> item;
+    property <string> label: root.item.open ? @tr("Show less") : @tr("{} more", root.item.hidden);
+    background: #233940;
+    border-top-left-radius: 7px; border-top-right-radius: 7px;
+    border-bottom-left-radius: 21px; border-bottom-right-radius: 21px;
+    accessible-role: button; accessible-label: root.item.app + ", " + root.label;
+    accessible-expandable: true; accessible-expanded: root.item.open;
+    accessible-action-default => { SystemUi.spread-notices(root.item.group); }
+    accessible-action-expand => { SystemUi.spread-notices(root.item.group); }
+    Text { x: 16px; height: parent.height; vertical-alignment: center; text: root.label; font-size: 14px; font-weight: 600; color: #b7ebd8; }
+    Image { x: parent.width - 33px; width: 22px; height: 22px; colorize: #b7ebd8;
+        source: root.item.open ? @image-url("icons/material/navigation_expand_less.svg") : @image-url("icons/material/navigation_expand_more.svg"); }
 }

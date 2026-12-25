@@ -781,9 +781,6 @@ msgstr "Очистить"
 msgid "Do not disturb"
 msgstr "Не беспокоить"
 
-msgid "Show banners"
-msgstr "Показывать баннеры"
-
 msgid "Variable"
 msgstr "Переменное"
 
@@ -1186,8 +1183,8 @@ msgstr "Сменить PIN"
 msgid "After five wrong PINs you have to wait, each time longer. A security chip does the counting, a restart does not end it."
 msgstr "После пяти неверных PIN придётся ждать, каждый раз дольше. Попытки считает чип безопасности, перезагрузка ожидание не прерывает."
 
-msgid "Banners hidden"
-msgstr "Баннеры скрыты"
+msgid "Critical only"
+msgstr "Только важные"
 
 msgid "Flashlight"
 msgstr "Фонарик"
@@ -1199,6 +1196,42 @@ msgstr "Вкл."
 msgctxt "tile"
 msgid "Off"
 msgstr "Выкл."
+
+msgid "Lock screen, do not disturb"
+msgstr "Экран блокировки, «Не беспокоить»"
+
+msgid "Only critical ones ring and show up"
+msgstr "Слышны и видны только важные"
+
+msgid "Lock screen"
+msgstr "Экран блокировки"
+
+msgid "Light up"
+msgstr "Включать экран"
+
+msgid "For a few seconds, not in a pocket"
+msgstr "На несколько секунд, но не в кармане"
+
+msgid "Application names"
+msgstr "Названия приложений"
+
+msgid "Without the text of a message"
+msgstr "Без текста сообщений"
+
+msgid "Only the number of notifications"
+msgstr "Только количество уведомлений"
+
+msgid "{} more"
+msgstr "Ещё {}"
+
+msgid "Show less"
+msgstr "Свернуть"
+
+msgid "Show more"
+msgstr "Показать полностью"
+
+msgid "Close"
+msgstr "Закрыть"
 
 msgid "Never"
 msgstr "Никогда"
@@ -1274,3 +1307,77 @@ msgstr "Первое приложение ждёт полминуты"
 
 msgid "While it runs Android takes about 800 MB of memory and some of the battery, also with the display off. Stopping it closes its applications."
 msgstr "Пока Android работает, он занимает около 800 МБ памяти и немного расходует батарею, даже с погасшим экраном. При остановке его приложения закроются."
+
+msgid "Previous track"
+msgstr "Предыдущий трек"
+
+msgid "Next track"
+msgstr "Следующий трек"
+
+msgid "Play"
+msgstr "Воспроизвести"
+
+msgid "Pause"
+msgstr "Пауза"
+msgid "{} min"
+msgstr "{} мин"
+
+msgid "{} h {} min"
+msgstr "{} ч {} мин"
+
+msgid "{} to {}%"
+msgstr "{} до {}%"
+
+msgid "{} left"
+msgstr "ещё {}"
+
+msgid "Battery almost empty"
+msgstr "Батарея почти разряжена"
+
+msgid "Battery low"
+msgstr "Низкий заряд батареи"
+
+msgid "{}% or less. Connect a charger."
+msgstr "{}% или меньше. Подключите зарядку."
+
+msgid "{}% · Plugged in"
+msgstr "{}% · Подключено"
+
+msgid "Plugged in · {}%"
+msgstr "Подключено · {}%"
+
+msgid "No internet"
+msgstr "Нет интернета"
+
+msgid "Wi-Fi connected, no internet"
+msgstr "Wi-Fi подключён, интернета нет"
+
+msgid "The password is wrong."
+msgstr "Пароль не подходит."
+
+msgid "The network does not let the phone in. The password may be wrong or the signal too weak."
+msgstr "Сеть не принимает телефон. Возможно, пароль неверный или сигнал слишком слабый."
+
+msgid "Connected, but the network gave no address. Restarting the router may help."
+msgstr "Сеть приняла телефон, но не выдала адрес. Может помочь перезапуск роутера."
+
+msgid "IP address"
+msgstr "IP-адрес"
+
+msgid "Link speed"
+msgstr "Скорость соединения"
+
+msgid "{} Mbit/s"
+msgstr "{} Мбит/с"
+
+msgid "New password"
+msgstr "Новый пароль"
+
+msgid "If it has changed on the router"
+msgstr "Если его сменили на роутере"
+
+msgid "Forget network"
+msgstr "Забыть сеть"
+
+msgid "Deletes its password from the phone"
+msgstr "Пароль будет удалён с телефона"

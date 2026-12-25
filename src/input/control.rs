@@ -285,14 +285,20 @@ impl Control {
             ["pressure", "memory"] => {
                 input.updates.pressure = Some(crate::lifecycle::Pressure::Critical)
             }
-            ["status", clock, battery] => {
+            ["status", clock, battery, signs @ ..] => {
                 let time = chrono::NaiveTime::parse_from_str(clock, "%H:%M")?;
                 let battery = battery.parse::<i32>()?;
                 ensure!(
                     (0..=100).contains(&battery),
                     "expected a percentage from 0 to 100"
                 );
-                ui.test_status(Some((time.format("%H:%M").to_string(), battery)));
+                let mut status = ui.status().clone();
+                status.clock = time.format("%H:%M").to_string();
+                status.battery = battery;
+                for sign in signs {
+                    ensure!(status.simulate(sign), "unknown sign {sign}");
+                }
+                ui.test_status(Some(status));
             }
             ["activate" | "close", raw] => {
                 let id = TaskId(raw.parse()?);
@@ -473,7 +479,10 @@ impl Control {
                 let code = code.parse::<u32>()?;
                 ensure!((1..=767).contains(&code), "invalid evdev code");
                 for state in [KeyState::Pressed, KeyState::Released] {
-                    input.forward_key((code + 8).into(), state, (us / 1000) as u32);
+                    let code = (code + 8).into();
+                    if !input.media_key(code, state) {
+                        input.forward_key(code, state, (us / 1000) as u32);
+                    }
                 }
             }
             _ => bail!("unknown command, see cheetahctl --help"),
@@ -653,8 +662,18 @@ fn describe_scene(f: &crate::layout::ShellFrame) -> serde_json::Value {
         "volume":f.layers.volume().map(bounds),"banner":f.layers.iter().find_map(|l| match l {
             crate::system::Layer::Banner(_,r) => Some(bounds(r)), _ => None
         }),
+        "notices":f.list.spots().into_iter().map(|(spot, mut r)| {
+            r.loc += f.panel.app.loc;
+            json!({"spot":format!("{spot:?}"),"bounds":bounds(r)})
+        }).collect::<Vec<_>>(),
         "power":f.layers.power().map(|(_,cells)|cells.map(bounds)),
-        "cover":f.cover.map(bounds),"pad":f.pad.map(|g|g.cells().map(bounds)),"opening":f.opening.map(|v|bounds(v.card)),
+        "cover":f.cover.map(bounds),"pad":f.pad.map(|g|g.cells().map(bounds)),
+        "media":f.media.map(|m|m.cells().map(bounds)),"media_line":f.media_line.map(|m| {
+            let px = |dp: f64| (dp * f.atlas.scale).round() as i32;
+            let (at, size) = (m.line.loc, m.line.size);
+            [f.work.loc.x + px(at.x), f.work.loc.y + px(at.y), px(size.w), px(size.h)]
+        }),
+        "opening":f.opening.map(|v|bounds(v.card)),
     })
 }
 
@@ -683,7 +702,7 @@ pub(crate) fn hit_test(
     let mut name = target.name();
     let candidate = if matches!(
         target,
-        Target::Client | Target::Layer | Target::Navigation { tap: true, .. }
+        Target::Client | Target::Layer { .. } | Target::Navigation { tap: true, .. }
     ) {
         server.input_at(pixel).and_then(|(coords,hit)| {
             if server.dismisses_popup(hit.as_ref().map(|(surface,_)|surface)) {

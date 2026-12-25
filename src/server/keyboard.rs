@@ -1,7 +1,9 @@
 //! What the policy in `osk` needs to know: text fields, focus and touches. The
 //! keyboard's program gets every activation, but its surface is part of the
 //! layout only while the policy wants it.
-use super::{Server, app_id};
+mod panel;
+
+use super::{Room, Server};
 use crate::{
     osk::{Field, Osk},
     scheduler::Reason,
@@ -32,20 +34,25 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Applications that show a keypad of their own. They say so, but the first
-/// version of the protocol has no words for it.
-const KEYPADS: [&str; 1] = ["org.gnome.Calculator"];
+/// Hints of the second version, which input-method-v2 does not know.
+const NEW_HINTS: ContentHint = ContentHint::OnScreenInputProvided
+    .union(ContentHint::NoEmoji)
+    .union(ContentHint::PreeditShown);
 
 #[derive(Default)]
 struct Pending {
     enable: Option<bool>,
     field: Field,
+    commits: u32,
+    panel: Option<panel::Panel>,
 }
 
 #[derive(Default)]
 pub(super) struct Keyboard {
     osk: Osk<WlSurface>,
     pending: HashMap<ObjectId, Pending>,
+    /// The window that makes room.
+    typing: Option<WlSurface>,
 }
 
 impl Keyboard {
@@ -67,6 +74,14 @@ impl Keyboard {
 }
 
 impl Server {
+    /// Smithay's own global has the first version, in which a client can
+    /// neither ask for the keyboard nor say that it brings one. The requests of
+    /// the second end here.
+    pub(super) fn text_fields(dh: &DisplayHandle) {
+        dh.create_global::<Self, ZwpTextInputManagerV3, _>(2, ());
+        panel::create(dh);
+    }
+
     /// The window that a surface belongs to, with its dialogs and popups.
     fn window_of(&self, surface: &WlSurface) -> WlSurface {
         let mut root = surface.clone();
@@ -122,8 +137,10 @@ impl Server {
     }
 
     pub fn toggle_keyboard(&mut self) {
-        let up = self.keyboard_up();
-        self.keyboard.osk.toggle(up);
+        // Closing is also news for the client.
+        if !self.dismiss_keyboard() {
+            self.keyboard.osk.ask();
+        }
     }
 
     /// False if there was none to close.
@@ -131,6 +148,13 @@ impl Server {
         let up = self.keyboard_up();
         if up {
             self.keyboard.osk.dismiss();
+            if let Some(field) = self
+                .active_field()
+                .and_then(|id| self.keyboard.pending.get(&id))
+                && let Some(panel) = &field.panel
+            {
+                panel.dismissed(field.commits);
+            }
         }
         up
     }
@@ -140,9 +164,54 @@ impl Server {
     }
 
     pub fn refresh_keyboard(&mut self, now: Instant) {
-        if self.keyboard.osk.refresh(now) {
+        let changed = self.keyboard.osk.refresh(now);
+        if changed {
             self.keyboard_changed();
             self.requests.request(Reason::Layout);
+        }
+        let typing = self.keyboard.osk.typing().cloned();
+        if typing != self.keyboard.typing {
+            let last = std::mem::replace(&mut self.keyboard.typing, typing.clone());
+            for (window, caret) in [(last, None), (typing, Some(0.))] {
+                if let Some(window) = window.filter(Resource::is_alive) {
+                    Room::change(&window, |room| room.caret = caret);
+                }
+            }
+            let field = self.active_field();
+            let caret = field.and_then(|id| self.keyboard.pending.get(&id)?.field.caret);
+            if let Some([_, bottom]) = caret {
+                self.follow_caret(bottom);
+            }
+            // Otherwise the work area changes, which has the same effect.
+            if !changed {
+                self.configure_windows();
+                self.requests.request(Reason::Layout);
+            }
+        }
+    }
+
+    /// A text field has the focus, but not the keyboard.
+    pub fn keyboard_offered(&self) -> bool {
+        self.keyboard.osk.offered()
+    }
+
+    pub fn hardware_keyboard(&mut self, present: bool) {
+        self.keyboard.osk.hardware(present);
+    }
+
+    /// Where the caret is in the window that makes room.
+    fn follow_caret(&mut self, bottom: f64) {
+        let Some(window) = &self.keyboard.typing else {
+            return;
+        };
+        let focus = self.seat_handle.text_input().focus();
+        let Some(origin) = focus.and_then(|s| self.frames.borrow().shown()?.origin(&s)) else {
+            return;
+        };
+        let caret = Some(origin.y + bottom);
+        if Room::of(window).caret != caret {
+            Room::change(window, |room| room.caret = caret);
+            self.requests.request(Reason::Client);
         }
     }
 
@@ -161,15 +230,14 @@ impl Server {
             return;
         };
         let enable = pending.enable.take();
-        let mut state = pending.field;
+        pending.commits = pending.commits.wrapping_add(1);
+        let state = pending.field;
         let now = Instant::now();
         if active {
-            state.quiet |= self
-                .active
-                .as_ref()
-                .and_then(app_id)
-                .is_some_and(|id| KEYPADS.contains(&id.as_str()));
             self.keyboard.osk.field(state, enable == Some(true), now);
+            if let Some([_, bottom]) = state.caret {
+                self.follow_caret(bottom);
+            }
         } else if was_active && enable == Some(false) {
             // A field that lost the seat's focus is disabled as well. That is
             // not what the user or the application chose.
@@ -194,16 +262,34 @@ impl Dispatch<ZwpTextInputV3, TextInputUserData> for Server {
         let pending = server.keyboard.pending.entry(id.clone()).or_default();
         match &mut request {
             Request::Enable | Request::Disable => {
-                *pending = Pending {
-                    enable: Some(matches!(request, Request::Enable)),
+                pending.enable = Some(matches!(request, Request::Enable));
+                pending.field = Field {
+                    outspoken: resource.version() >= 2,
                     ..Default::default()
-                }
+                };
             }
-            Request::SetContentType { hint, purpose } => {
-                // Smithay unwraps these. A client can be newer than we are.
-                if let WEnum::Unknown(bits) = *hint {
-                    *hint = WEnum::Value(ContentHint::from_bits_truncate(bits));
+            Request::ShowInputPanel => {
+                if server.active_field() == Some(id) {
+                    server.keyboard.osk.wanted(Instant::now());
                 }
+                return;
+            }
+            Request::HideInputPanel => {
+                if server.active_field() == Some(id) {
+                    server.keyboard.osk.unwanted();
+                }
+                return;
+            }
+            // Squeekboard's Enter is a key event, which every client has a use for.
+            Request::SetAvailableActions { .. } => return,
+            Request::SetContentType { hint, purpose } => {
+                let bits = match *hint {
+                    WEnum::Value(hint) => hint,
+                    WEnum::Unknown(bits) => ContentHint::from_bits_truncate(bits),
+                };
+                pending.field.quiet = bits.contains(ContentHint::OnScreenInputProvided);
+                // Smithay unwraps these. A client can be newer than we are.
+                *hint = WEnum::Value(bits.difference(NEW_HINTS));
                 if matches!(purpose, WEnum::Unknown(_)) {
                     *purpose = WEnum::Value(ContentPurpose::Normal);
                 }

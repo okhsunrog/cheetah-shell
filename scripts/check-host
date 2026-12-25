@@ -12,7 +12,7 @@ trap 'rm -rf "$scratch"' EXIT
 export PROPTEST_CASES=${PROPTEST_CASES:-4096}
 export CHEETAH_CHECK_RESTARTS=${CHEETAH_CHECK_RESTARTS:-2}
 export CHEETAH_TEST_OSK=${CHEETAH_TEST_OSK:-$(command -v squeekboard || true)}
-unset CHEETAH_COVER CHEETAH_NOTIFICATIONS CHEETAH_TRACE_FRAMES CHEETAH_UNCACHED_SCROLL
+unset CHEETAH_COVER CHEETAH_NOTIFICATIONS CHEETAH_MEDIA CHEETAH_TRACE_FRAMES CHEETAH_UNCACHED_SCROLL
 unset CHEETAH_BACK_KEY WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY SWAYSOCK
 unset CHEETAH_RESTORE_TASKS CHEETAH_SYSTEMD_RUN CHEETAH_DBUS_ACTIVATION
 # Make even an uninvolved library fail closed if it tries to auto-connect.
@@ -67,6 +67,8 @@ isolated_test service-logind cheetah-shell runtime::locker::tests::private_login
 isolated_test service-network cheetah-shell wifi::tests::private_manager_completes_activation_by_signal_without_polling
 isolated_test service-sensor cheetah-shell sensor::tests::private_accelerometer_rests_while_nobody_needs_it
 isolated_test service-bluetooth cheetah-shell bluetooth::tests::private_bluez_pairs_connects_and_asks
+isolated_test service-media cheetah-shell media::tests::players_are_followed_by_signals_and_get_their_commands
+isolated_test battery-warning cheetah-shell low_battery::tests::private_server_gets_one_notification_that_changes_and_goes
 isolated_test service-power cheetah-powerd tests::private_bus_policy_roundtrip
 isolated_test protected-output cheetah-shell render::tests::protected_output_clears_the_entire_previous_image
 if [[ -n $CHEETAH_TEST_OSK ]]; then

@@ -1,7 +1,10 @@
 //! Per-seat interaction state. The first finger chooses the owner until
 //! release or cancellation. Only client sequences accept additional fingers.
 use super::{ClientEvent, Contact, ShellEvent, Touch, TouchSlot};
-use crate::gesture::arena::{Arena, Kind};
+use crate::gesture::{
+    arena::{Arena, Kind},
+    back::Direction,
+};
 use std::time::Instant;
 
 #[derive(Default)]
@@ -16,12 +19,35 @@ enum Sequence {
         slots: Vec<TouchSlot>,
         start: [f64; 2],
     },
+    /// On a key at the edge of the display. The keyboard types at the press, so
+    /// it hears of the finger only when this is not going to be Back.
+    Key {
+        slot: TouchSlot,
+        start: [f64; 2],
+        down: u32,
+        due: Instant,
+    },
     Intercepted {
         owner: Option<TouchSlot>,
         start: [f64; 2],
         slots: Vec<TouchSlot>,
+        /// The client had the contact before and still waits for its end.
+        delivered: bool,
     },
 }
+
+/// Who gets the first finger of a contact.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Recipient {
+    Shell,
+    Client,
+    /// Neither a panel nor a locker knows Back.
+    Panel,
+    Keyboard,
+}
+
+/// Longer than a quick tap on a key, too short to feel for a slow one.
+const KEY_DELAY: std::time::Duration = std::time::Duration::from_millis(80);
 
 #[derive(Default)]
 pub struct InputRouter {
@@ -108,23 +134,55 @@ impl InputRouter {
     pub(super) fn slots(&self) -> &[TouchSlot] {
         match &self.sequence {
             Sequence::Idle => &[],
-            Sequence::Shell { slot, .. } => std::slice::from_ref(slot),
+            Sequence::Shell { slot, .. } | Sequence::Key { slot, .. } => std::slice::from_ref(slot),
             Sequence::Client { slots, .. } | Sequence::Intercepted { slots, .. } => slots,
         }
     }
 
     /// The seat has already sent wl_touch.cancel on focus loss.
     pub fn forget_client_touch(&mut self) {
-        if let Some(Contact::Navigation { tap_at }) = &mut self.contact {
+        if let Some(Contact::Navigation { tap_at, .. }) = &mut self.contact {
             *tap_at = None;
         }
         if matches!(
             self.sequence,
-            Sequence::Client { .. } | Sequence::Intercepted { .. }
+            Sequence::Client { .. } | Sequence::Key { .. } | Sequence::Intercepted { .. }
         ) {
             self.back.cancel();
             self.arena.cancel();
             self.sequence = Sequence::Idle;
+        }
+    }
+
+    /// The finger on the edge of the keyboard types after all.
+    fn press_key(&mut self) {
+        let Sequence::Key {
+            slot, start, down, ..
+        } = self.sequence
+        else {
+            return;
+        };
+        self.arena.claim(Kind::Client);
+        self.sequence = Sequence::Client {
+            slots: vec![slot],
+            start,
+        };
+        self.client_events
+            .push(ClientEvent::TouchDown(slot, start, down));
+    }
+
+    pub fn key_timeout(&self, now: Instant) -> Option<std::time::Duration> {
+        match self.sequence {
+            Sequence::Key { due, .. } => Some(due.saturating_duration_since(now)),
+            _ => None,
+        }
+    }
+
+    /// Call on every pass of the event loop: a still finger has no event.
+    pub fn poll_key(&mut self, now: Instant) {
+        if self.key_timeout(now).is_some_and(|left| left.is_zero()) {
+            self.press_key();
+            self.client_events.push(ClientEvent::TouchFrame);
         }
     }
 
@@ -142,19 +200,51 @@ impl InputRouter {
     pub(super) fn route(
         &mut self,
         sample: Touch,
-        client: bool,
-        suppress_back: bool,
+        to: Recipient,
         time: u32,
+        now: Instant,
     ) -> Dispatch {
+        if let Sequence::Key { slot, start, .. } = self.sequence {
+            match sample {
+                Touch::Motion(id, p) if id == slot => match self.back.extent.direction(start, p) {
+                    Direction::Pending => return Dispatch::Consumed,
+                    Direction::Inward => {
+                        self.arena.claim(Kind::Back);
+                        self.back.drag(start, p);
+                        self.sequence = Sequence::Intercepted {
+                            start,
+                            owner: Some(slot),
+                            slots: vec![slot],
+                            delivered: false,
+                        };
+                        return Dispatch::BackMotion;
+                    }
+                    Direction::Scroll => self.press_key(),
+                },
+                Touch::Cancel | Touch::Frame => {}
+                _ => self.press_key(),
+            }
+        }
         match sample {
             Touch::Down(slot, p) => {
                 match &mut self.sequence {
                     Sequence::Idle if self.contact.is_some() => return Dispatch::Consumed,
-                    Sequence::Idle if !client => {
+                    Sequence::Idle if to == Recipient::Keyboard && self.back.extent.at_edge(p) => {
+                        self.arena = Arena::for_client(p, false, self.back.extent);
+                        self.sequence = Sequence::Key {
+                            slot,
+                            start: p,
+                            down: time,
+                            due: now + KEY_DELAY,
+                        };
+                        return Dispatch::Consumed;
+                    }
+                    Sequence::Idle if to == Recipient::Shell => {
                         self.sequence = Sequence::Shell { slot, down: time };
                         return Dispatch::Down(p);
                     }
                     Sequence::Idle => {
+                        let suppress_back = to != Recipient::Client;
                         self.arena = Arena::for_client(p, suppress_back, self.back.extent);
                         self.sequence = Sequence::Client {
                             slots: vec![slot],
@@ -194,6 +284,7 @@ impl InputRouter {
                             start: *start,
                             owner: Some(slot),
                             slots: std::mem::take(slots),
+                            delivered: true,
                         };
                         self.client_events.push(ClientEvent::CaptureBack);
                         return Dispatch::BackMotion;
@@ -209,17 +300,27 @@ impl InputRouter {
                     self.sequence = Sequence::Idle;
                     return Dispatch::Up(slot, down);
                 }
-                Sequence::Intercepted { slots, owner, .. } => {
+                Sequence::Intercepted {
+                    slots,
+                    owner,
+                    delivered,
+                    ..
+                } => {
                     let finish = *owner == Some(slot);
                     if finish {
                         *owner = None;
-                        if self.back.armed() {
-                            self.client_events.push(ClientEvent::TouchBack(time));
+                        let armed = self.back.armed();
+                        if armed {
                             self.arena.complete(Kind::Back);
                         } else {
-                            self.client_events.push(ClientEvent::TouchCancel);
                             self.arena.cancel();
                         }
+                        self.client_events.extend(match (armed, *delivered) {
+                            (true, true) => Some(ClientEvent::TouchBack(time)),
+                            (true, false) => Some(ClientEvent::Back(time)),
+                            (false, true) => Some(ClientEvent::TouchCancel),
+                            (false, false) => None,
+                        });
                     }
                     slots.retain(|s| *s != slot);
                     if slots.is_empty() {
@@ -279,10 +380,25 @@ mod tests {
         for x in [0.01, 0.99] {
             let mut router = InputRouter::default();
             let a = Some(0).into();
-            router.route(Touch::Down(a, [x, 0.5]), true, false, 1);
-            router.route(Touch::Motion(a, [0.5, 0.5]), false, false, 2);
-            router.route(Touch::Motion(a, [0.6, 0.5]), false, false, 3);
-            router.route(Touch::Up(a), false, false, 4);
+            router.route(
+                Touch::Down(a, [x, 0.5]),
+                Recipient::Client,
+                1,
+                Instant::now(),
+            );
+            router.route(
+                Touch::Motion(a, [0.5, 0.5]),
+                Recipient::Shell,
+                2,
+                Instant::now(),
+            );
+            router.route(
+                Touch::Motion(a, [0.6, 0.5]),
+                Recipient::Shell,
+                3,
+                Instant::now(),
+            );
+            router.route(Touch::Up(a), Recipient::Shell, 4, Instant::now());
             assert!(matches!(
                 router.client_events.as_slice(),
                 [
@@ -299,12 +415,27 @@ mod tests {
         let mut router = InputRouter::default();
         let a = Some(0).into();
         let b = Some(1).into();
-        router.route(Touch::Down(a, [0.01, 0.5]), true, false, 1);
-        router.route(Touch::Down(b, [0.9, 0.5]), false, false, 2);
-        router.route(Touch::Up(b), false, false, 3);
+        router.route(
+            Touch::Down(a, [0.01, 0.5]),
+            Recipient::Client,
+            1,
+            Instant::now(),
+        );
+        router.route(
+            Touch::Down(b, [0.9, 0.5]),
+            Recipient::Shell,
+            2,
+            Instant::now(),
+        );
+        router.route(Touch::Up(b), Recipient::Shell, 3, Instant::now());
         router.client_events.clear();
-        router.route(Touch::Motion(a, [0.5, 0.5]), false, false, 4);
-        router.route(Touch::Up(a), false, false, 5);
+        router.route(
+            Touch::Motion(a, [0.5, 0.5]),
+            Recipient::Shell,
+            4,
+            Instant::now(),
+        );
+        router.route(Touch::Up(a), Recipient::Shell, 5, Instant::now());
         assert!(matches!(
             router.client_events.as_slice(),
             [
@@ -320,11 +451,21 @@ mod tests {
         let a = Some(0).into();
         let b = Some(1).into();
         assert!(matches!(
-            router.route(Touch::Down(a, [0.5, 0.]), false, false, 1),
+            router.route(
+                Touch::Down(a, [0.5, 0.]),
+                Recipient::Shell,
+                1,
+                Instant::now()
+            ),
             Dispatch::Down(_)
         ));
-        router.route(Touch::Down(b, [0.5, 0.5]), true, false, 2);
-        router.route(Touch::Up(b), false, false, 3);
+        router.route(
+            Touch::Down(b, [0.5, 0.5]),
+            Recipient::Client,
+            2,
+            Instant::now(),
+        );
+        router.route(Touch::Up(b), Recipient::Shell, 3, Instant::now());
         assert_eq!(router.slots(), &[a]);
         assert!(router.client_events.is_empty());
     }
@@ -334,12 +475,27 @@ mod tests {
         let mut router = InputRouter::default();
         let a = Some(0).into();
         let b = Some(1).into();
-        router.route(Touch::Down(a, [0.01, 0.5]), true, false, 1);
-        router.route(Touch::Down(b, [0.5, 0.5]), false, false, 2);
+        router.route(
+            Touch::Down(a, [0.01, 0.5]),
+            Recipient::Client,
+            1,
+            Instant::now(),
+        );
+        router.route(
+            Touch::Down(b, [0.5, 0.5]),
+            Recipient::Shell,
+            2,
+            Instant::now(),
+        );
         router.client_events.clear();
         router.forget_client_touch();
-        router.route(Touch::Motion(a, [0.5, 0.5]), false, false, 3);
-        router.route(Touch::Up(b), false, false, 4);
+        router.route(
+            Touch::Motion(a, [0.5, 0.5]),
+            Recipient::Shell,
+            3,
+            Instant::now(),
+        );
+        router.route(Touch::Up(b), Recipient::Shell, 4, Instant::now());
         assert!(!router.touching());
         assert!(router.client_events.is_empty());
     }

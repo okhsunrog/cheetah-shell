@@ -48,8 +48,10 @@ pub struct Compositor {
     shell: ShellState,
     session: session::Session,
     notices: notifications::Hub,
+    media: crate::media::Media,
     sleep: sleep::ManualSleep,
     idle_sleep: sleep::IdleSleep,
+    low_battery: crate::low_battery::LowBattery,
     idle: crate::idle::Idle,
     /// The display may go dark by itself.
     resting: bool,
@@ -279,11 +281,16 @@ impl Compositor {
         bar.bar
             .global::<shell_ui::Preferences>()
             .set_wake_screen(wake_screen);
-        let notices = notifications::Hub::new(
-            &handle,
-            &services,
-            native || (!playground && std::env::var_os("CHEETAH_NOTIFICATIONS").is_some()),
-        )?;
+        let own_notices = native
+            || ((!playground || test_mode) && std::env::var_os("CHEETAH_NOTIFICATIONS").is_some());
+        let notices = notifications::Hub::new(&handle, &services, own_notices)?;
+        let low_battery = crate::low_battery::LowBattery::new(&services, own_notices);
+        // Another session leaves the players of its computer alone.
+        let media = if native || std::env::var_os("CHEETAH_MEDIA").is_some() {
+            crate::media::Media::start(&handle, &services)?
+        } else {
+            Default::default()
+        };
         #[cfg(feature = "phone")]
         let feedback = native
             .then(|| haptics::Haptics::connect(&services))
@@ -303,8 +310,10 @@ impl Compositor {
             shell,
             session,
             notices,
+            media,
             sleep: Default::default(),
             idle_sleep: Default::default(),
+            low_battery,
             idle: Default::default(),
             resting: Self::rests(native),
             accelerometer,

@@ -177,7 +177,7 @@ pub enum Intent {
 const NEW_WINDOW: &str = "new-window";
 
 pub const SETTINGS_ID: &str = "org.cheetah.Settings";
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct App {
     pub name: String,
     russian_name: Option<String>,
@@ -192,7 +192,7 @@ pub struct App {
     new_window: Option<Method>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 enum Method {
     Settings,
     Exec(Exec),
@@ -226,7 +226,7 @@ impl Method {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Exec {
     program: String,
     args: Vec<String>,
@@ -318,6 +318,11 @@ impl App {
         } else {
             2
         })
+    }
+
+    /// Where their entries are, also those that do not exist yet.
+    pub fn directories() -> impl Iterator<Item = PathBuf> {
+        desktop::default_paths()
     }
 
     pub fn installed() -> Vec<Self> {

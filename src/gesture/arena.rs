@@ -20,10 +20,11 @@ pub enum Kind {
     Cover,
     Banner,
     Keyboard,
+    Seek,
 }
 
 impl Kind {
-    const ALL: [Self; 17] = [
+    const ALL: [Self; 18] = [
         Self::Tap,
         Self::Client,
         Self::Back,
@@ -41,6 +42,7 @@ impl Kind {
         Self::Cover,
         Self::Banner,
         Self::Keyboard,
+        Self::Seek,
     ];
     fn bit(self) -> u32 {
         1 << (self as u8)
@@ -64,6 +66,7 @@ impl Kind {
             Self::Cover => "cover",
             Self::Banner => "banner",
             Self::Keyboard => "keyboard",
+            Self::Seek => "seek",
         }
     }
 }

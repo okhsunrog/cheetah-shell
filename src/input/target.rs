@@ -2,6 +2,7 @@
 //! Both pointer and touch use this priority order. A stale hit must not fall
 //! through to an application underneath the old surface.
 use super::ShellState;
+use std::time::Instant;
 
 pub(super) enum CardBinding {
     Automatic,
@@ -17,15 +18,25 @@ pub(super) enum Target {
     },
     Cover,
     Pad(crate::pin::Key),
+    /// A button of the player on the cover.
+    Media(crate::media::Press),
     Banner(crate::system::Banner, bool),
     DismissOpening,
     SideBar,
     HomeEdge {
         shade: bool,
         position: f64,
+        /// The button of the on-screen keyboard under the finger.
+        keys: Option<crate::osk::Request>,
     },
     Light,
-    Shade(f64, crate::notifications::Revision),
+    /// The line of the player on the shade, and whose it is.
+    Seek(u64),
+    Shade(f64),
+    Notices(
+        Option<crate::notifications::list::Spot>,
+        crate::notifications::Revision,
+    ),
     Card {
         hit: Option<crate::recents::CardHit>,
         modal: bool,
@@ -38,9 +49,12 @@ pub(super) enum Target {
     SettingsEdge,
     Settings,
     Client,
-    Layer,
+    Layer {
+        keyboard: bool,
+    },
     Navigation {
         tap: bool,
+        keys: Option<crate::osk::Request>,
         binding: CardBinding,
     },
 }
@@ -55,19 +69,23 @@ impl Target {
             Self::Audio { mute: false } => "volume",
             Self::Cover => "cover",
             Self::Pad(_) => "pin-key",
+            Self::Media(_) => "media-key",
             Self::Banner(..) => "banner",
             Self::DismissOpening => "dismiss-opening",
             Self::SideBar => "side-bar",
             Self::HomeEdge { .. } => "home-edge",
             Self::Light => "brightness",
-            Self::Shade(..) => "shade",
+            Self::Seek(_) => "media-line",
+            Self::Shade(_) => "shade",
+            Self::Notices(..) => "notices",
             Self::Card { modal: true, .. } => "card-menu",
             Self::Card { .. } => "card",
             Self::Launcher { .. } => "launcher",
             Self::SettingsEdge => "settings-edge",
             Self::Settings => "settings",
             Self::Client => "client",
-            Self::Layer => "layer",
+            Self::Layer { keyboard: true } => "keyboard",
+            Self::Layer { .. } => "layer",
             Self::Navigation { tap: true, .. } => "navigation-tap",
             Self::Navigation { .. } => "navigation",
         }
@@ -79,7 +97,10 @@ impl ShellState {
         let key = frame.and_then(|f| f.pad.as_ref()?.hit(f.pixel(p)));
         match key.filter(|_| self.pin.open()) {
             Some(key) => Target::Pad(key),
-            None => Target::Cover,
+            None => match self.media_hit(p, frame) {
+                Some(press) => Target::Media(press),
+                None => Target::Cover,
+            },
         }
     }
 
@@ -115,6 +136,9 @@ impl ShellState {
             || (frame.is_none() && self.wm.lift.in_overview());
         let home = displayed.view() == Some(View::Home);
         let bottom = p[1] >= self.handle_top;
+        let keys = frame.filter(|_| bottom).and_then(|f| f.keys_hit(p));
+        // No window shows in the strip under the keyboard.
+        let strip = bottom && frame.is_some_and(|f| f.keys.is_some_and(|k| k.strip.is_some()));
         let light = || {
             self.hit_light(p, frame)
                 && frame.is_none_or(|f| {
@@ -122,8 +146,29 @@ impl ShellState {
                         && (f.shade_position >= 0.99) == (self.shade.position >= 0.99)
                 })
         };
-        let shade_target =
-            || Target::Shade(shade, frame.map_or(self.notices.revision, |f| f.notices));
+        let line = || {
+            let media = frame.map_or(Some(self.media), |f| f.media_line)?;
+            let point = (p[0] * self.light.width, p[1] * self.height_dp);
+            (self.media.shown
+                && self.media.can.seek
+                && media.turn == self.media.turn
+                && self.shade.position >= 0.99
+                && media.line.contains(point))
+            .then_some(media.turn)
+        };
+        let shade_target = || {
+            let (x, y) = self.list.point(p);
+            if shade < 0.99 || !self.list.contains(x, y) {
+                return Target::Shade(shade);
+            }
+            match frame {
+                Some(f) => Target::Notices(f.list.hit(x, y), f.notices),
+                None => {
+                    let shown = self.list.sample(i32::MAX, Instant::now());
+                    Target::Notices(shown.hit(x, y), self.notices.revision)
+                }
+            }
+        };
         let navigation = || {
             let card = frame.and_then(|f| f.card_at(p));
             let index = card.and_then(|id| self.wm.index(id));
@@ -131,7 +176,8 @@ impl ShellState {
                 return Target::Blocked;
             }
             Target::Navigation {
-                tap: self.over_app_in(p, shown) && !self.on_handle(p),
+                tap: self.over_app_in(p, shown) && !self.on_handle(p) && !strip,
+                keys,
                 binding: if frame.is_some() && overview {
                     CardBinding::Displayed(index)
                 } else {
@@ -186,9 +232,10 @@ impl ShellState {
                         return Target::HomeEdge {
                             shade: shade > 0.,
                             position: if shade > 0. { shade } else { drawer },
+                            keys,
                         };
                     }
-                    if self.on_handle(p) {
+                    if self.on_handle(p) || strip {
                         return navigation();
                     }
                 }
@@ -204,6 +251,8 @@ impl ShellState {
                     if shade > 0. {
                         return if light() {
                             Target::Light
+                        } else if let Some(turn) = line() {
+                            Target::Seek(turn)
                         } else {
                             shade_target()
                         };
@@ -213,9 +262,9 @@ impl ShellState {
                 Plane::UpperLayers => {
                     if live.accepts_layers()
                         && let (Some(shown), Some(frame)) = (shown, frame)
-                        && shown.upper_layer_hit(frame.pixel(p))
+                        && let Some(keyboard) = shown.upper_layer_at(frame.pixel(p))
                     {
-                        return Target::Layer;
+                        return Target::Layer { keyboard };
                     }
                 }
                 Plane::Drawer => {

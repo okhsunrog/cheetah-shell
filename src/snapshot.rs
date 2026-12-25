@@ -4,7 +4,7 @@ pub mod inspect;
 mod visibility;
 use crate::{
     panel::{Panel, Rect},
-    server::{Dialogs, edge_to_edge, window_geometry, window_stack},
+    server::{Dialogs, Room, window_geometry, window_stack},
     state::ShellState,
 };
 use smithay::{
@@ -154,6 +154,26 @@ impl Placement {
             clip,
         }
     }
+
+    /// A window above the keyboard. One that is taller than its place keeps
+    /// its size and moves up until the caret shows.
+    fn typing(
+        card: Rect,
+        available: Size<i32, Physical>,
+        clip: Size<i32, Logical>,
+        caret: f64,
+    ) -> Self {
+        const MARGIN: f64 = 12.;
+        let scale = f64::from(available.w) / f64::from(clip.w);
+        let height = (scale * f64::from(clip.h)).round() as i32;
+        let height = height.min(available.h).max(card.size.h);
+        let mut placement = Self::fit(card, 1., (available.w, height).into(), clip);
+        let scale = placement.coords.scale;
+        let below = (caret + MARGIN) * scale - f64::from(card.size.h);
+        let up = below.clamp(0., f64::from(height - card.size.h));
+        placement.coords.origin.y -= up.round() as i32;
+        placement
+    }
 }
 
 pub struct Window<S = WlSurface> {
@@ -188,6 +208,8 @@ impl<S> Window<S> {
 pub struct LayerTree<S> {
     plane: Layer,
     keyboard: KeyboardInteractivity,
+    /// The on-screen keyboard.
+    types: bool,
     pub coords: Coordinates,
     pub nodes: Vec<Node<S>>,
     trees: Vec<S>,
@@ -294,17 +316,25 @@ impl<S: PartialEq> SceneSnapshot<S> {
     }
 
     pub fn upper_layer_hit(&self, point: PixelPoint) -> bool {
-        matches!(self.access, Access::Desktop(_)) && self.layer_at(point).is_some()
+        self.upper_layer_at(point).is_some()
     }
 
-    fn layer_at(&self, point: PixelPoint) -> Option<(Coordinates, &Node<S>)> {
+    /// Whether the panel under a finger is the on-screen keyboard.
+    pub fn upper_layer_at(&self, point: PixelPoint) -> Option<bool> {
+        matches!(self.access, Access::Desktop(_))
+            .then(|| self.layer_at(point))
+            .flatten()
+            .map(|(layer, _)| layer.types)
+    }
+
+    fn layer_at(&self, point: PixelPoint) -> Option<(&LayerTree<S>, &Node<S>)> {
         self.above.iter().find_map(|layer| {
             let local = layer.coords.local(point);
             layer
                 .nodes
                 .iter()
                 .find(|node| node.accepts(local))
-                .map(|hit| (layer.coords, hit))
+                .map(|hit| (layer, hit))
         })
     }
 
@@ -316,8 +346,8 @@ impl<S: PartialEq> SceneSnapshot<S> {
     ) -> Option<(Coordinates, Option<&Node<S>>)> {
         match (&self.access, locked) {
             (Access::Desktop(_), false) => {
-                if let Some((coords, node)) = self.layer_at(point) {
-                    return Some((coords, Some(node)));
+                if let Some((layer, node)) = self.layer_at(point) {
+                    return Some((layer.coords, Some(node)));
                 }
             }
             (Access::Lock(_), true) => {}
@@ -531,6 +561,7 @@ impl SceneSnapshot {
                 stack.push(LayerTree {
                     plane,
                     keyboard: layer.keyboard,
+                    types: layer.types,
                     coords,
                     nodes,
                     trees,
@@ -548,9 +579,13 @@ impl SceneSnapshot {
                 continue;
             }
             let card = placement.bounds;
-            let edge_to_edge = edge_to_edge(root);
+            let room = Room::of(root);
+            let edge_to_edge = room.edge_to_edge;
             let available = panel.client_area(edge_to_edge).size;
-            let placement = Placement::fit(card, layout.card_scale, available, bounds.size);
+            let mut placement = Placement::fit(card, layout.card_scale, available, bounds.size);
+            if let Some(caret) = room.caret {
+                placement = Placement::typing(card, available, bounds.size, caret);
+            }
             let mut trees = Vec::new();
             let mut nodes = Vec::new();
             let mut modal = None;

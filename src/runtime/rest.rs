@@ -10,15 +10,16 @@ impl Compositor {
     }
 
     fn display_limit(&self) -> Option<Duration> {
-        if !self.resting || self.shell.dark() {
+        if !self.resting {
             return None;
         }
-        idle::limit(self.output.screen.timeout, self.shell.at_cover())
+        self.shell.display_limit(self.output.screen.timeout)
     }
 
     /// Something other than a touch says that the display is needed.
     fn display_needed(&mut self) -> bool {
-        self.shell.router.activity
+        std::mem::take(&mut self.shell.noticed)
+            || self.shell.router.activity
             || self.shell.router.held()
             || self.server.display_inhibited()
             || self.sleep.waiting()
@@ -54,6 +55,7 @@ impl Compositor {
         let wanted = self.output.native
             && minutes > 0
             && self.shell.dark()
+            && !self.shell.plugged
             && self.sleep.idle()
             && self.shutdown.busy().is_none();
         self.idle_sleep.step(

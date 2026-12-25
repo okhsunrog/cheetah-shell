@@ -2,11 +2,15 @@
 //! only a hint for navigation and presentation, never a process identity.
 use super::{App, AppKey};
 use crate::launcher::SETTINGS_ID;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
+/// The keys stay valid for the session, also when the list of installed
+/// applications changes: a new one goes to the end, and a removed one keeps
+/// its place for the windows and cards it still has.
 #[derive(Default)]
 pub struct Catalog {
     entries: Box<[App]>,
+    removed: HashSet<AppKey>,
     exact: HashMap<String, AppKey>,
     aliases: HashMap<String, Option<AppKey>>,
 }
@@ -23,12 +27,44 @@ impl Catalog {
     }
 
     pub(crate) fn new(apps: Vec<App>) -> Self {
+        Self::build(apps, HashSet::new())
+    }
+
+    fn build(apps: Vec<App>, removed: HashSet<AppKey>) -> Self {
         let mut catalog = Self::default();
         for (index, app) in apps.iter().enumerate() {
-            catalog.insert(AppKey(index), &app.id, app.startup_class.as_deref());
+            let key = AppKey(index);
+            if !removed.contains(&key) {
+                catalog.insert(key, &app.id, app.startup_class.as_deref());
+            }
         }
         catalog.entries = apps.into_boxed_slice();
+        catalog.removed = removed;
         catalog
+    }
+
+    /// The next catalog, unless `installed` is what this one has.
+    pub fn replaced(&self, installed: Vec<App>) -> Option<Self> {
+        let mut entries = self.entries.to_vec();
+        let mut removed: HashSet<_> = (0..entries.len()).map(AppKey).collect();
+        for app in installed {
+            match self.entries.iter().position(|old| old.id == app.id) {
+                Some(index) => {
+                    removed.remove(&AppKey(index));
+                    entries[index] = app;
+                }
+                None => entries.push(app),
+            }
+        }
+        (removed != self.removed || entries != *self.entries).then(|| Self::build(entries, removed))
+    }
+
+    pub fn installed(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.entries.len()).filter(|&i| self.has(AppKey(i)))
+    }
+
+    pub fn has(&self, key: AppKey) -> bool {
+        !self.removed.contains(&key)
     }
 
     fn insert(&mut self, key: AppKey, id: &str, class: Option<&str>) {
@@ -62,7 +98,12 @@ impl Catalog {
     }
 
     pub fn resolve(&self, reported: &str) -> Option<AppKey> {
-        let name = reported.strip_suffix(".desktop").unwrap_or(reported);
+        // The file name, or an ID that ends like one: org.telegram.desktop.
+        self.find(reported)
+            .or_else(|| self.find(reported.strip_suffix(".desktop")?))
+    }
+
+    fn find(&self, name: &str) -> Option<AppKey> {
         if name.is_empty() || name.eq_ignore_ascii_case(SETTINGS_ID) || name.contains('/') {
             return None;
         }
@@ -84,6 +125,7 @@ impl Catalog {
             .enumerate()
             .filter(move |(_, app)| app.package.as_deref() == Some(name))
             .map(|(index, _)| AppKey(index))
+            .filter(|&key| self.has(key))
     }
 }
 
@@ -105,6 +147,41 @@ mod tests {
         for invalid in [SETTINGS_ID, "", "/org.example.Mail", "Mail", "org.example"] {
             assert_eq!(c.resolve(invalid), None);
         }
+    }
+
+    #[test]
+    fn a_change_of_the_installed_applications_keeps_every_key() {
+        let app = |id| App::android(id, id);
+        let ids = |c: &Catalog| c.installed().map(|i| c[i].id.clone()).collect::<Vec<_>>();
+        let first = Catalog::new(vec![app("a"), app("b"), app("c")]);
+        assert!(first.replaced(vec![app("c"), app("a"), app("b")]).is_none());
+        let next = first.replaced(vec![app("d"), app("c"), app("a")]).unwrap();
+        assert_eq!(ids(&next), ["a", "c", "d"]);
+        assert_eq!(next.resolve("c"), Some(AppKey(2)));
+        // A window of the removed one is still named.
+        assert_eq!(next[1].id, "b");
+        assert_eq!(next.resolve("b"), None);
+        assert_eq!(next.package("b").next(), None);
+        let mut renamed = app("b");
+        renamed.name = "B".into();
+        let back = next
+            .replaced(vec![app("a"), renamed, app("c"), app("d")])
+            .unwrap();
+        assert_eq!(back.resolve("b"), Some(AppKey(1)));
+        assert_eq!((back[1].name.as_str(), back.len()), ("B", 4));
+        assert!(back.replaced(vec![app("a")]).unwrap().has(AppKey(0)));
+    }
+
+    #[test]
+    fn an_id_may_end_like_a_file_name() {
+        let mut c = Catalog::default();
+        c.insert(AppKey(1), "org.telegram.desktop", None);
+        c.insert(AppKey(2), "org.example.Mail", None);
+        for name in ["org.telegram.desktop", "org.telegram.desktop.desktop"] {
+            assert_eq!(c.resolve(name), Some(AppKey(1)));
+        }
+        assert_eq!(c.resolve("org.example.Mail.desktop"), Some(AppKey(2)));
+        assert_eq!(c.resolve("org.telegram"), None);
     }
 
     #[test]

@@ -265,6 +265,11 @@ impl Applications {
         }
     }
 
+    pub fn set_catalog(&mut self, catalog: Rc<Catalog>) {
+        self.catalog = catalog;
+        self.dirty = true;
+    }
+
     pub fn history_changed(&mut self) {
         self.dirty = true;
     }
@@ -650,7 +655,9 @@ impl Applications {
                 );
             }
         }
-        saved.retain(|entry| self.confirmed_task(wm, entry.app).is_none());
+        saved.retain(|entry| {
+            self.catalog.has(entry.app) && self.confirmed_task(wm, entry.app).is_none()
+        });
         saved.truncate(history::LIMIT);
         let deck = wm.set_reopen(&saved);
         self.runs.retain(|r| r.keep(&self.windows, opening, now));

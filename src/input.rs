@@ -2,6 +2,7 @@
 //! Convert device events at the boundary, arbitrate, then apply effects.
 use crate::focus::KeyboardTarget;
 use crate::gesture::arena::{Arena, Kind};
+use crate::notifications::list::Spot;
 use crate::scheduler::Reason;
 use crate::state::ShellState;
 use smithay::backend::input::{ButtonState, KeyState, Keycode, TouchSlot};
@@ -70,7 +71,8 @@ impl Light {
     }
 }
 enum Contact {
-    Cover([f64; 2]),
+    /// And the button of the player that it began on. A swipe may begin there.
+    Cover([f64; 2], Option<crate::media::Press>),
     /// A key of the PIN has done its work when it was pressed.
     Pad,
     Power(Option<crate::power_menu::Choice>),
@@ -82,6 +84,7 @@ enum Contact {
     HomeEdge {
         start: [f64; 2],
         shade: bool,
+        keys: Option<crate::osk::Request>,
     },
     Card {
         hit: Option<crate::recents::CardHit>,
@@ -96,6 +99,8 @@ enum Contact {
     SideBar([f64; 2]),
     Navigation {
         tap_at: Option<[f64; 2]>,
+        /// The button of the on-screen keyboard under the finger.
+        keys: Option<crate::osk::Request>,
     },
     Client,
     Launcher {
@@ -108,7 +113,20 @@ enum Contact {
     Shade {
         start: [f64; 2],
         open: bool,
+    },
+    /// The list of notifications on the open shade.
+    Notices {
+        start: [f64; 2],
+        spot: Option<Spot>,
+        /// Of the list on the display.
         revision: crate::notifications::Revision,
+        /// Whether the list scrolls with a finger that goes up, or down.
+        reach: (bool, bool),
+    },
+    /// On the line of the player.
+    Seek {
+        start: [f64; 2],
+        turn: u64,
     },
 }
 /// Locations are normalized to the whole, unrotated output, as in libinput.
@@ -132,8 +150,8 @@ mod release;
 mod target;
 use target::Target;
 mod router;
-use router::Dispatch;
 pub use router::InputRouter;
+use router::{Dispatch, Recipient};
 
 impl ShellState {
     /// Map a fraction of the panel, as libinput reports a contact, to a
@@ -174,6 +192,27 @@ impl ShellState {
             self.cancel(now);
         }
         self.cards = Default::default();
+    }
+    /// The card of the player comes, goes or gets another player, and what is
+    /// below it on the shade moves. A tap must not reach something else.
+    pub fn media_changed(&mut self, now: Instant) {
+        let stale = match self.router.contact {
+            Some(Contact::Shade { .. }) => self.gesture().accepts(Kind::Tap),
+            Some(Contact::Seek { .. }) => true,
+            _ => false,
+        };
+        if stale {
+            self.cancel(now);
+        }
+    }
+    /// The button of the player on the displayed cover.
+    fn media_hit(
+        &self,
+        p: [f64; 2],
+        frame: Option<&crate::layout::ShellFrame>,
+    ) -> Option<crate::media::Press> {
+        let press = frame?.media.as_ref()?.hit(frame?.pixel(p))?;
+        self.media.accepts(press).then_some(press)
     }
     fn system_hit(
         &self,
@@ -275,6 +314,43 @@ impl ShellState {
             && !self.drawer.engaged()
             && hit.iter().all(|v| (0. ..=1.).contains(v))
     }
+    /// How far a finger takes the banner along, in dp.
+    pub fn banner_pull(&self) -> [f64; 2] {
+        let Some(Contact::Banner(_, false, start)) = &self.router.contact else {
+            return [0., 0.];
+        };
+        let p = self.router.pointer;
+        let dx = (p[0] - start[0]) * self.light.width;
+        let dy = (p[1] - start[1]) * self.height_dp;
+        if dx.abs() > dy.abs() {
+            [dx, 0.]
+        } else {
+            // Down opens the shade. The banner only says that it has understood.
+            [0., dy.min(24.)]
+        }
+    }
+    /// Follows a finger on the list once it is clear what the finger does.
+    fn move_notices(&mut self, p: [f64; 2], now: Instant) {
+        let at = self.list.point(p);
+        match self.router.arena.winner() {
+            Some(Kind::Page) => self.list.drag(at.1, now),
+            Some(Kind::Dismiss) => {
+                if let Some(Contact::Notices {
+                    spot: Some(spot), ..
+                }) = &self.router.contact
+                {
+                    self.list.swipe(spot, at.0, now);
+                }
+            }
+            Some(Kind::Shade) => {
+                if !self.shade.held() {
+                    self.shade.begin(p[1], now);
+                }
+                self.shade.motion(p[1]);
+            }
+            _ => {}
+        }
+    }
     fn on_handle(&self, p: [f64; 2]) -> bool {
         p[1] >= self.handle_top && (self.handle_x[0]..=self.handle_x[1]).contains(&p[0])
     }
@@ -323,6 +399,7 @@ impl ShellState {
             target,
             Target::Audio { .. }
                 | Target::Cover
+                | Target::Media(_)
                 | Target::Pad(_)
                 | Target::Banner(..)
                 | Target::Power(_)
@@ -342,7 +419,9 @@ impl ShellState {
                 }
                 Contact::Audio(mute)
             }
-            Target::Cover => Contact::Cover(p),
+            Target::Cover => Contact::Cover(p, None),
+            Target::Media(press) => Contact::Cover(p, Some(press)),
+            Target::Seek(turn) => Contact::Seek { start: p, turn },
             Target::Pad(key) => {
                 self.press_pad(key);
                 Contact::Pad
@@ -350,7 +429,11 @@ impl ShellState {
             Target::Power(row) => Contact::Power(row),
             Target::Banner(banner, close) => Contact::Banner(banner, close, p),
             Target::SideBar => Contact::SideBar(p),
-            Target::HomeEdge { shade, position } => {
+            Target::HomeEdge {
+                shade,
+                position,
+                keys,
+            } => {
                 self.router.client_events.push(ClientEvent::Leave);
                 let sheet = if shade {
                     &mut self.shade
@@ -359,7 +442,11 @@ impl ShellState {
                 };
                 sheet.position = position;
                 sheet.begin(p[1], now);
-                Contact::HomeEdge { start: p, shade }
+                Contact::HomeEdge {
+                    start: p,
+                    shade,
+                    keys,
+                }
             }
             Target::Light => {
                 self.light.slide(p[0]);
@@ -368,14 +455,24 @@ impl ShellState {
                     preview: self.shade.position >= 0.99,
                 }
             }
-            Target::Shade(position, revision) => {
+            Target::Notices(spot, revision) => {
+                self.router.client_events.push(ClientEvent::Leave);
+                // A finger that stops the list means nothing else.
+                let spot = spot.filter(|_| !self.list.stop());
+                Contact::Notices {
+                    start: p,
+                    spot,
+                    revision,
+                    reach: self.list.reach(),
+                }
+            }
+            Target::Shade(position) => {
                 self.shade.position = position;
                 self.router.client_events.push(ClientEvent::Leave);
                 self.shade.begin(p[1], now);
                 Contact::Shade {
                     start: p,
                     open: position >= 0.99,
-                    revision,
                 }
             }
             Target::Card { hit, modal, index } => {
@@ -410,14 +507,14 @@ impl ShellState {
                     .push(ShellEvent::SettingsTouch(p, TouchPhase::Started, now));
                 Contact::Settings
             }
-            Target::Client | Target::Layer => {
+            Target::Client | Target::Layer { .. } => {
                 self.router.client_events.extend([
                     ClientEvent::Motion(p),
                     ClientEvent::Button(ButtonState::Pressed),
                 ]);
                 Contact::Client
             }
-            Target::Navigation { tap, binding } => {
+            Target::Navigation { tap, keys, binding } => {
                 self.router.client_events.push(ClientEvent::Leave);
                 self.wm.lift.down(p[0], p[1], self.height_dp, now);
                 if let target::CardBinding::Displayed(index) = binding {
@@ -425,6 +522,7 @@ impl ShellState {
                 }
                 Contact::Navigation {
                     tap_at: tap.then_some(p),
+                    keys,
                 }
             }
         };
@@ -449,7 +547,7 @@ impl ShellState {
                 .observe(contact, p, self.router.back.extent);
         }
         match self.router.contact {
-            Some(Contact::Cover(start)) => {
+            Some(Contact::Cover(start, _)) => {
                 if !self.pin.open() {
                     self.pull = ((start[1] - p[1]) * self.height_dp).clamp(0., 150.);
                 }
@@ -460,7 +558,8 @@ impl ShellState {
                 }
                 return;
             }
-            Some(Contact::Banner(..) | Contact::Power(_) | Contact::Pad) => return,
+            Some(Contact::Power(_) | Contact::Pad) => return,
+            Some(Contact::Banner(..)) => {}
             Some(Contact::Light { .. }) => {
                 self.light.slide(p[0]);
             }
@@ -469,7 +568,7 @@ impl ShellState {
             {
                 return;
             }
-            Some(Contact::HomeEdge { start, shade }) => {
+            Some(Contact::HomeEdge { start, shade, .. }) => {
                 let sheet = if shade {
                     &mut self.shade
                 } else {
@@ -505,6 +604,18 @@ impl ShellState {
             Some(Contact::Shade { .. }) => {
                 self.shade.motion(p[1]);
             }
+            Some(Contact::Seek { start, .. }) => match self.router.arena.winner() {
+                Some(Kind::Seek) => {
+                    self.media.held = Some(self.media.part(p[0] * self.light.width));
+                }
+                Some(Kind::Shade) => {
+                    self.shade.begin(start[1], now);
+                    self.shade.motion(p[1]);
+                    self.router.contact = Some(Contact::Shade { start, open: true });
+                }
+                _ => {}
+            },
+            Some(Contact::Notices { .. }) => self.move_notices(p, now),
             Some(Contact::Launcher { start, .. })
                 if self.router.arena.winner() == Some(Kind::Shade) =>
             {
@@ -512,11 +623,7 @@ impl ShellState {
                 self.router.client_events.push(ClientEvent::Leave);
                 self.shade.begin(start[1], now);
                 self.shade.motion(p[1]);
-                self.router.contact = Some(Contact::Shade {
-                    start,
-                    open: false,
-                    revision: self.notices.revision,
-                });
+                self.router.contact = Some(Contact::Shade { start, open: false });
             }
             Some(Contact::Launcher { .. }) => {
                 if self.router.arena.winner() == Some(Kind::Drawer) {
@@ -576,12 +683,18 @@ impl ShellState {
         match finish.motion {
             Motion::None => {}
             Motion::ResetCover => self.pull = 0.,
+            Motion::LeaveLine => self.media.held = None,
             Motion::CancelDeck => self.wm.lift.cancel(now),
             Motion::FinishDeck => self.wm.finish_deck(now),
             Motion::CancelDrawer => self.drawer.cancel(now),
             Motion::FinishDrawer(y) => self.drawer.end(y, now),
             Motion::CancelShade => self.shade.cancel(now),
             Motion::FinishShade(y) => self.shade.end(y, now),
+            Motion::CancelNotices => {
+                self.list.cancel(now);
+                self.shade.cancel(now);
+            }
+            Motion::FinishNotices => self.list.release(now),
         }
         let p = self.router.pointer;
         match finish.action {
@@ -589,6 +702,7 @@ impl ShellState {
             Action::Uncover => self.uncover(),
             Action::LeavePad => self.pin.close(),
             Action::ReleaseKey => self.pin.release(),
+            Action::Media(order) => self.media_orders.push(order),
             Action::Volume { mute } => {
                 if mute {
                     self.router.events.push(ShellEvent::Mute);
@@ -604,9 +718,11 @@ impl ShellState {
             }
             Action::LeaveOverview => self.wm.lift.go_home(now),
             Action::ClearSelection => self.cards.selected = None,
+            Action::Keyboard(request) => self.keyboard_request = Some(request),
             Action::ClosePowerMenu => self.close_power_menu(),
             Action::CloseShade => self.shade.close(now),
             Action::OpenShade => self.shade.open(now),
+            Action::ToggleNotices(spot) => self.list.toggle(&spot),
             Action::Shell(event) => self.router.events.push(event),
             Action::SettingsTap(start, down) => self.router.events.extend([
                 ShellEvent::SettingsTouch(start, TouchPhase::Started, down),
@@ -720,12 +836,14 @@ impl ShellState {
             }
             _ => Target::Blocked,
         };
-        let protected = self.lock.held() || matches!(target, Target::Layer);
-        let client = protected || matches!(target, Target::Client);
-        match self
-            .router
-            .route(sample, client, protected, (us / 1000) as u32)
-        {
+        let to = match target {
+            _ if self.lock.held() => Recipient::Panel,
+            Target::Layer { keyboard: true } => Recipient::Keyboard,
+            Target::Layer { keyboard: false } => Recipient::Panel,
+            Target::Client => Recipient::Client,
+            _ => Recipient::Shell,
+        };
+        match self.router.route(sample, to, (us / 1000) as u32, now) {
             Dispatch::Down(p) => {
                 self.router.pointer = p;
                 self.begin_contact(target, p, now);

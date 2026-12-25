@@ -1,7 +1,10 @@
 //! Wayland geometry, mapping identity and transient relationships.
 //! Navigation remains in WindowManager.
 use super::Server;
-use crate::wm::{WindowId, WindowManager};
+use crate::{
+    panel::{Panel, Rect},
+    wm::{WindowId, WindowManager},
+};
 use smithay::{
     desktop::utils::bbox_from_surface_tree,
     reexports::wayland_server::protocol::wl_surface::WlSurface,
@@ -11,7 +14,7 @@ use smithay::{
         shell::xdg::{SurfaceCachedState, XdgToplevelSurfaceData},
     },
 };
-use std::collections::HashMap;
+use std::{cell::Cell, collections::HashMap};
 #[derive(Default)]
 pub(super) struct Windows {
     ids: HashMap<WlSurface, WindowId>,
@@ -57,15 +60,41 @@ pub fn app_id(s: &WlSurface) -> Option<String> {
             .clone()
     })
 }
-#[derive(Default)]
-pub(super) struct EdgeToEdge(pub std::cell::Cell<bool>);
+/// How a window shares the output with the shell.
+#[derive(Clone, Copy, Default)]
+pub struct Room {
+    pub edge_to_edge: bool,
+    /// The bottom of the caret in the window, if it is typed into.
+    pub caret: Option<f64>,
+}
+impl Room {
+    pub fn of(surface: &WlSurface) -> Self {
+        with_states(surface, |state| {
+            state
+                .data_map
+                .get::<Cell<Self>>()
+                .map(Cell::get)
+                .unwrap_or_default()
+        })
+    }
+    pub(super) fn change(surface: &WlSurface, change: impl FnOnce(&mut Self)) {
+        with_states(surface, |state| {
+            let cell = state.data_map.get_or_insert(Cell::<Self>::default);
+            let mut room = cell.get();
+            change(&mut room);
+            cell.set(room);
+        });
+    }
+    pub fn area(self, panel: &Panel) -> Rect {
+        if self.caret.is_some() {
+            panel.typing_area(self.edge_to_edge)
+        } else {
+            panel.client_area(self.edge_to_edge)
+        }
+    }
+}
 pub fn edge_to_edge(surface: &WlSurface) -> bool {
-    smithay::wayland::compositor::with_states(surface, |state| {
-        state
-            .data_map
-            .get::<EdgeToEdge>()
-            .is_some_and(|flag| flag.0.get())
-    })
+    Room::of(surface).edge_to_edge
 }
 pub fn window_geometry(surface: &WlSurface) -> Rectangle<i32, Logical> {
     let bbox = bbox_from_surface_tree(surface, (0, 0));
@@ -136,6 +165,10 @@ pub fn window_stack(
 impl Server {
     pub fn topology_revision(&self) -> u64 {
         self.windows.revision
+    }
+
+    pub(super) fn window_root<'a>(&'a self, surface: &'a WlSurface) -> &'a WlSurface {
+        self.windows.root(surface)
     }
 
     pub fn dialogs(&self) -> &Dialogs {

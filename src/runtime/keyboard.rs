@@ -1,9 +1,12 @@
 //! The process of the on-screen keyboard. It shows itself when a text field
 //! activates it, and only its bus interface can ask for it without one.
+mod layouts;
+
 use super::{Compositor, helpers::Helper};
-use crate::osk::Request;
+use crate::{osk::Request, scheduler::Reason};
 use std::{
     ffi::OsString,
+    sync::mpsc::Receiver,
     time::{Duration, Instant},
 };
 
@@ -22,6 +25,8 @@ pub(super) struct Keyboard {
     /// When the shell began to miss it, until it has asked over the bus.
     missing: Option<Instant>,
     asked: bool,
+    /// Whether there is a second layout, once dconf has said so.
+    layouts: Option<Receiver<bool>>,
 }
 
 impl Keyboard {
@@ -40,6 +45,7 @@ impl Keyboard {
             delay: RETRY,
             missing: None,
             asked: false,
+            layouts: None,
         })
     }
 
@@ -103,18 +109,38 @@ async fn set_visible() -> zbus::Result<()> {
 impl Compositor {
     pub(super) fn sync_keyboard(&mut self) {
         let now = Instant::now();
+        let mut turn = false;
         match self.shell.keyboard_request.take() {
             Some(Request::Toggle) => self.server.toggle_keyboard(),
             Some(Request::Dismiss) => {
                 self.server.dismiss_keyboard();
             }
+            Some(Request::Turn) => turn = true,
             None => {}
         }
+        self.server
+            .hardware_keyboard(self.shell.hardware_keyboards > 0);
         self.server.refresh_keyboard(now);
-        self.shell.keyboard_up = self.server.keyboard_up();
+        let up = self.server.keyboard_up();
+        let running = self.keyboard.as_ref().is_some_and(|k| k.running.is_some());
+        let offered = running && self.server.keyboard_offered();
+        let opened = up && !self.shell.keyboard_up;
+        if (self.shell.keyboard_up, self.shell.keyboard_offered) != (up, offered) {
+            (self.shell.keyboard_up, self.shell.keyboard_offered) = (up, offered);
+            self.scheduler.request(Reason::Shell);
+        }
         let Some(keyboard) = &mut self.keyboard else {
             return;
         };
+        if opened || turn {
+            keyboard.layouts = Some(self.services.request(move |_| layouts::another(turn)));
+        }
+        if let Some(several) = keyboard.layouts.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            keyboard.layouts = None;
+            if std::mem::replace(&mut self.shell.keyboard_layouts, several) != several {
+                self.scheduler.request(Reason::Shell);
+            }
+        }
         if keyboard.due(now) {
             keyboard.retry = None;
             match self.server.spawn_keyboard(&keyboard.program, &self.socket) {
@@ -150,6 +176,7 @@ mod tests {
             delay: RETRY,
             missing: None,
             asked: false,
+            layouts: None,
         }
     }
 

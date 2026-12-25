@@ -37,7 +37,7 @@ use smithay::{
         viewporter::ViewporterState,
     },
 };
-pub use windows::{Dialogs, app_id, edge_to_edge, window_geometry, window_stack};
+pub use windows::{Dialogs, Room, app_id, edge_to_edge, window_geometry, window_stack};
 pub struct Server {
     pub output: Option<smithay::output::Output>,
     stack: layers::Stack,
@@ -93,7 +93,7 @@ impl Server {
             dh,
             Role::keyboard,
         );
-        smithay::wayland::text_input::TextInputManagerState::new::<Self>(dh);
+        Self::text_fields(dh);
         smithay::wayland::cursor_shape::CursorShapeManagerState::new::<Self>(dh);
         smithay::wayland::single_pixel_buffer::SinglePixelBufferState::new::<Self>(dh);
         smithay::wayland::idle_inhibit::IdleInhibitManagerState::new::<Self>(dh);

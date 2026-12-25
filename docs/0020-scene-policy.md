@@ -45,7 +45,8 @@ or black. Losing the lock owner never restores desktop input.
 | Accepted Wayland contact and Back recipient | [Seat](../src/server/seat.rs) | Wayland event delivery and revocation |
 | Displayed geometry, grant and layer order | [Presentation](../src/presentation.rs) publishes [SceneSnapshot](../src/snapshot.rs) | Press selection, accessibility, inspection and frame comparisons |
 | Buffer lifetime and completion | [Output](../src/transaction.rs) | Native backend and presentation |
-| Notification identities, commands and expiry | [Inbox](../src/notifications.rs) | Slint receives a versioned list and sends action keys |
+| Notification identities, commands and expiry | [Inbox](../src/notifications.rs) | The list on the shade, the banner and the cover. Taps come back with a revision and an action key |
+| Places of the cards, scroll and swipe | [List](../src/notifications/list.rs) | Frame sampling, press selection and accessibility |
 
 The seat records what was actually delivered. A proposed client press can
 instead dismiss a popup. The distinction matters when the finger later

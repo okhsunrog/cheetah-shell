@@ -9,7 +9,47 @@ use wayland_protocols_misc::zwp_input_method_v2::client::{
     zwp_input_method_manager_v2 as methods, zwp_input_method_v2 as method,
 };
 
+#[allow(
+    dead_code,
+    non_camel_case_types,
+    non_upper_case_globals,
+    unused_imports,
+    unused_unsafe,
+    unused_variables,
+    clippy::all
+)]
+mod denial {
+    use wayland_client;
+    use wayland_protocols::wp::text_input::zv3::client::*;
+    pub mod __interfaces {
+        use wayland_client::backend as wayland_backend;
+        use wayland_protocols::wp::text_input::zv3::client::__interfaces::*;
+        wayland_scanner::generate_interfaces!("src/server/keyboard/denial-text-input-panel-v1.xml");
+    }
+    use self::__interfaces::*;
+    wayland_scanner::generate_client_code!("src/server/keyboard/denial-text-input-panel-v1.xml");
+}
+use denial::{
+    denial_text_input_panel_manager_v1::DenialTextInputPanelManagerV1,
+    denial_text_input_panel_v1::{self as panel, DenialTextInputPanelV1},
+};
+
 pub(super) type Fields = manager::ZwpTextInputManagerV3;
+pub(super) type Panels = DenialTextInputPanelManagerV1;
+delegate_noop!(Client: ignore DenialTextInputPanelManagerV1);
+impl Dispatch<DenialTextInputPanelV1, ()> for Client {
+    fn event(
+        s: &mut Self,
+        _: &DenialTextInputPanelV1,
+        event: panel::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let panel::Event::Dismissed { serial } = event;
+        s.dismissals.push(serial);
+    }
+}
 pub(super) type Methods = methods::ZwpInputMethodManagerV2;
 delegate_noop!(Client: ignore manager::ZwpTextInputManagerV3);
 delegate_noop!(Client: ignore field::ZwpTextInputV3);
@@ -28,6 +68,11 @@ struct Typist {
 
 impl Typist {
     fn new() -> Self {
+        Self::speaking(1)
+    }
+
+    /// The version of text-input-v3 that the application knows.
+    fn speaking(version: usize) -> Self {
         let mut f = Fixture::with_role(Role::Keyboard);
         f.map_fullscreen();
         let q = f.queue.handle();
@@ -37,12 +82,7 @@ impl Typist {
             .as_ref()
             .unwrap()
             .get_input_method(&seat, &q, ());
-        let field = f
-            .client
-            .fields
-            .as_ref()
-            .unwrap()
-            .get_text_input(&seat, &q, ());
+        let field = f.client.fields.as_ref().unwrap()[version - 1].get_text_input(&seat, &q, ());
         let keyboard = f.panel_client(
             layer_shell::Layer::Top,
             layer::Anchor::Left | layer::Anchor::Right | layer::Anchor::Bottom,
@@ -72,9 +112,10 @@ impl Typist {
         self.f.server.refresh_keyboard(Instant::now());
         let mut panel = self.f.server.panel.unwrap();
         self.f.server.layout_layers(&mut panel);
-        let reserved = panel.output_size.h - panel.layer_zone.size.h;
         let placed = self.f.server.placed_layers().len() == 1;
-        assert_eq!(reserved, if placed { 840 } else { 0 });
+        // With 34 logical pixels for the handle, which cover the last one.
+        assert_eq!(panel.keyboard, if placed { 956 } else { 0 });
+        assert_eq!(panel.layer_zone.size, panel.output_size);
         assert_eq!(self.f.server.keyboard_up(), placed);
         placed
     }
@@ -226,4 +267,106 @@ fn a_hint_from_the_future_is_ignored() {
     t.field.commit();
     t.f.sync();
     assert!(t.placed());
+}
+
+#[test]
+fn a_client_of_the_second_version_asks_for_the_keyboard_and_gives_it_back() {
+    let mut t = Typist::speaking(2);
+    t.enable();
+    t.field.show_input_panel();
+    t.f.sync();
+    assert!(!t.placed());
+    t.drag(&[MIDDLE]);
+    t.field.set_available_actions(vec![1, 0, 0, 0]);
+    t.field.commit();
+    t.f.sync();
+    std::thread::sleep(Duration::from_millis(160));
+    assert!(!t.placed());
+    t.field.show_input_panel();
+    t.f.sync();
+    assert!(t.placed());
+    t.field.hide_input_panel();
+    t.f.sync();
+    assert!(!t.placed());
+}
+
+#[test]
+fn an_application_with_a_keypad_opens_the_keyboard_only_by_request() {
+    let mut t = Typist::speaking(2);
+    t.drag(&[MIDDLE]);
+    t.field.enable();
+    t.field.set_content_type(
+        field::ContentHint::OnScreenInputProvided,
+        field::ContentPurpose::Normal,
+    );
+    t.field.commit();
+    t.field.show_input_panel();
+    t.f.sync();
+    assert!(!t.placed());
+    t.f.server.toggle_keyboard();
+    assert!(t.placed());
+}
+
+#[test]
+fn a_client_hears_when_the_user_closes_its_keyboard() {
+    for version in [1, 2] {
+        let mut t = Typist::speaking(version);
+        let q = t.f.queue.handle();
+        t.f.client
+            .panels
+            .as_ref()
+            .unwrap()
+            .get_panel(&t.field, &q, ());
+        t.drag(&[MIDDLE]);
+        t.enable();
+        t.field.set_surrounding_text("a".into(), 1, 1);
+        t.field.commit();
+        t.f.sync();
+        assert!(t.placed());
+        assert!(!t.back());
+        t.f.sync();
+        // After two commits.
+        assert_eq!(t.f.client.dismissals, [2]);
+        assert!(!t.placed());
+        t.back();
+        assert_eq!(t.f.client.dismissals.len(), 1);
+    }
+}
+
+#[test]
+fn the_window_makes_room_and_gets_it_back() {
+    let mut t = Typist::new();
+    let tall = t.f.client.size.1;
+    let resize = |t: &mut Typist| {
+        t.f.server.refresh_keyboard(Instant::now());
+        let mut panel = t.f.server.panel.unwrap();
+        t.f.server.layout_layers(&mut panel);
+        t.f.server.configure_work_area(&panel);
+        t.f.sync();
+        t.f.client.size.1
+    };
+    t.drag(&[MIDDLE]);
+    t.enable();
+    assert_eq!(resize(&mut t), tall - 273);
+    t.f.server.dismiss_keyboard();
+    assert_eq!(resize(&mut t), tall);
+    // Nothing on the screen types into it.
+    t.f.input.shade.open(t.f.start);
+    t.focus_plan();
+    t.f.server.toggle_keyboard();
+    assert_eq!(resize(&mut t), tall);
+}
+
+#[test]
+fn in_landscape_no_key_is_under_the_status() {
+    let mut t = Typist::new();
+    for rotation in [Rotation::Right, Rotation::Left] {
+        let mut panel = Panel::new((3120, 1440).into(), rotation, true);
+        let app = f64::from(panel.app.size.w) / panel.pixels_per_logical;
+        assert!(app < 860.);
+        t.f.server.layout_layers(&mut panel);
+        t.f.sync();
+        let (_, width, _) = *t.f.client.layer_configures.last().unwrap();
+        assert!((f64::from(width) - app).abs() < 1.);
+    }
 }

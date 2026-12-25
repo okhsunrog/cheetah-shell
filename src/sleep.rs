@@ -4,6 +4,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub const CHARGER: &str = "/sys/class/power_supply/max77759-charger";
 const PANEL: &str = "/sys/bus/platform/devices/1c240000.display-controller/panel_asleep";
 
 fn value(path: &str, expected: &str) -> bool {

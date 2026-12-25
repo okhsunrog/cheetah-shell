@@ -1,0 +1,126 @@
+import {Theme} from "../look/theme.slint";
+export enum MediaKey { previous, toggle, next }
+// The player that src/media.rs has chosen.
+export struct MediaView {
+    shown: bool, playing: bool, title: string, artist: string, app: string,
+    icon: image, has-icon: bool, art: image, has-art: bool,
+    previous: bool, toggle: bool, next: bool,
+}
+// Its line. Without a length there is none.
+export struct MediaProgress { part: float, position: string, length: string, held: bool, seek: bool }
+// The card on the wake cover, in dp of the page.
+export struct MediaPlace { left: float, top: float, width: float, height: float, key: float }
+export global MediaUi {
+    in property <MediaView> view;
+    in property <MediaProgress> progress;
+    in property <MediaPlace> cover;
+    callback press(MediaKey);
+}
+component Key inherits Rectangle {
+    in property <image> glyph;
+    in property <string> label;
+    in property <bool> available: true;
+    in property <bool> main;
+    in property <length> size: 24px;
+    in property <MediaKey> key;
+    accessible-role: button; accessible-label: root.label;
+    accessible-action-default => { MediaUi.press(root.key); }
+    if root.main : Rectangle {
+        width: min(parent.width, 44px); height: self.width; border-radius: self.width / 2;
+        background: Theme.primary-container;
+    }
+    Image {
+        width: root.size; height: root.size; source: root.glyph;
+        colorize: root.main ? Theme.on-primary-container : Theme.on-surface;
+        opacity: root.available ? 1 : 0.35;
+    }
+    TouchArea { enabled: root.available; clicked => { MediaUi.press(root.key); } }
+}
+component Previous inherits Key {
+    key: previous; available: MediaUi.view.previous; label: @tr("Previous track");
+    glyph: @image-url("icons/material/av_skip_previous.svg");
+}
+component Next inherits Key {
+    key: next; available: MediaUi.view.next; label: @tr("Next track");
+    glyph: @image-url("icons/material/av_skip_next.svg");
+}
+component Toggle inherits Key {
+    key: toggle; available: MediaUi.view.toggle; main: true;
+    label: MediaUi.view.playing ? @tr("Pause") : @tr("Play");
+    glyph: MediaUi.view.playing ? @image-url("icons/material/av_pause.svg") : @image-url("icons/material/av_play_arrow.svg");
+}
+// The picture of the track, or the icon of the application.
+component Cover inherits Rectangle {
+    // The clip only knows the radius that is set here.
+    border-radius: 12px; background: #ffffff14; clip: true;
+    if MediaUi.view.has-art : Image { width: parent.width; height: parent.height; source: MediaUi.view.art; image-fit: cover; }
+    if !MediaUi.view.has-art && MediaUi.view.has-icon : Image { width: parent.width * 0.7; height: self.width; source: MediaUi.view.icon; }
+    if !MediaUi.view.has-art && !MediaUi.view.has-icon : Image { width: parent.width * 0.5; height: self.width;
+        source: @image-url("icons/material/image_music_note.svg"); colorize: #b7ebd8; }
+}
+component Line inherits Rectangle {
+    private property <MediaProgress> progress: MediaUi.progress;
+    private property <length> done: self.width * clamp(root.progress.part, 0, 1);
+    Rectangle { height: 4px; border-radius: 2px; background: #ffffff33; }
+    Rectangle { x: 0; width: root.done; height: 4px; border-radius: 2px; background: Theme.primary-container; }
+    if root.progress.seek : Rectangle {
+        x: root.done - self.width / 2; width: root.progress.held ? 18px : 12px; height: self.width; border-radius: self.width / 2;
+        background: Theme.primary-container;
+    }
+}
+export component MediaCard inherits Rectangle {
+    // One row, for a low page and for the wake cover.
+    in property <bool> strip;
+    // The cover has no line. The buttons are where src/media.rs looks for the finger.
+    in property <bool> cover;
+    in property <length> key: 44px;
+    private property <MediaView> view: MediaUi.view;
+    private property <bool> lined: !root.cover && MediaUi.progress.length != "";
+    private property <length> art: root.strip ? root.height - 16px : 60px;
+    private property <length> text-x: root.strip ? root.art + 18px : 84px;
+    private property <length> text-width: root.width - root.text-x - (root.strip ? 3 * root.key + 8px : 72px);
+    private property <string> place: MediaUi.progress.held ? MediaUi.progress.position + " / " + MediaUi.progress.length : root.view.artist;
+    // Where a finger takes the line. The compositor follows it.
+    out property <length> line-x: root.strip ? root.text-x : 62px;
+    out property <length> line-y: root.strip ? root.height - 22px : 74px;
+    out property <length> line-width: root.strip ? root.text-width : root.width - 124px;
+    out property <length> line-height: root.strip ? 22px : 40px;
+    background: root.cover ? #102b30bc : Theme.surface-container;
+    border-radius: root.strip ? 19px : 21px;
+    height: root.strip ? 56px : 118px;
+    accessible-role: groupbox; accessible-label: root.view.title;
+    Cover { x: root.strip ? 8px : 12px; y: self.x; width: root.art; height: root.art; }
+    if root.strip : Text {
+        x: root.text-x; y: root.lined ? 4px : root.height / 2 - 20px; width: root.text-width; height: 20px; vertical-alignment: center;
+        text: root.view.title; overflow: elide; color: white; font-size: 14px; font-weight: 600;
+    }
+    if root.strip : Text {
+        x: root.text-x; y: root.lined ? 21px : root.height / 2 + 1px; width: root.text-width; height: 17px; vertical-alignment: center;
+        text: root.place == "" ? root.view.app : root.place; overflow: elide; color: Theme.on-surface-variant; font-size: 12px;
+    }
+    if !root.strip : Text {
+        x: root.text-x; y: 11px; width: root.text-width; height: 17px; vertical-alignment: center;
+        text: root.view.app; overflow: elide; color: #acebd6; font-size: 12px;
+    }
+    if !root.strip : Text {
+        x: root.text-x; y: 29px; width: root.text-width; height: 22px; vertical-alignment: center;
+        text: root.view.title; overflow: elide; color: white; font-size: 16px; font-weight: 600;
+    }
+    if !root.strip : Text {
+        x: root.text-x; y: 52px; width: root.text-width; height: 19px; vertical-alignment: center;
+        text: root.place; overflow: elide; color: Theme.on-surface-variant; font-size: 14px;
+    }
+    Previous {
+        x: root.strip ? root.width - 3 * root.key : 8px; y: root.strip ? 0px : 74px;
+        width: root.strip ? root.key : 48px; height: root.strip ? root.height : 40px;
+    }
+    Toggle {
+        x: root.strip ? root.width - 2 * root.key : root.width - 64px; y: root.strip ? 0px : 14px;
+        width: root.strip ? root.key : 56px; height: root.strip ? root.height : 56px;
+    }
+    Next {
+        x: root.strip ? root.width - root.key : root.width - 56px; y: root.strip ? 0px : 74px;
+        width: root.strip ? root.key : 48px; height: root.strip ? root.height : 40px;
+    }
+    if root.lined : Line { x: root.line-x; y: root.line-y; width: root.line-width; height: root.line-height; }
+}

@@ -30,6 +30,9 @@ pub struct Field {
     pub terminal: bool,
     /// The application brings its own keys, as a calculator does.
     pub quiet: bool,
+    /// The client says in words when it wants the keyboard, so its silence means
+    /// that it does not.
+    pub outspoken: bool,
     /// Top and bottom of the caret in the surface that has the focus, if known.
     pub caret: Option<[f64; 2]>,
 }
@@ -39,6 +42,8 @@ pub struct Field {
 pub enum Request {
     Toggle,
     Dismiss,
+    /// Go on to the next layout.
+    Turn,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -73,6 +78,8 @@ pub struct Osk<K> {
     /// When a field that had the focus before the tap has kept it, and whether
     /// it said that the tap was for it.
     trial: Option<(Instant, bool)>,
+    /// There are real keys to type on.
+    hardware: bool,
     shown: bool,
 }
 
@@ -85,6 +92,7 @@ impl<K> Default for Osk<K> {
             gap: None,
             tap: None,
             trial: None,
+            hardware: false,
             shown: false,
         }
     }
@@ -94,6 +102,21 @@ impl<K: Eq + Hash + Clone> Osk<K> {
     /// The decision as of the last `refresh`.
     pub fn shown(&self) -> bool {
         self.shown
+    }
+
+    /// The window under the keyboard.
+    pub fn typing(&self) -> Option<&K> {
+        self.root.as_ref().filter(|_| self.shown)
+    }
+
+    /// There is a field, but no keyboard for it.
+    pub fn offered(&self) -> bool {
+        self.field.is_some() && !self.shown
+    }
+
+    /// Without one the windows are as before it was attached.
+    pub fn hardware(&mut self, present: bool) {
+        self.hardware = present;
     }
 
     /// Nobody will activate the keyboard for this window.
@@ -169,7 +192,7 @@ impl<K: Eq + Hash + Clone> Osk<K> {
             }
             return;
         }
-        if window == Some(Window::Asked) {
+        if window == Some(Window::Asked) && !self.hardware {
             self.windows.insert(root.clone(), Window::Open);
         } else if window.is_none() && enabled && field.terminal {
             self.open("new terminal");
@@ -189,6 +212,34 @@ impl<K: Eq + Hash + Clone> Osk<K> {
         }
     }
 
+    /// The client asks for the keyboard for the field it has. Qt does that for
+    /// every field that gets the focus, so it still takes a tap.
+    pub fn wanted(&mut self, now: Instant) {
+        if self.field.is_none_or(|f| f.quiet) || !self.tapped() {
+            return;
+        }
+        match self
+            .tap
+            .as_mut()
+            .map(|tap| (tap.released, &mut tap.answered))
+        {
+            Some((None, answered)) => *answered = true,
+            Some((Some(at), _)) if now.saturating_duration_since(at) <= ANSWER => self.open("tap"),
+            _ => {}
+        }
+    }
+
+    /// The client has no more use for the keyboard.
+    pub fn unwanted(&mut self) {
+        if let Some(window) = self.root.as_ref().and_then(|k| self.windows.get_mut(k))
+            && *window == Window::Open
+        {
+            *window = Window::Closed;
+        }
+        self.tap = None;
+        self.trial = None;
+    }
+
     /// The client gave up its field, or left it for the next one.
     pub fn no_field(&mut self, now: Instant) {
         self.field = None;
@@ -196,14 +247,11 @@ impl<K: Eq + Hash + Clone> Osk<K> {
         self.gap = Some((now + GAP, true));
     }
 
-    /// Open or close at the wish of the user. `up` is what is on the screen: the
-    /// keyboard's process may still have to draw one that is meant to be there.
-    pub fn toggle(&mut self, up: bool) {
-        if up {
-            self.dismiss();
-        } else if let Some(root) = &self.root {
+    /// The user wants it, whatever the client says.
+    pub fn ask(&mut self) {
+        if let Some(root) = &self.root {
             let window = match self.field {
-                Some(field) if !field.quiet => Window::Open,
+                Some(field) if !field.quiet && !self.hardware => Window::Open,
                 _ => Window::Asked,
             };
             tracing::info!(why = "request", "on-screen keyboard opened");
@@ -239,7 +287,7 @@ impl<K: Eq + Hash + Clone> Osk<K> {
             }
         }
         let shown = match self.root.as_ref().and_then(|k| self.windows.get(k)) {
-            Some(Window::Open) => self.field.is_some() || self.gap.is_some(),
+            Some(Window::Open) => !self.hardware && (self.field.is_some() || self.gap.is_some()),
             Some(Window::Asked) => true,
             Some(Window::Closed) | None => false,
         };
@@ -276,7 +324,7 @@ impl<K: Eq + Hash + Clone> Osk<K> {
         self.tapped()
             && self
                 .field
-                .filter(|f| !f.quiet)
+                .filter(|f| !f.quiet && !f.outspoken)
                 .zip(self.tap.as_ref())
                 .is_some_and(|(field, tap)| {
                     field.caret.is_none_or(|[top, bottom]| {

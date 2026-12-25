@@ -226,6 +226,11 @@ impl Controller {
         }
         let selected = state.get_selected();
         let current = rows.into_iter().find(|row| row.index == selected.index);
+        if current.is_none() && section == Section::App {
+            // It has just been removed.
+            ui.bar.global::<Preferences>().set_section(Section::Apps);
+            return true;
+        }
         if let Some(current) = current.filter(|current| *current != selected) {
             state.set_selected(current);
             return true;
