@@ -474,6 +474,14 @@ impl Control {
                 let steps = if *direction == "up" { 1 } else { -1 };
                 input.router.events.push(super::ShellEvent::Volume(steps));
             }
+            [
+                "volume",
+                direction @ ("up" | "down"),
+                op @ ("press" | "release"),
+            ] => {
+                let step = if *direction == "up" { 1 } else { -1 };
+                input.volume_key(step, *op == "press", wall);
+            }
             ["power", op @ ("press" | "release")] => input.power_key(*op == "press", wall),
             ["key", code] => {
                 let code = code.parse::<u32>()?;

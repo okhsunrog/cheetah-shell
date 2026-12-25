@@ -49,6 +49,7 @@ pub struct Compositor {
     session: session::Session,
     notices: notifications::Hub,
     media: crate::media::Media,
+    screenshots: crate::screenshot::Screenshots,
     sleep: sleep::ManualSleep,
     idle_sleep: sleep::IdleSleep,
     low_battery: crate::low_battery::LowBattery,
@@ -285,6 +286,7 @@ impl Compositor {
             || ((!playground || test_mode) && std::env::var_os("CHEETAH_NOTIFICATIONS").is_some());
         let notices = notifications::Hub::new(&handle, &services, own_notices)?;
         let low_battery = crate::low_battery::LowBattery::new(&services, own_notices);
+        let screenshots = crate::screenshot::Screenshots::new(&services, own_notices);
         // Another session leaves the players of its computer alone.
         let media = if native || std::env::var_os("CHEETAH_MEDIA").is_some() {
             crate::media::Media::start(&handle, &services)?
@@ -311,6 +313,7 @@ impl Compositor {
             session,
             notices,
             media,
+            screenshots,
             sleep: Default::default(),
             idle_sleep: Default::default(),
             low_battery,

@@ -191,6 +191,7 @@ pub enum Action {
     Close,
     Bluetooth(crate::bluetooth::Command),
     Media(crate::media::Command),
+    Show(crate::screenshot::Open),
 }
 slint::include_modules!();
 
@@ -726,6 +727,17 @@ impl ShellUi {
         }
         let tiles = self.tiles(&suggestions);
         self.bar.set_suggestions(tiles);
+    }
+    /// What a notification about a screenshot says.
+    pub fn screenshot_words(&self) -> crate::screenshot::Words {
+        let bar = &self.bar;
+        crate::screenshot::Words {
+            app: bar.get_shot_app().into(),
+            saved: bar.get_shot_saved().into(),
+            failed: bar.get_shot_failed().into(),
+            open: bar.get_shot_open().into(),
+            delete: bar.get_shot_delete().into(),
+        }
     }
     /// The next search starts empty.
     pub fn leave_drawer(&mut self) {

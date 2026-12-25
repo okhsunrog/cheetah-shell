@@ -3,7 +3,7 @@ use super::Session;
 use crate::{
     launcher::Intent,
     services::{Services, preferences::Edit},
-    shell_ui::{Action, CardAction, LaunchNotice, Preferences, ShellUi},
+    shell_ui::{Action, AppTile, CardAction, LaunchNotice, Preferences, ShellUi},
     state::ShellState,
     wifi::Request,
     wm::TaskId,
@@ -70,6 +70,29 @@ impl Session {
         None
     }
 
+    /// The tile of an application that starts grows over the screen.
+    fn show_opening(
+        &mut self,
+        ui: &ShellUi,
+        input: &mut ShellState,
+        tile: AppTile,
+        origin: crate::launcher::Origin,
+        run: crate::lifecycle::RunId,
+        grant: Option<smithay::wayland::xdg_activation::XdgActivationToken>,
+    ) {
+        self.burst.hold(super::launch::STARTING);
+        input.opening = Some(crate::launcher::Opening::new(
+            origin,
+            run,
+            grant,
+            ui.atlas,
+            input.drawer.position,
+            ui.atlas.raised(&input.wm.lift, input.drawer.position),
+        ));
+        ui.bar.set_launch_tile(tile);
+        ui.bar.set_launch_notice(LaunchNotice::None);
+    }
+
     /// Only a row of the open, idle menu can arm a request. The runtime
     /// still decides whether this session may carry it out.
     pub(super) fn choose_power(&mut self, input: &ShellState, choice: crate::power_menu::Choice) {
@@ -118,6 +141,7 @@ impl Session {
                         | Action::Page(_)
                         | Action::Close
                         | Action::Media(_)
+                        | Action::Notification(_)
                         | Action::Expand
                         | Action::Card(_, CardAction::Menu | CardAction::Close)
                         | Action::Launch(..)
@@ -200,6 +224,7 @@ impl Session {
                                     let run = input.apps.start(
                                         key,
                                         intent,
+                                        None,
                                         services,
                                         socket,
                                         token.as_str(),
@@ -207,18 +232,22 @@ impl Session {
                                     (run, Some(token))
                                 }
                             };
-                        self.burst.hold(super::launch::STARTING);
-                        input.opening = Some(crate::launcher::Opening::new(
-                            origin,
-                            run,
-                            grant,
-                            ui.atlas,
-                            input.drawer.position,
-                            ui.atlas.raised(&input.wm.lift, input.drawer.position),
-                        ));
-                        ui.bar.set_launch_tile(tile);
-                        ui.bar.set_launch_notice(LaunchNotice::None);
+                        self.show_opening(ui, input, tile, origin, run, grant);
                     }
+                }
+                Action::Show(picture) => {
+                    let app = picture.apps.iter().find_map(|id| ui.apps.resolve(id));
+                    let Some(key) = app.filter(|_| input.opening.is_none()) else {
+                        tracing::warn!(apps = ?picture.apps, "nothing to show a picture with");
+                        continue;
+                    };
+                    let token = activation.create_external_token(None).0.clone();
+                    let intent = Intent::Activate;
+                    let (file, id) = (Some(picture.path), token.as_str());
+                    let run = input.apps.start(key, intent, file, services, socket, id);
+                    let tile = ui.tile(key.0);
+                    let origin = crate::launcher::Origin::Card([0.5, 0.5]);
+                    self.show_opening(ui, input, tile, origin, run, Some(token));
                 }
                 Action::ToggleWakeScreen => {
                     services.save(Edit::Wake(self.wake.next(input.wake_screen)))

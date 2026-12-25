@@ -5,8 +5,6 @@ use anyhow::{Context, Result, ensure};
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 use std::{
     io::{Cursor, Read},
-    os::unix::ffi::OsStringExt,
-    path::PathBuf,
     sync::mpsc::{Receiver, TryRecvError},
 };
 
@@ -16,31 +14,13 @@ const LIMIT: u64 = 16 * 1024 * 1024;
 
 type Pixels = SharedPixelBuffer<Rgba8Pixel>;
 
-/// Of a `file:` URL of this computer.
-fn path(url: &str) -> Option<PathBuf> {
-    let path = url.strip_prefix("file://")?;
-    let path = path.strip_prefix("localhost").unwrap_or(path);
-    let mut bytes = path.bytes();
-    let mut out = Vec::with_capacity(path.len());
-    while let Some(byte) = bytes.next() {
-        out.push(if byte == b'%' {
-            let digit = |b: Option<u8>| char::from(b?).to_digit(16);
-            (digit(bytes.next())? * 16 + digit(bytes.next())?) as u8
-        } else {
-            byte
-        });
-    }
-    let path = PathBuf::from(std::ffi::OsString::from_vec(out));
-    path.is_absolute().then_some(path)
-}
-
 fn load(url: &str) -> Result<Pixels> {
     let data = if url.starts_with("data:") {
         ensure!(url.len() as u64 <= LIMIT, "too large");
         let url = data_url::DataUrl::process(url).ok().context("data URL")?;
         url.decode_to_vec().ok().context("data URL")?.0
     } else {
-        let path = path(url).context("not a file")?;
+        let path = crate::file_url::to_path(url).context("not a file")?;
         let info = path.metadata()?;
         ensure!(info.is_file() && info.len() <= LIMIT, "not a picture");
         let mut data = Vec::with_capacity(info.len() as usize);
@@ -124,24 +104,6 @@ mod tests {
         writer.write_image_data(&pixels).unwrap();
         writer.finish().unwrap();
         data
-    }
-
-    #[test]
-    fn file_urls_name_files_of_this_computer() {
-        let file = |url| path(url).map(|p| p.to_str().unwrap().to_owned());
-        assert_eq!(file("file:///tmp/a%20b.png").unwrap(), "/tmp/a b.png");
-        assert_eq!(file("file://localhost/a.png").unwrap(), "/a.png");
-        assert_eq!(file("file:///%D1%8F.png").unwrap(), "/я.png");
-        for wrong in [
-            "file://host/a.png",
-            "file:///a%2",
-            "file:///a%zz",
-            "file:a.png",
-            "https://example.org/a.png",
-            "",
-        ] {
-            assert_eq!(file(wrong), None, "{wrong}");
-        }
     }
 
     #[test]

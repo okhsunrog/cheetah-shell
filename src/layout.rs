@@ -142,6 +142,8 @@ pub struct ShellFrame {
     pub list: crate::notifications::list::Shown,
     pub immersive: bool,
     pub keys: Option<Keys>,
+    /// White over everything, of a picture that was taken.
+    pub flash: f32,
 }
 
 impl ShellFrame {
@@ -275,6 +277,7 @@ impl ShellFrame {
             list,
             immersive,
             keys,
+            flash: s.flash.white(),
         }
     }
 

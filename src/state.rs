@@ -99,6 +99,10 @@ pub struct ShellState {
     glance: Option<Instant>,
     pub list: crate::notifications::list::List,
     pub notice_actions: Vec<crate::notifications::Request>,
+    /// The next frame of the desktop is to be saved as a picture.
+    pub screenshot: bool,
+    /// The light of the picture that was taken.
+    pub flash: crate::screenshot::Flash,
     pub media: crate::media::Model,
     pub media_orders: Vec<crate::media::Order>,
     pub orientation: crate::panel::Rotation,
@@ -160,6 +164,8 @@ impl ShellState {
             glance: None,
             list: Default::default(),
             notice_actions: vec![],
+            screenshot: false,
+            flash: Default::default(),
             media: Default::default(),
             media_orders: vec![],
             orientation: crate::panel::Rotation::Upright,
@@ -347,6 +353,7 @@ impl ShellState {
             Screen::Blank { .. } => Screen::Workspace,
         };
         self.overlays = Default::default();
+        self.screenshot = false;
     }
 
     /// Lights the cover of the dark display for a moment.
@@ -402,7 +409,8 @@ impl ShellState {
                     || self.wm.lift.animating()
                     || self.drawer.animating()
                     || self.shade.animating()
-                    || self.list.animating()))
+                    || self.list.animating()
+                    || self.flash.on()))
                 || (self.settings_active() && ui.animating())
                 || self
                     .opening

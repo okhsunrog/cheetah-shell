@@ -88,19 +88,11 @@ impl ShellState {
                         event_instant(event.time()),
                     );
                 } else {
-                    let step = if code == 122 { -1 } else { 1 };
-                    if event.state() == KeyState::Pressed {
-                        let now = Instant::now();
-                        self.router.events.push(ShellEvent::Volume(step));
-                        // Stop even if a device disappears without a release.
-                        self.router.volume_key = Some((
-                            step,
-                            now + Duration::from_millis(400),
-                            now + Duration::from_secs(3),
-                        ));
-                    } else if self.router.volume_key.is_some_and(|(s, _, _)| s == step) {
-                        self.router.volume_key = None;
-                    }
+                    self.volume_key(
+                        if code == 122 { -1 } else { 1 },
+                        event.state() == KeyState::Pressed,
+                        event_instant(event.time()),
+                    );
                 }
                 return;
             }
@@ -126,6 +118,8 @@ impl ShellState {
     pub fn power_key(&mut self, pressed: bool, at: Instant) {
         self.router.activity = true;
         let at = self.motion_time(at);
+        let due = self.router.power_key.poll(at);
+        self.power_key_action(due, at);
         let action = if pressed {
             self.router.volume_key = None;
             self.router
@@ -135,6 +129,36 @@ impl ShellState {
             self.router.power_key.release(at)
         };
         self.power_key_action(action, at);
+    }
+    /// The same for the volume keys. Down may belong to the power key.
+    pub fn volume_key(&mut self, step: i32, pressed: bool, at: Instant) {
+        let at = self.motion_time(at);
+        if step > 0 {
+            if pressed {
+                self.step_volume(step, true);
+            }
+        } else {
+            let action = if pressed {
+                let immediate = self.dark() || self.lock.held();
+                self.router.power_key.press_volume_down(at, immediate)
+            } else {
+                self.router.power_key.release_volume_down()
+            };
+            self.power_key_action(action, at);
+        }
+        if !pressed && self.router.volume_key.is_some_and(|(s, _, _)| s == step) {
+            self.router.volume_key = None;
+        }
+    }
+    fn step_volume(&mut self, step: i32, held: bool) {
+        self.router.events.push(ShellEvent::Volume(step));
+        let now = Instant::now();
+        // Stop even if a device disappears without a release.
+        self.router.volume_key = held.then_some((
+            step,
+            now + Duration::from_millis(400),
+            now + Duration::from_secs(3),
+        ));
     }
     /// Call on every pass of the event loop: the hold has no event of its own.
     pub fn poll_power_key(&mut self, now: Instant) {
@@ -148,6 +172,13 @@ impl ShellState {
             KeyAction::None => {}
             KeyAction::Toggle => self.router.power_toggle = !self.router.power_toggle,
             KeyAction::Menu => self.show_power_menu(now),
+            KeyAction::VolumeDown { held } => self.step_volume(-1, held),
+            // The cover shows nothing worth a picture.
+            KeyAction::Screenshot if self.covered() => {}
+            KeyAction::Screenshot => {
+                self.screenshot = true;
+                self.requests.request(Reason::Output);
+            }
         }
     }
     pub fn handle(&mut self, event: WinitEvent) {

@@ -1190,6 +1190,7 @@ msgstr "Воспроизвести"
 
 msgid "Pause"
 msgstr "Пауза"
+
 msgid "{} min"
 msgstr "{} мин"
 
@@ -1255,3 +1256,19 @@ msgstr "Забыть сеть"
 
 msgid "Deletes its password from the phone"
 msgstr "Пароль будет удалён с телефона"
+
+msgid "Screenshot"
+msgstr "Снимок экрана"
+
+msgid "Screenshot saved"
+msgstr "Снимок экрана сохранён"
+
+msgid "The screenshot could not be saved"
+msgstr "Не удалось сохранить снимок экрана"
+
+msgctxt "action"
+msgid "Open"
+msgstr "Открыть"
+
+msgid "Delete"
+msgstr "Удалить"

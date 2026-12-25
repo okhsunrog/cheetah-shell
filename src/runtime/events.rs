@@ -416,6 +416,11 @@ impl Compositor {
                         action,
                     ));
             }
+            self.shell.flash.tick(now);
+        }
+        for picture in self.screenshots.opens() {
+            let mut actions = self.bar.actions.borrow_mut();
+            actions.push(shell_ui::Action::Show(picture));
         }
         if !self.shell.drawer.engaged() {
             self.bar.leave_drawer();

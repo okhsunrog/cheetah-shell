@@ -1,4 +1,4 @@
-# Media player and its keys
+# Media player, its keys, and screenshots
 
 Applications that play something offer it on the session bus under `org.mpris.MediaPlayer2.*`
 ([MPRIS](https://specifications.freedesktop.org/mpris-spec/latest/)): browsers, music players, and droidloom for each media
@@ -35,7 +35,7 @@ they do nothing.
 Nothing is polled. A signal of a player leads to one question for all of its properties, so the parts of a change need not
 be put together, and a hanging player only misses its own answer. While no card is on the screen only the start and the end of
 playing are followed, which is what the choice needs. The position is read with the rest and then computed from the rate and the
-time. The line moves once a second while something plays and the card is on the screen, and there is no timer otherwise.
+time. The line moves once a second while something plays and the shade is open, and there is no timer otherwise.
 
 ## In the code
 
@@ -53,3 +53,29 @@ dbus-run-session -- sh -c '
 ```
 
 `cheetahctl key 164` is the play key then, and `cheetahctl inspect scene` tells where the buttons and the line are.
+
+## Screenshots
+
+Power and Volume down together save a picture of the screen as `Screenshot_20261225-041530.png` in `Screenshots` of the user's
+folder for pictures (`XDG_PICTURES_DIR` of `user-dirs.dirs`, else `~/Pictures`). The screen lights up for a moment, and a
+notification offers to open or to delete it. It also carries the picture itself, small, as `image-data`. The volume, the display
+and the power menu stay as they are.
+
+- **Volume down waits 150 ms** for the power key before it changes the volume, or until it is released. The power key waits for
+  Volume down as long as its menu is not open. In the dark and under a locker both act at once and there is no picture
+  ([power_menu.rs](../src/power_menu.rs), `Key`).
+- **The cover** is not saved. The keys do nothing there together.
+- **The frame.** The picture is the next frame of the desktop, before the light. A client whose buffer is shown directly is composed for this
+  one frame ([submit.rs](../src/runtime/submit.rs)). With Vulkan the GPU copies the frame after it has drawn it and the
+  compositor does not wait.
+- **The file** is turned upright, encoded and written on another thread ([screenshot.rs](../src/screenshot.rs)).
+- **Open** starts the default application for PNG of `mimeapps.list` with the file, over D-Bus if it can be activated, with the tile
+  and the focus of a launch from the drawer. Without such an application there is only Delete.
+
+A nested shell saves pictures too. `cheetahctl` presses the keys in test mode:
+
+```sh
+cheetahctl power press; cheetahctl volume down press; cheetahctl volume down release; cheetahctl power release
+```
+
+With `CHEETAH_NOTIFICATIONS=1` and a session bus of its own it also shows the notification.

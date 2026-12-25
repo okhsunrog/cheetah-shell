@@ -9,6 +9,7 @@ use smithay::reexports::rustix::{
 use std::{
     collections::HashMap,
     os::fd::{AsFd, OwnedFd},
+    path::Path,
     time::Duration,
 };
 use zbus::{
@@ -83,20 +84,37 @@ impl Target {
         })
     }
 
-    pub async fn activate(&self, intent: Intent, token: &str) -> Result<Delivery> {
+    pub async fn activate(
+        &self,
+        intent: Intent,
+        file: Option<&Path>,
+        token: &str,
+    ) -> Result<Delivery> {
         let bus = match tokio::time::timeout(Duration::from_secs(1), Connection::session()).await {
             Ok(Ok(bus)) => bus,
             _ => return Ok(Delivery::Unavailable),
         };
-        self.send(&bus, intent, token).await
+        self.send(&bus, intent, file, token).await
     }
 
-    async fn send(&self, bus: &Connection, intent: Intent, token: &str) -> Result<Delivery> {
+    async fn send(
+        &self,
+        bus: &Connection,
+        intent: Intent,
+        file: Option<&Path>,
+        token: &str,
+    ) -> Result<Delivery> {
         let platform = HashMap::from([("activation-token", Value::from(token))]);
         let request = async {
             let destination = Some(self.name.as_str());
             let path = self.path.as_str();
             let interface = Some("org.freedesktop.Application");
+            if let Some(file) = file {
+                let files = vec![crate::file_url::from_path(file)];
+                return bus
+                    .call_method(destination, path, interface, "Open", &(files, platform))
+                    .await;
+            }
             match intent {
                 Intent::Activate => {
                     bus.call_method(destination, path, interface, "Activate", &(platform,))
@@ -172,6 +190,15 @@ mod tests {
             self.activate(data)
         }
 
+        fn open(
+            &self,
+            files: Vec<String>,
+            data: HashMap<String, zbus::zvariant::OwnedValue>,
+        ) -> zbus::fdo::Result<()> {
+            assert_eq!(files, ["file:///a%20b.png"]);
+            self.activate(data)
+        }
+
         fn activate(
             &self,
             data: HashMap<String, zbus::zvariant::OwnedValue>,
@@ -196,27 +223,38 @@ mod tests {
             .build()
             .await?;
         let target = Target::new("org.cheetah.Test-Activation").unwrap();
-        let Delivery::Accepted(Some(process)) = target.activate(Intent::Activate, "first").await?
+        let Delivery::Accepted(Some(process)) =
+            target.activate(Intent::Activate, None, "first").await?
         else {
             anyhow::bail!("did not identify the activation responder");
         };
         assert!(process.matches(std::process::id()));
         assert!(!process.matches(1));
         assert!(matches!(
-            target.activate(Intent::NewWindow, "extra").await?,
+            target.activate(Intent::NewWindow, None, "extra").await?,
             Delivery::Accepted(Some(_))
         ));
-        assert!(target.activate(Intent::Activate, "denied").await.is_err());
+        let file = Some(Path::new("/a b.png"));
+        assert!(matches!(
+            target.activate(Intent::Activate, file, "file").await?,
+            Delivery::Accepted(Some(_))
+        ));
+        assert!(
+            target
+                .activate(Intent::Activate, None, "denied")
+                .await
+                .is_err()
+        );
         assert!(matches!(
             Target::new("org.cheetah.NoService")
                 .unwrap()
-                .activate(Intent::Activate, "absent")
+                .activate(Intent::Activate, None, "absent")
                 .await?,
             Delivery::Unavailable
         ));
         assert_eq!(
             rx.try_iter().collect::<Vec<_>>(),
-            ["first", "extra", "denied"]
+            ["first", "extra", "file", "denied"]
         );
         Ok(())
     }

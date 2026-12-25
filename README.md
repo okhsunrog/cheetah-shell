@@ -5,7 +5,7 @@ A Smithay compositor for the Pixel 7 Pro. The native session drives the DSI pane
 [Scene policy and ownership](docs/0020-scene-policy.md) maps each decision to its writer, the displayed frame and the checks a new layer needs.
 [Application lifecycle](docs/0021-application-lifecycle.md) covers foreground and background windows, pressure handling and manual reopening.
 [Android windows](docs/0024-android-windows.md) says what the shell does for the applications of droidloom.
-[Media](docs/0026-media.md) covers the card of the player and the keys of a headset.
+[Media](docs/0026-media.md) covers the card of the player, the keys of a headset and screenshots.
 [Architecture decision](docs/0005-shell-boundaries.md) — Smithay and the built-in Slint UI share one process. The compositor owns Overview, including card headers and menus. Blocking service calls run outside the frame loop.
 [Compositor rework and acceptance](docs/0014-compositor-completion.md) tracks the integration checks and the separate on-device checklist.
 [Architecture review](docs/0019-compositor-review.md) follows an interaction through the new code and ranks the remaining risks.
@@ -504,7 +504,9 @@ an unlock from the protocol owner regardless of this preference.
 
 Volume keys change the default output by five percentage points. Hold to
 repeat, drag the right-hand slider, or tap its speaker icon to mute. The
-panel times out three seconds after the last operation. It remains
+panel times out three seconds after the last operation. Volume down together
+with Power saves a [screenshot](docs/0026-media.md#screenshots) in
+`Pictures/Screenshots` instead. It remains
 interactive beside the power menu. Showing or hiding it leaves the menu
 buttons in place. Power actions still take a single tap.
 
