@@ -15,3 +15,16 @@ not have, so a program that takes the name wins nothing by it.
 
 A swipe from the side is Android's Back key there, evdev's `KEY_BACK`. Other applications get Escape, or Alt+Left with
 `CHEETAH_BACK_KEY`. Android's key map gives Escape no meaning: only a dialog that looks for it would close.
+
+## Launches and names
+
+An icon runs `droidloomctl launch`, which ends as soon as Android has taken the request, and the window comes from a program
+that was there before. So neither the process nor the start of the connection says that this is the window. Android does: it asks for
+[activation](../src/server/activation.rs) of the window of each launch, without a press of the user to show for it. For any other
+client that is a refusal. For Android it ends the launch that waits for a window of this package, and nothing else.
+
+- **History.** The window belongs to that launch then, so the application has a card to reopen after a restart of the shell.
+- **The tile waits while Android starts**, which takes half a minute after boot, and eight seconds more for the window.
+- **A package with two icons** has the name of the icon that started the window, or of the first one if Android opened it by itself.
+  A tap on either asks Android, unless there is a window from that icon. Android may well bring the window of the other one.
+- **One connection** means nothing here: a window says nothing about its neighbours.

@@ -10,7 +10,9 @@ fn run(t: Instant) -> Run {
     Run {
         id: RunId(1),
         app: AppKey(1),
+        package: None,
         started: t,
+        due: t,
         goal: Goal::Activate,
         process: Process::Running {
             pid: 123,
@@ -51,6 +53,131 @@ fn wm(ids: &[u64]) -> WindowManager<()> {
     let mut wm = WindowManager::default();
     wm.sync(ids.iter().map(|&id| (WindowId(id), ())).collect());
     wm
+}
+
+/// Every Android application has its windows on droidloom's connection.
+fn android(p: &ApplicationPeer, windows: &[(u64, &str)], catalog: &Catalog) -> Vec<Root> {
+    windows
+        .iter()
+        .map(|&(id, package)| Root {
+            package: Some(package.into()),
+            ..Root::new(
+                WindowId(id),
+                Some(p.clone()),
+                catalog.package(package).next(),
+            )
+        })
+        .collect()
+}
+
+fn android_model(t: Instant) -> Applications {
+    let entry = |id, package| App::android(id, package);
+    let mut apps = model(t);
+    apps.catalog = Rc::new(Catalog::new(vec![
+        entry("droidloom-1", "org.example.maps"),
+        entry("droidloom-2", "org.example.chat"),
+        entry("droidloom-3", "org.example.tools"),
+        entry("droidloom-4", "org.example.tools"),
+    ]));
+    apps.runs[0].package = Some("org.example.chat".into());
+    apps.runs[0].process = Process::Exited { success: true };
+    apps
+}
+
+#[test]
+fn only_the_launched_package_ends_an_android_launch_and_no_other_gets_its_name() {
+    let t = Instant::now();
+    let mut apps = android_model(t);
+    let deck = wm(&[1, 2, 3]);
+    let p = peer(99, t - LAUNCH_TIMEOUT);
+    let windows = [
+        (1, "org.example.maps"),
+        (2, "org.example.chat"),
+        (3, "org.example.chat"),
+    ];
+    let roots = android(&p, &windows, &apps.catalog);
+    apps.refresh_windows(roots, t);
+    // Android has names for other windows meanwhile.
+    apps.answered(&deck, TaskId(1), t);
+    assert_eq!(apps.launch_target(&deck, RunId(1), Some(TaskId(1))), None);
+    assert_eq!(apps.launch_target(&deck, RunId(1), None), None);
+    assert!(apps.history_order().is_empty());
+    apps.answered(&deck, TaskId(2), t);
+    assert_eq!(
+        apps.launch_target(&deck, RunId(1), Some(TaskId(2))),
+        Some(TaskId(2))
+    );
+    assert_eq!(apps.history_order(), [AppKey(1)]);
+    assert_eq!(apps.windows.owned(RunId(1)).count(), 1);
+    assert_eq!(apps.owner(WindowId(1)), Some(AppKey(0)));
+    assert_eq!(apps.owner(WindowId(3)), Some(AppKey(1)));
+    // An ordinary launch does not end with a window of Android's.
+    let mut other = run(t);
+    other.id = RunId(2);
+    other.app = AppKey(0);
+    apps.runs.push(other);
+    assert_eq!(apps.launch_target(&deck, RunId(2), Some(TaskId(1))), None);
+}
+
+#[test]
+fn android_decides_between_two_icons_of_a_package() {
+    let t = Instant::now();
+    let mut apps = android_model(t);
+    let deck = wm(&[1]);
+    let roots = android(&peer(99, t), &[(1, "org.example.tools")], &apps.catalog);
+    apps.refresh_windows(roots, t);
+    assert_eq!(apps.owner(WindowId(1)), Some(AppKey(2)));
+    let start = |apps: &Applications, key| apps.select(&deck, AppKey(key), Intent::Activate, t);
+    assert_eq!(start(&apps, 2), Selection::Start);
+    assert_eq!(start(&apps, 3), Selection::Start);
+    let launch = |apps: &mut Applications, id, key| {
+        apps.runs.push(Run {
+            id: RunId(id),
+            app: AppKey(key),
+            package: Some("org.example.tools".into()),
+            ..run(t)
+        });
+        apps.answered(&deck, TaskId(1), t);
+        apps.launch_target(&deck, RunId(id), Some(TaskId(1)))
+    };
+    assert_eq!(launch(&mut apps, 2, 3), Some(TaskId(1)));
+    assert_eq!(apps.owner(WindowId(1)), Some(AppKey(3)));
+    assert_eq!(start(&apps, 3), Selection::Activate(TaskId(1)));
+    // The other icon can lead to the same window. It keeps its name.
+    assert_eq!(launch(&mut apps, 3, 2), Some(TaskId(1)));
+    assert_eq!(apps.owner(WindowId(1)), Some(AppKey(3)));
+    assert_eq!(start(&apps, 2), Selection::Start);
+}
+
+#[test]
+fn a_tile_waits_for_android_to_start_and_then_for_the_window() {
+    let t = Instant::now();
+    let mut apps = android_model(t);
+    let panel =
+        crate::panel::Panel::new((1440, 3120).into(), crate::panel::Rotation::Upright, false);
+    let opening = Opening::new(
+        crate::launcher::Origin::Card([0.5, 0.5]),
+        RunId(1),
+        None,
+        crate::shell_ui::Atlas::new(&panel),
+        0.,
+        0,
+    );
+    apps.runs[0].process = run(t).process;
+    assert_eq!(apps.deadline(&opening), None);
+    let taken = opening.start + LAUNCH_TIMEOUT * 4;
+    apps.runs[0].process = Process::Exited { success: true };
+    apps.runs[0].due = taken;
+    assert_eq!(apps.deadline(&opening), Some(taken + LAUNCH_TIMEOUT));
+    assert_eq!(
+        apps.pending(AppKey(1), Intent::Activate, taken),
+        Some(RunId(1))
+    );
+    apps.runs[0].package = None;
+    assert_eq!(
+        apps.deadline(&opening),
+        Some(opening.start + LAUNCH_TIMEOUT)
+    );
 }
 
 #[test]

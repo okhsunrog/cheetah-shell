@@ -41,7 +41,7 @@ pub(super) enum Role {
 }
 
 pub(super) struct ClientState {
-    role: Role,
+    pub role: Role,
     connected: std::time::Instant,
     pub compositor: CompositorClientState,
 }
@@ -110,7 +110,7 @@ impl Role {
 }
 
 /// A window of an Android application. Its app ID is the package.
-pub(super) fn android(surface: &WlSurface) -> bool {
+pub fn android(surface: &WlSurface) -> bool {
     surface.client().as_ref().and_then(Role::of) == Some(Role::Android)
 }
 

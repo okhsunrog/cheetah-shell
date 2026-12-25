@@ -302,7 +302,7 @@ impl Server {
                 }
                 use smithay::backend::input::KeyState::{Pressed, Released};
                 // Android has a key for Back, evdev's KEY_BACK, and does nothing on Escape.
-                let android = self.focus.as_ref().is_some_and(super::clients::android);
+                let android = self.focus.as_ref().is_some_and(super::android);
                 let alt_left =
                     !android && std::env::var("CHEETAH_BACK_KEY").as_deref() == Ok("Alt+Left");
                 let key: u32 = if android {

@@ -16,8 +16,8 @@ use crate::panel::Panel;
 pub use activation::Activation;
 use buffers::Buffers;
 pub use buffers::Offer;
-pub use clients::ApplicationPeer;
 use clients::Role;
+pub use clients::{ApplicationPeer, android};
 pub use lock::{Lock, LockView};
 use smithay::{
     input::{Seat, SeatState, pointer::PointerHandle},
