@@ -392,7 +392,7 @@ display power, sensors and real authentication require the device.
 
 The nested output advertises its scale through wl_output and fractional-scale-v1. Windows with a minimum size wider than the phone receive a larger logical work area with the same aspect ratio and a corresponding surface scale. Window placement and hit testing use the xdg window geometry.
 
-App content receives native Wayland touch and keyboard events. A desktop mouse uses the same shell gestures. The shell starts Squeekboard on its own socket for text-input-v3 clients. Swipe inward from either edge for Back. Release when the arrow lights up and the phone ticks, or drag back to the edge to cancel. The default key is Escape. Set `CHEETAH_BACK_KEY=Alt+Left` for browser-style navigation. A short Power press only toggles the display, on release. Hold the key for half a second to open the centered power menu with Sleep, Restart and Power off. Tap outside the menu, press Escape or press Power again to leave it. On the phone, Sleep requests suspend through logind after the panel turns off. Disconnect USB and lift the phone off the pad first. Wireless detection can remain enabled. Restart and Power off go to logind as well, once, and their row shows the progress or a refusal. A nested shell shows the menu and closes it without acting on its host. With the panel off or a session locker on screen, the key acts on the press and opens no menu. The volume buttons change the default sink.
+App content receives native Wayland touch and keyboard events. A desktop mouse uses the same shell gestures. The shell starts Squeekboard on its own socket for text-input-v3 clients. Swipe inward from either edge for Back. Release when the arrow lights up and the phone ticks, or drag back to the edge to cancel. The default key is Escape. Set `CHEETAH_BACK_KEY=Alt+Left` for browser-style navigation. A short Power press only toggles the display, on release. Hold the key for half a second to open the centered power menu with Sleep, Restart and Power off. Tap outside the menu, press Escape or press Power again to leave it. Held for about five seconds in the NixOS configuration, the key switches the phone off through logind, menu or not. On the phone, Sleep requests suspend through logind after the panel turns off. Disconnect USB and lift the phone off the pad first. Wireless detection can remain enabled. Restart and Power off go to logind as well, once, and their row shows the progress or a refusal. A nested shell shows the menu and closes it without acting on its host. With the panel off or a session locker on screen, the key acts on the press and opens no menu. The volume buttons change the default sink.
 
 ## Native phone session
 
@@ -408,7 +408,7 @@ services.cheetah-shell = {
 };
 ```
 
-With Phosh also installed, `systemctl start phosh.service` switches to Phosh. Start `cheetah-shell.service` to return. Switching compositor sessions closes their Wayland connections. The native backend selects the connected DSI panel on `/dev/dri/card2`; `CHEETAH_DRM_DEVICE` overrides the card path. Run `cargo run --features phone -- --drm` from an available seat for development.
+With Phosh also installed, `systemctl start phosh.service` switches to Phosh. Start `cheetah-shell.service` to return. Switching compositor sessions closes their Wayland connections. The native backend selects the connected DSI panel of the card behind `/dev/dri/by-path/platform-1c240000.display-controller-card`; `CHEETAH_DRM_DEVICE` overrides the path. Run `cargo run --features phone -- --drm` from an available seat for development.
 
 A maximized window reserves the status bar and navigation inset. An explicitly fullscreen client can use the entire panel. With an opaque linear DMA-BUF of exactly the current mode size, the upright phone can put the client directly on the primary KMS plane. Showing the shade, recents, a dialog or a keyboard restores GPU composition. To exercise that route, build the `frame-client` example with the `phone` feature and pass `--scanout` to it. It allocates for the mode announced by wl_output and again after a resolution switch. Native KMS flip completion supplies presentation feedback.
 
@@ -421,7 +421,10 @@ In landscape the status bar occupies the camera inset. Tap it to open quick sett
 Settings → Display controls the panel backlight, ambient light, colors,
 Night Light, resolution and refresh rate. Preferences live in
 `$XDG_CONFIG_HOME/cheetah-shell/display` (defaults to `~/.config`).
-Adaptive refresh selects 120 Hz on activity and 60 Hz after two idle seconds.
+Adaptive refresh selects 120 Hz on activity. Two seconds after it a video of
+at most 60 frames per second gets 60 Hz, and so does a still picture, unless
+the driver lets the panel lower its own rate. Then the 120 Hz mode stays,
+which costs less at rest. See [cadence.rs](src/cadence.rs).
 The 10-bit preference takes effect at login, falls back to 8-bit and leaves
 the link at 8 bits per component. HDR brightness preferences are saved for
 a future HDR path. All current composition is SDR.

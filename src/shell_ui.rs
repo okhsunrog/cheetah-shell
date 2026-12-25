@@ -266,6 +266,11 @@ pub fn render_bar(
     let bar = GestureBar::new()?;
     let locale = crate::language::load().apply(&bar)?;
     bar.show()?;
+    #[cfg(feature = "phone")]
+    if matches!(*painter, Painter::Skia(_)) {
+        bar.global::<Preferences>()
+            .set_graphics("Skia · Vulkan".into());
+    }
     let status = crate::status::Status::read(None);
     apply_status(&bar, &status, locale);
     let actions = Rc::new(RefCell::new(Vec::new()));

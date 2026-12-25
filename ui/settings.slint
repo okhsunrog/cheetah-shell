@@ -164,6 +164,7 @@ export global Preferences {
     }
     in-out property <float> volume;
     in-out property <string> resolution;
+    in property <string> graphics: "OpenGL ES";
     // Mode sizes of the connector, largest first, and the one in use.
     // The desktop preview has none.
     in-out property <[PanelSize]> panel-sizes;
@@ -876,7 +877,7 @@ export component SettingsPage inherits Rectangle {
                 spacing: 5px;
                 Row { title: @tr("Shell"); subtitle: "Cheetah Shell"; interactive: false; }
                 Row { title: @tr("Work area"); subtitle: Preferences.resolution; interactive: false; }
-                Row { title: @tr("Graphics"); subtitle: "Smithay · Slint · OpenGL ES"; interactive: false; }
+                Row { title: @tr("Graphics"); subtitle: "Smithay · Slint · " + Preferences.graphics; interactive: false; }
             }
         }
     }

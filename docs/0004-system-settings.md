@@ -1,8 +1,8 @@
 # System settings as an in-process task
 
 The Settings icon and the gear in the shade open one Slint task. It uses
-the shared Slint renderer in a second EGL context and shares its theme, input
-method and accessibility bridge. Closing the shade reveals the current
+the shell's Slint renderer (Skia on Vulkan on the phone, a second EGL context
+elsewhere) and shares its theme, input method and accessibility bridge. Closing the shade reveals the current
 task. Opening Settings from the shade activates the Settings card. The
 shade can also be pulled down over that card.
 
