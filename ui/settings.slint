@@ -70,6 +70,8 @@ export struct BatteryData {
     cable-vdo2: string,
     rdo: string,
     soc: int,
+    // Minutes until empty, or until the target while charging. -1 is unknown.
+    left: int,
     profile: int,
     limit: int,
     gap: int,
@@ -110,6 +112,13 @@ export global PowerUi {
     in-out property <bool> failed;
     in-out property <bool> busy;
     callback change(string,int);
+    public pure function span(minutes: int) -> string {
+        return minutes < 60 ? @tr("{} min", minutes) : @tr("{} h {} min", floor(minutes / 60), mod(minutes, 60));
+    }
+    // The words of the warnings in src/low_battery.rs
+    public pure function battery() -> string { return @tr("Battery"); }
+    public pure function low-title(level: int) -> string { return level <= 5 ? @tr("Battery almost empty") : @tr("Battery low"); }
+    public pure function low-body(level: int) -> string { return @tr("{}% or less. Connect a charger.", level); }
 }
 
 export global Preferences {
@@ -321,6 +330,9 @@ component BatteryPanel inherits VerticalLayout {
         root.d.thermal >= 26 && root.connected ? @tr("Cooling down") :
         root.d.irq-wait ? @tr("Waiting for Qi") : root.d.charging ? @tr("Charging") :
         root.d.reason == 1 ? @tr("Full") : root.d.reason == 2 ? @tr("Discharging") : @tr("Not charging");
+    private property <int> target: root.d.enabled && !root.d.once ? root.d.limit : 100;
+    private property <string> left: root.d.left < 0 ? "" :
+        root.connected ? @tr("{} to {}%", PowerUi.span(root.d.left), root.target) : @tr("{} left", PowerUi.span(root.d.left));
     spacing: 5px;
     if !PowerUi.ready : Hint { text: PowerUi.failed ? @tr("Power service unavailable") : @tr("Reading battery…"); }
     if PowerUi.ready && PowerUi.failed : Hint { text: @tr("Could not apply the change. Check the current setting."); }
@@ -342,8 +354,8 @@ component BatteryPanel inherits VerticalLayout {
                     }
                 }
                 HorizontalLayout {
-                    Text { text: root.status; color: #eef7f1; font-size: 14px; wrap: word-wrap; }
-                    Text { text: @tr("Target {}%", root.d.enabled && !root.d.once ? root.d.limit : 100); horizontal-alignment: right;
+                    Text { text: root.left == "" ? root.status : root.status + " · " + root.left; color: #eef7f1; font-size: 14px; wrap: word-wrap; }
+                    Text { text: @tr("Target {}%", root.target); horizontal-alignment: right; horizontal-stretch: 0;
                         font-size: 13px; color: #c2d6d0; }
                 }
                 Rectangle { height: 1px; background: #40615c; }
@@ -523,6 +535,7 @@ export component SettingsPage inherits Rectangle {
     in property <int> audible;
     in property <int> capacity;
     in property <bool> charging;
+    in property <bool> plugged;
     in property <bool> auto-rotate;
     in property <bool> beside-camera;
     in property <string> service-error;
@@ -538,7 +551,7 @@ export component SettingsPage inherits Rectangle {
     background: #101e23;
     clip: true;
     private property <Section> page: Preferences.section;
-    private property <string> battery: root.capacity < 0 ? @tr("Unavailable") : root.charging ? @tr("{}% · Charging", root.capacity) : "\{root.capacity}%";
+    private property <string> battery: root.capacity < 0 ? @tr("Unavailable") : root.charging ? @tr("{}% · Charging", root.capacity) : root.plugged ? @tr("{}% · Plugged in", root.capacity) : "\{root.capacity}%";
     private property <string> wifi: root.radio < 0 ? @tr("Unavailable") : root.radio == 0 ? @tr("Off") :
         Preferences.networks.length > 0 && Preferences.networks[0].connected ? Preferences.networks[0].name : @tr("On");
     private property <string> audio: root.audible < 0 ? @tr("Unavailable") : root.audible == 0 ? @tr("Muted") : @tr("Volume · {}%", round(Preferences.volume));

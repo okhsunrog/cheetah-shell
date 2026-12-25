@@ -1,6 +1,7 @@
 //! Pulses of the CS40L26 for gestures: a settled pause under a held finger
 //! confirms entry to Overview, an armed back gesture and a held power key
-//! answer the finger before it lifts.
+//! answer the finger before it lifts. A charger that takes is felt too: on a
+//! wireless pad nothing else tells.
 use crate::{services::Services, state::ShellState};
 use evdev::{
     Device, EventType, FFEffect, FFEffectCode, FFEffectData, FFEffectKind, FFReplay, InputEvent,
@@ -14,7 +15,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// Applications vibrate through feedbackd. The shell plays its own pulses to
@@ -48,6 +49,10 @@ async fn follow_profile(silent: &AtomicBool) -> zbus::Result<()> {
 /// (docs/pixel-haptics.md).
 const CLICK: i16 = 2;
 
+/// Power Delivery can switch the supply off and on while it negotiates. That
+/// is still the same charger.
+const RECONNECT: Duration = Duration::from_secs(2);
+
 #[derive(Clone, Copy)]
 enum Pulse {
     Overview,
@@ -55,15 +60,17 @@ enum Pulse {
     Back,
     Key,
     Refusal,
+    Charger,
 }
 
 impl Pulse {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Overview,
         Self::Menu,
         Self::Back,
         Self::Key,
         Self::Refusal,
+        Self::Charger,
     ];
 
     /// Percent of full scale. The device's gain comes on top: feedbackd sets
@@ -75,6 +82,7 @@ impl Pulse {
             Self::Back => 55,
             Self::Key => 45,
             Self::Refusal => 100,
+            Self::Charger => 100,
         }
     }
 }
@@ -90,6 +98,8 @@ pub struct Haptics {
     menu: bool,
     back_pulses: u64,
     pin: (u64, u64),
+    /// Since when there is no charger.
+    unplugged: Option<Instant>,
 }
 
 impl Haptics {
@@ -165,6 +175,7 @@ impl Haptics {
             menu: false,
             back_pulses: 0,
             pin: (0, 0),
+            unplugged: None,
         })
     }
 
@@ -192,7 +203,10 @@ impl Haptics {
             self.play(Pulse::Refusal);
         } else if input.pin.keys != self.pin.0 {
             self.play(Pulse::Key);
+        } else if input.plugged && self.unplugged.is_some_and(|t| t.elapsed() > RECONNECT) {
+            self.play(Pulse::Charger);
         }
+        self.unplugged = (!input.plugged).then(|| self.unplugged.unwrap_or_else(Instant::now));
         self.pin = (input.pin.keys, input.pin.refusals);
         self.back_pulses = back;
         self.paused = paused;

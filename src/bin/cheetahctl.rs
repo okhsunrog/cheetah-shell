@@ -21,7 +21,7 @@ const HELP: &str = "cheetahctl (live commands require cheetah-shell --test-mode)
   pause | resume | advance 100ms
   rotate 0|90|180|270
   mode 1440x3120|1080x2340        panel resolution
-  status HH:MM PERCENT | status system
+  status HH:MM PERCENT [battery|charging|plugged] | status system
   tune [reset | NAME NUMBER]
   touch down|move SLOT X Y | touch up SLOT | cancel
   pointer move X Y | pointer down|up | pointer scroll DY

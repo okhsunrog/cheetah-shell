@@ -341,6 +341,8 @@ impl Compositor {
                 self.scheduler.request(Reason::Layout);
             }
         }
+        self.shell.plugged = self.bar.status().plugged;
+        self.low_battery.update(&self.bar);
         if let Some(memory) = updates.memory
             && self.shell.wm.lift.in_overview()
             && self.bar.refresh_memory(memory)

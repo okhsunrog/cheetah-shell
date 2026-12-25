@@ -944,3 +944,30 @@ msgstr "Время идёт с момента, когда экран погас,
 
 msgid "Sound, a charger, a login over SSH and applications that ask for it keep the phone awake."
 msgstr "Телефон не заснёт, пока играет звук, подключена зарядка, открыт вход по SSH или об этом просит приложение."
+
+msgid "{} min"
+msgstr "{} мин"
+
+msgid "{} h {} min"
+msgstr "{} ч {} мин"
+
+msgid "{} to {}%"
+msgstr "{} до {}%"
+
+msgid "{} left"
+msgstr "ещё {}"
+
+msgid "Battery almost empty"
+msgstr "Батарея почти разряжена"
+
+msgid "Battery low"
+msgstr "Низкий заряд батареи"
+
+msgid "{}% or less. Connect a charger."
+msgstr "{}% или меньше. Подключите зарядку."
+
+msgid "{}% · Plugged in"
+msgstr "{}% · Подключено"
+
+msgid "Plugged in · {}%"
+msgstr "Подключено · {}%"

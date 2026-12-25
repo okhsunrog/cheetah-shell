@@ -123,6 +123,25 @@ impl Controller {
         dirty
     }
 }
+/// Minutes until the battery is empty, or charged as far as it will go. The
+/// gauge counts to 100%. The last percents are the slow ones, so a share of
+/// its time is not too short for a limit below.
+fn minutes(v: &HashMap<String, i64>, charging: bool, soc: i32, target: i32) -> i32 {
+    let seconds = |k: &str| v.get(k).copied().filter(|s| *s > 0);
+    let left = if charging {
+        seconds("bat.time_to_full_now")
+            .filter(|_| (0..100).contains(&soc) && target > soc)
+            .map(|s| s * i64::from(target - soc) / i64::from(100 - soc))
+    } else {
+        seconds("bat.time_to_empty_now")
+    };
+    // The gauge follows the present current. More digits would only flicker.
+    match left.map(|s| s / 60) {
+        Some(m @ 0..60) => m.max(1) as i32,
+        Some(m @ 60..6000) => (m / 5 * 5) as i32,
+        _ => -1,
+    }
+}
 fn model((v, s): &Snapshot, ru: bool) -> (BatteryData, Vec<PowerOffer>, Vec<PowerOffer>) {
     let n = |k: &str| v.get(k).copied();
     let b = |k: &str| n(k) == Some(1);
@@ -275,6 +294,20 @@ fn model((v, s): &Snapshot, ru: bool) -> (BatteryData, Vec<PowerOffer>, Vec<Powe
         once: b("once"),
         paused,
         charging: label("status") == "Charging",
+        left: if label("status") == "Charging" || source == 0 {
+            minutes(
+                v,
+                source != 0,
+                soc,
+                if b("enabled") && !b("once") {
+                    limit
+                } else {
+                    100
+                },
+            )
+        } else {
+            -1
+        },
         plugged: source != 0,
         source,
         pd,
@@ -469,6 +502,24 @@ mod tests {
         d.0.remove("pd.contract_rdo");
         assert_eq!(model(&d, false).0.selected, 0);
     }
+    #[test]
+    fn the_time_left_ends_at_the_limit_and_is_unknown_without_a_reading() {
+        let gauge = |full, empty| {
+            HashMap::from([
+                ("bat.time_to_full_now".to_owned(), full),
+                ("bat.time_to_empty_now".to_owned(), empty),
+            ])
+        };
+        let hours = gauge(2 * 3600, 9 * 3600 + 47 * 60);
+        assert_eq!(minutes(&hours, true, 50, 100), 120);
+        assert_eq!(minutes(&hours, true, 60, 80), 60);
+        assert_eq!(minutes(&hours, true, 80, 80), -1);
+        assert_eq!(minutes(&hours, false, 60, 80), 9 * 60 + 45);
+        assert_eq!(minutes(&gauge(0, 40), false, 1, 80), 1);
+        assert_eq!(minutes(&gauge(0, 400 * 3600), false, 90, 80), -1);
+        assert_eq!(minutes(&HashMap::new(), true, 50, 80), -1);
+    }
+
     #[test]
     fn only_decode_recognized_cable_layouts() {
         let mut b = BatteryData::default();

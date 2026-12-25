@@ -210,13 +210,9 @@ fn until_minute(now: SystemTime) -> Duration {
 async fn sample_status(mut screen: watch::Receiver<bool>, dirty: Arc<Notify>, tx: Sink) {
     let mut previous = None;
     loop {
-        if !*screen.borrow_and_update() {
-            if screen.changed().await.is_err() {
-                break;
-            }
-            previous = None;
-            continue;
-        }
+        // In the dark only what the kernel reports is read: a charger, a
+        // percent of the battery. The clock can wait.
+        let lit = *screen.borrow_and_update();
         let next = tokio::time::Instant::now() + until_minute(SystemTime::now());
         let Ok(value) = tokio::task::spawn_blocking(Status::read).await else {
             break;
@@ -228,7 +224,7 @@ async fn sample_status(mut screen: watch::Receiver<bool>, dirty: Arc<Notify>, tx
             }
         }
         tokio::select! {
-            _ = tokio::time::sleep_until(next) => {},
+            _ = tokio::time::sleep_until(next), if lit => {},
             result = screen.changed() => if result.is_err() { break; },
             _ = dirty.notified() => tokio::time::sleep(Duration::from_millis(80)).await,
         }

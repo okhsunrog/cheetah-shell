@@ -411,6 +411,7 @@ fn apply_status(bar: &GestureBar, status: &crate::status::Status, locale: Langua
     bar.set_clock(status.clock.as_str().into());
     bar.set_capacity(status.battery);
     bar.set_charging(status.charging);
+    bar.set_plugged(status.plugged);
     bar.set_wifi(status.wifi);
 }
 impl ShellUi {
@@ -454,6 +455,9 @@ impl ShellUi {
         self.memory = (ram, swap);
         true
     }
+    pub fn status(&self) -> &crate::status::Status {
+        &self.status
+    }
     pub fn refresh_status(&mut self, status: crate::status::Status) -> bool {
         if let Some(observed) = &mut self.observed_status {
             *observed = status;
@@ -463,16 +467,11 @@ impl ShellUi {
         }
     }
     /// Only the standalone test socket can supply a simulated reading.
-    pub fn test_status(&mut self, value: Option<(String, i32)>) {
-        if let Some((clock, battery)) = value {
+    pub fn test_status(&mut self, value: Option<crate::status::Status>) {
+        if let Some(status) = value {
             self.observed_status
                 .get_or_insert_with(|| self.status.clone());
-            self.update_status(crate::status::Status {
-                clock,
-                battery,
-                charging: self.status.charging,
-                wifi: self.status.wifi,
-            });
+            self.update_status(status);
         } else if let Some(latest) = self.observed_status.take() {
             self.update_status(latest);
         }
@@ -484,7 +483,8 @@ impl ShellUi {
         if self.status.clock != status.clock {
             self.invalidate_sprites();
         }
-        if self.status.battery != status.battery || self.status.charging != status.charging {
+        let power = |s: &crate::status::Status| (s.battery, s.charging, s.plugged);
+        if power(&self.status) != power(&status) {
             self.invalidate_settings();
         }
         apply_status(&self.bar, &status, self.locale);

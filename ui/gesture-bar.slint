@@ -50,6 +50,9 @@ export component GestureBar inherits Window {
     in property <int> capacity: -1;
     in property <bool> wifi;
     in property <bool> charging;
+    in property <bool> plugged;
+    private property <string> battery-line: root.capacity < 0 ? "" : root.charging ? @tr("Charging · {}%", root.capacity) :
+        root.plugged ? @tr("Plugged in · {}%", root.capacity) : @tr("Battery · {}%", root.capacity);
     Text {
         x: root.side-status ? 0px : 2px; y: 0px;
         width: root.side-status ? 40px : 76px; height: root.side-status ? 40px : 32px;
@@ -131,7 +134,7 @@ export component GestureBar inherits Window {
     out property <image> settings-icon: @image-url("icons/material/action_settings.svg");
     if root.settings-open : SettingsPage {
         x: root.settings-x; y: root.settings-y; width: root.page-w; height: root.page-h + Preferences.overscan;
-        radio: root.radio; audible: root.audible; capacity: root.capacity; charging: root.charging;
+        radio: root.radio; audible: root.audible; capacity: root.capacity; charging: root.charging; plugged: root.plugged;
         auto-rotate: !root.rotation-locked; beside-camera: root.beside-camera;
         service-error: root.settings-message;
         toggle-wifi => {root.toggle-wifi();} toggle-sound => {root.toggle-sound();}
@@ -264,12 +267,12 @@ export component GestureBar inherits Window {
     if SystemUi.covered : Cover {
         x: root.shade-x; y: root.shade-y; width: root.page-w; height: root.page-h;
         clock: root.clock; date: root.date;
-        battery: root.capacity < 0 ? "" : root.charging ? @tr("Charging · {}%", root.capacity) : @tr("Battery · {}%", root.capacity);
+        battery: root.battery-line;
     }
     if !SystemUi.covered : ShadePage {
         settings => { Preferences.show(); }
         x:root.shade-x; y:root.shade-y; width:root.page-w; height:root.page-h;
-        clock:root.clock; date:root.date; battery:root.capacity < 0 ? "" : root.charging ? @tr("Charging · {}%", root.capacity) : @tr("Battery · {}%", root.capacity);
+        clock:root.clock; date:root.date; battery:root.battery-line;
         radio:root.radio == 1; audible:root.audible == 1;
         network:root.radio < 0 ? @tr("Unavailable") : root.radio == 0 ? @tr("Off") : root.wifi ? @tr("Connected") : @tr("Disconnected");
         sound:root.audible < 0 ? @tr("Unavailable") : root.audible == 1 ? @tr("On") : @tr("Muted");

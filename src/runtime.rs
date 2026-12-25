@@ -48,6 +48,7 @@ pub struct Compositor {
     notices: notifications::Hub,
     sleep: sleep::ManualSleep,
     idle_sleep: sleep::IdleSleep,
+    low_battery: crate::low_battery::LowBattery,
     idle: crate::idle::Idle,
     /// The display may go dark by itself.
     resting: bool,
@@ -278,11 +279,10 @@ impl Compositor {
         bar.bar
             .global::<shell_ui::Preferences>()
             .set_wake_screen(wake_screen);
-        let notices = notifications::Hub::new(
-            &handle,
-            &services,
-            native || (!playground && std::env::var_os("CHEETAH_NOTIFICATIONS").is_some()),
-        )?;
+        let own_notices =
+            native || (!playground && std::env::var_os("CHEETAH_NOTIFICATIONS").is_some());
+        let notices = notifications::Hub::new(&handle, &services, own_notices)?;
+        let low_battery = crate::low_battery::LowBattery::new(&services, own_notices);
         #[cfg(feature = "phone")]
         let feedback = native
             .then(|| haptics::Haptics::connect(&services))
@@ -303,6 +303,7 @@ impl Compositor {
             notices,
             sleep: Default::default(),
             idle_sleep: Default::default(),
+            low_battery,
             idle: Default::default(),
             resting: Self::rests(native),
             accelerometer,
