@@ -304,6 +304,174 @@ msgstr "Не удалось подключиться. Проверьте пар�
 msgid "Could not list networks"
 msgstr "Не удалось получить список сетей"
 
+msgid "{n} device"
+msgid_plural "{n} devices"
+msgstr[0] "{n} устройство"
+msgstr[1] "{n} устройства"
+msgstr[2] "{n} устройств"
+
+msgid "Turning on…"
+msgstr "Включается…"
+
+msgid "Turning off…"
+msgstr "Выключается…"
+
+msgid "Disconnecting…"
+msgstr "Отключаемся…"
+
+msgid "Pairing…"
+msgstr "Создаём пару…"
+
+msgid "Out of range"
+msgstr "Не видно рядом"
+
+msgid "Not connected"
+msgstr "Не подключено"
+
+msgid "Connected · battery {}%"
+msgstr "Подключено · заряд {}%"
+
+msgid "Bluetooth is blocked by the system (rfkill)."
+msgstr "Bluetooth заблокирован системой (rfkill)."
+
+msgid "Bluetooth is busy. Try again in a moment."
+msgstr "Bluetooth занят. Попробуйте чуть позже."
+
+msgid "Bluetooth is off."
+msgstr "Bluetooth выключен."
+
+msgid "{} no longer knows this phone. Forget it here and pair again."
+msgstr "{} больше не помнит этот телефон. Забудьте устройство здесь и создайте пару заново."
+
+msgid "{} offers nothing this phone can use."
+msgstr "{}: телефону здесь нечего использовать."
+
+msgid "Pairing with {} failed. Check the number and try again."
+msgstr "Не удалось создать пару с {}. Проверьте код и попробуйте ещё раз."
+
+msgid "Nobody confirmed the pairing with {} in time."
+msgstr "Пару с {} не успели подтвердить."
+
+msgid "{} broke off the pairing."
+msgstr "{}: создание пары прервано на той стороне."
+
+msgid "{} does not answer. Check that it is on, nearby and ready to pair."
+msgstr "{} не отвечает. Проверьте, что устройство включено, находится рядом и готово к созданию пары."
+
+msgid "{} refused to pair."
+msgstr "{}: отказ в создании пары."
+
+msgid "Could not pair with {}."
+msgstr "Не удалось создать пару с {}."
+
+msgid "{} does not answer. Check that it is on and nearby."
+msgstr "{} не отвечает. Проверьте, что устройство включено и находится рядом."
+
+msgid "{} refused the connection."
+msgstr "{}: отказ в подключении."
+
+msgid "Could not connect to {}."
+msgstr "Не удалось подключиться к {}."
+
+msgid "Does {} show the same number?"
+msgstr "{} показывает то же число?"
+
+msgid "{} wants to pair with this phone"
+msgstr "{} хочет создать пару с этим телефоном"
+
+msgid "{} wants to connect to this phone"
+msgstr "{} хочет подключиться к этому телефону"
+
+msgid "Enter the number that {} shows"
+msgstr "Введите число, которое показывает {}"
+
+msgid "Enter the PIN of {}"
+msgstr "Введите PIN устройства {}"
+
+msgid "Type this number on {}, then press Enter there"
+msgstr "Наберите это число на {} и нажмите там Enter"
+
+msgid "Typed: {}"
+msgstr "Набрано: {}"
+
+msgid "Number"
+msgstr "Число"
+
+msgid "It is in the manual of the device, often 0000 or 1234."
+msgstr "Он указан в инструкции к устройству, часто 0000 или 1234."
+
+msgid "Pair only if you know this device and expect it to ask."
+msgstr "Соглашайтесь, только если знаете это устройство и ждёте запроса."
+
+msgid "Cancel"
+msgstr "Отмена"
+
+msgid "Allow"
+msgstr "Разрешить"
+
+msgid "Pair"
+msgstr "Создать пару"
+
+msgid "Use Bluetooth"
+msgstr "Использовать Bluetooth"
+
+msgid "Your devices"
+msgstr "Ваши устройства"
+
+msgid "Settings of {}"
+msgstr "Настройки: {}"
+
+msgid "New devices · searching…"
+msgstr "Новые устройства · идёт поиск…"
+
+msgid "New devices"
+msgstr "Новые устройства"
+
+msgid "Tap to pair"
+msgstr "Нажмите, чтобы создать пару"
+
+msgid "Others see this phone as “{}” while this page is open."
+msgstr "Пока эта страница открыта, другие видят телефон под именем «{}»."
+
+msgid "Turn Bluetooth on to use headphones, keyboards and other devices."
+msgstr "Включите Bluetooth, чтобы пользоваться наушниками, клавиатурами и другими устройствами."
+
+msgid "No Bluetooth adapter, or its service does not run."
+msgstr "Нет адаптера Bluetooth, или его служба не запущена."
+
+msgid "Disconnect"
+msgstr "Отключить"
+
+msgid "Trusted"
+msgstr "Доверенное"
+
+msgid "May connect without asking"
+msgstr "Может подключаться без вопросов"
+
+msgid "Name"
+msgstr "Имя"
+
+msgid "The name it gives itself"
+msgstr "Имя, которое оно сообщает само"
+
+msgid "Rename"
+msgstr "Переименовать"
+
+msgid "Address"
+msgstr "Адрес"
+
+msgid "Pairing"
+msgstr "Пара"
+
+msgid "Forget device"
+msgstr "Забыть устройство"
+
+msgid "It has to pair again after that"
+msgstr "После этого пару придётся создавать заново"
+
+msgid "Forget"
+msgstr "Забыть"
+
 msgid "{} · {}%"
 msgstr "{} · {}%"
 

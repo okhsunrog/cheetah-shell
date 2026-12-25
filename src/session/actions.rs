@@ -119,6 +119,7 @@ impl Session {
                         | Action::Expand
                         | Action::Card(_, CardAction::Menu | CardAction::Close)
                         | Action::Launch(..)
+                        | Action::Bluetooth(_)
                 )
             {
                 continue;
@@ -234,6 +235,7 @@ impl Session {
                 }
                 Action::Power(key, value) => self.power.change(key, value),
                 Action::Toggle(kind) => self.controls.push(kind),
+                Action::Bluetooth(command) => self.bluetooth.act(command),
             }
         }
         changed

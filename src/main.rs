@@ -1,6 +1,7 @@
 mod accessibility;
 mod backend;
 mod battery;
+mod bluetooth;
 mod burst;
 // Only the phone chooses its refresh rate.
 #[cfg_attr(not(feature = "phone"), allow(dead_code))]

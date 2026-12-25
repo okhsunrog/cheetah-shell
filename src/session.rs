@@ -22,6 +22,7 @@ pub struct Session {
     controls: controls::Controls,
     wifi: crate::wifi::Controller,
     power: crate::battery::Controller,
+    pub bluetooth: crate::bluetooth::Controller,
     list_drag: Option<([f64; 2], bool)>,
     message_until: Option<Instant>,
     burst: crate::burst::Burst,
@@ -74,6 +75,11 @@ impl Session {
         if input.playground.is_none() {
             settings_dirty |= self.power.update(services, ui, visible);
             settings_dirty |= self.wifi.update(services, ui, visible);
+        }
+        let bluetooth = self.bluetooth.update(ui, visible);
+        settings_dirty |= bluetooth.page;
+        if bluetooth.shade {
+            ui.invalidate_notices();
         }
         if dirty {
             ui.invalidate_chrome();

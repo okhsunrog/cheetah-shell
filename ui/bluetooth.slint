@@ -1,0 +1,87 @@
+// What the shell knows of Bluetooth. src/bluetooth.rs writes it.
+export enum BluetoothPower { missing, off, on, turning-on, turning-off }
+export enum BluetoothKind { other, headphones, speaker, phone, computer, keyboard, mouse, gamepad, display }
+export enum BluetoothState { idle, connected, connecting, disconnecting, pairing, away }
+// A number to compare, to type here or to type there, or only a yes.
+export enum BluetoothAsk { none, compare, pair, service, number, pin, show }
+export enum BluetoothFault { none, other, silent, refused, wrong, late, ended, forgotten, useless, busy, off, blocked }
+export struct BluetoothDevice {
+    key: string, name: string, address: string, kind: BluetoothKind, state: BluetoothState, battery: int, trusted: bool,
+}
+export struct BluetoothQuestion { id: int, ask: BluetoothAsk, name: string, code: string, typed: int }
+
+export global BluetoothUi {
+    in property <BluetoothPower> power;
+    in property <int> count;
+    // One of the connected devices.
+    in property <string> name;
+    in property <string> own-name;
+    in property <bool> searching;
+    in property <[BluetoothDevice]> mine;
+    in property <[BluetoothDevice]> found;
+    in-out property <BluetoothDevice> selected;
+    in-out property <string> new-name;
+    in property <BluetoothQuestion> question;
+    in-out property <string> typed;
+    in property <BluetoothFault> fault;
+    in property <bool> fault-pairing;
+    in property <string> fault-name;
+    callback switch();
+    callback tap(BluetoothDevice);
+    callback pair(BluetoothDevice);
+    callback trust(string, bool);
+    callback rename(string, string);
+    callback forget(string);
+    callback answer(int, bool, string);
+    // The error has been read.
+    callback dismiss();
+
+    // Empty if On or Off says it all.
+    private property <string> news: self.power == BluetoothPower.missing ? @tr("Unavailable") :
+        self.power == BluetoothPower.turning-on ? @tr("Turning on…") :
+        self.power == BluetoothPower.turning-off ? @tr("Turning off…") :
+        self.power == BluetoothPower.off || self.count == 0 ? "" :
+        self.count == 1 ? self.name : @tr("{n} device" | "{n} devices" % self.count);
+    out property <bool> lit: self.power == BluetoothPower.on || self.power == BluetoothPower.turning-on;
+    out property <string> status: self.news != "" ? self.news : self.lit ? @tr("On") : @tr("Off");
+    out property <string> detail: self.news != "" ? self.news : self.lit ? @tr("tile" => "On") : @tr("tile" => "Off");
+
+    public pure function state-of(device: BluetoothDevice) -> string {
+        return device.state == BluetoothState.connecting ? @tr("Connecting…") :
+            device.state == BluetoothState.disconnecting ? @tr("Disconnecting…") :
+            device.state == BluetoothState.pairing ? @tr("Pairing…") :
+            device.state == BluetoothState.away ? @tr("Out of range") :
+            device.state == BluetoothState.idle ? @tr("Not connected") :
+            device.battery < 0 ? @tr("Connected") : @tr("Connected · battery {}%", device.battery);
+    }
+    public pure function glyph(kind: BluetoothKind) -> image {
+        return kind == BluetoothKind.headphones ? @image-url("icons/material/hardware_headphones.svg") :
+            kind == BluetoothKind.speaker ? @image-url("icons/material/hardware_speaker.svg") :
+            kind == BluetoothKind.phone ? @image-url("icons/material/hardware_smartphone.svg") :
+            kind == BluetoothKind.computer ? @image-url("icons/material/hardware_computer.svg") :
+            kind == BluetoothKind.keyboard ? @image-url("icons/material/hardware_keyboard.svg") :
+            kind == BluetoothKind.mouse ? @image-url("icons/material/hardware_mouse.svg") :
+            kind == BluetoothKind.gamepad ? @image-url("icons/material/hardware_videogame_asset.svg") :
+            kind == BluetoothKind.display ? @image-url("icons/material/hardware_tv.svg") :
+            @image-url("icons/material/device_bluetooth.svg");
+    }
+    out property <string> message:
+        self.fault == BluetoothFault.none ? "" :
+        self.fault == BluetoothFault.blocked ? @tr("Bluetooth is blocked by the system (rfkill).") :
+        self.fault == BluetoothFault.busy ? @tr("Bluetooth is busy. Try again in a moment.") :
+        self.fault == BluetoothFault.off ? @tr("Bluetooth is off.") :
+        self.fault-name == "" ? @tr("Could not change setting") :
+        self.fault == BluetoothFault.forgotten ? @tr("{} no longer knows this phone. Forget it here and pair again.", self.fault-name) :
+        self.fault == BluetoothFault.useless ? @tr("{} offers nothing this phone can use.", self.fault-name) :
+        self.fault == BluetoothFault.wrong ? @tr("Pairing with {} failed. Check the number and try again.", self.fault-name) :
+        self.fault == BluetoothFault.late ? @tr("Nobody confirmed the pairing with {} in time.", self.fault-name) :
+        self.fault == BluetoothFault.ended ? @tr("{} broke off the pairing.", self.fault-name) :
+        self.fault-pairing ? (
+            self.fault == BluetoothFault.silent ? @tr("{} does not answer. Check that it is on, nearby and ready to pair.", self.fault-name) :
+            self.fault == BluetoothFault.refused ? @tr("{} refused to pair.", self.fault-name) :
+            @tr("Could not pair with {}.", self.fault-name)
+        ) :
+        self.fault == BluetoothFault.silent ? @tr("{} does not answer. Check that it is on and nearby.", self.fault-name) :
+        self.fault == BluetoothFault.refused ? @tr("{} refused the connection.", self.fault-name) :
+        @tr("Could not connect to {}.", self.fault-name);
+}
