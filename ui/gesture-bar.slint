@@ -39,6 +39,8 @@ export component GestureBar inherits Window {
     in property <string> clock;
     in property <bool> side-status;
     in property <bool> beside-camera;
+    in property <int> torch: -1;
+    callback toggle-torch();
     in property <string> stacked-clock;
     if !root.side-status && SystemUi.notices.length > 0 : Image {
         x: 56px; y: 8px; width: 16px; height: 16px;
@@ -272,7 +274,7 @@ export component GestureBar inherits Window {
         network:root.radio < 0 ? @tr("Unavailable") : root.radio == 0 ? @tr("Off") : root.wifi ? @tr("Connected") : @tr("Disconnected");
         sound:root.audible < 0 ? @tr("Unavailable") : root.audible == 1 ? @tr("On") : @tr("Muted");
         message:root.settings-message;
-        beside-camera: root.beside-camera; toggle-bar => {root.toggle-bar();}
+        torch: root.torch; toggle-torch => {root.toggle-torch();}
         rotation-locked: root.rotation-locked; toggle-rotation => {root.toggle-rotation();}
         toggle-wifi => {root.toggle-wifi();} toggle-sound => {root.toggle-sound();} close => {root.close-shade();}
     }

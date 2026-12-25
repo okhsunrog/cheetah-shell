@@ -40,6 +40,7 @@ mod state;
 mod status;
 mod system;
 mod timeline;
+mod torch;
 #[cfg(feature = "phone")]
 mod transaction;
 

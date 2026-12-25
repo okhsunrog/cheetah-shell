@@ -48,9 +48,89 @@ impl Language {
     }
 }
 
+/// The day as people say it. `language` is a resolved one.
+pub fn day(language: Language, date: chrono::NaiveDate) -> String {
+    use chrono::Datelike;
+    let (days, months) = if language == Language::Russian {
+        (
+            [
+                "Понедельник",
+                "Вторник",
+                "Среда",
+                "Четверг",
+                "Пятница",
+                "Суббота",
+                "Воскресенье",
+            ],
+            [
+                "января",
+                "февраля",
+                "марта",
+                "апреля",
+                "мая",
+                "июня",
+                "июля",
+                "августа",
+                "сентября",
+                "октября",
+                "ноября",
+                "декабря",
+            ],
+        )
+    } else {
+        (
+            [
+                "Monday",
+                "Tuesday",
+                "Wednesday",
+                "Thursday",
+                "Friday",
+                "Saturday",
+                "Sunday",
+            ],
+            [
+                "January",
+                "February",
+                "March",
+                "April",
+                "May",
+                "June",
+                "July",
+                "August",
+                "September",
+                "October",
+                "November",
+                "December",
+            ],
+        )
+    };
+    format!(
+        "{}, {} {}",
+        days[date.weekday().num_days_from_monday() as usize],
+        date.day(),
+        months[date.month0() as usize]
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_day_is_written_out() {
+        let day_of = |l, y, m, d| day(l, chrono::NaiveDate::from_ymd_opt(y, m, d).unwrap());
+        assert_eq!(
+            day_of(Language::Russian, 2026, 12, 25),
+            "Пятница, 25 декабря"
+        );
+        assert_eq!(
+            day_of(Language::Russian, 2027, 1, 3),
+            "Воскресенье, 3 января"
+        );
+        assert_eq!(
+            day_of(Language::English, 2026, 12, 25),
+            "Friday, 25 December"
+        );
+    }
     #[test]
     fn supported_languages_and_fallback() {
         let resolve = |langs: &[&str]| system_language(langs.iter().map(|s| s.to_string()));

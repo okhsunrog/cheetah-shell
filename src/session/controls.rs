@@ -91,6 +91,9 @@ impl Controls {
             dirty |= radio != ui.bar.get_radio();
             ui.bar.set_radio(radio);
         }
+        let torch = state.torch.map_or(-1, i32::from);
+        dirty |= torch != ui.bar.get_torch();
+        ui.bar.set_torch(torch);
         let prefs = ui.bar.global::<Preferences>();
         if let Some(sound) = state.sound {
             dirty |= ui.bar.get_audible() != i32::from(sound.audible)

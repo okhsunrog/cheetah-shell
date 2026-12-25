@@ -67,12 +67,6 @@ msgstr "Выключить"
 msgid "Shutting down…"
 msgstr "Выключение…"
 
-msgid "Auto-rotate off"
-msgstr "Автоповорот выключен"
-
-msgid "Auto-rotate on"
-msgstr "Автоповорот включён"
-
 msgid "Notifications"
 msgstr "Уведомления"
 
@@ -249,12 +243,6 @@ msgstr "Wi-Fi подключён"
 
 msgid "Wi-Fi disconnected"
 msgstr "Wi-Fi отключён"
-
-msgid "Landscape bar · By camera"
-msgstr "Панель в альбомном режиме · У камеры"
-
-msgid "Landscape bar · Top"
-msgstr "Панель в альбомном режиме · Сверху"
 
 msgid "Charging · {}%"
 msgstr "Зарядка · {}%"
@@ -900,3 +888,17 @@ msgstr "Сменить PIN"
 
 msgid "After five wrong PINs you have to wait, each time longer. A security chip does the counting, a restart does not end it."
 msgstr "После пяти неверных PIN придётся ждать, каждый раз дольше. Попытки считает чип безопасности, перезагрузка ожидание не прерывает."
+
+msgid "Banners hidden"
+msgstr "Баннеры скрыты"
+
+msgid "Flashlight"
+msgstr "Фонарик"
+
+msgctxt "tile"
+msgid "On"
+msgstr "Вкл."
+
+msgctxt "tile"
+msgid "Off"
+msgstr "Выкл."

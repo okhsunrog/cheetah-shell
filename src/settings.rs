@@ -16,6 +16,7 @@ trait NetworkManager {
 
 pub enum Toggle {
     Wifi,
+    Torch,
     Sound,
     Volume(i32),
     SetVolume(u32),
@@ -35,6 +36,7 @@ pub struct Sound {
 pub struct Settings {
     pub radio: Option<Result<bool, anyhow::Error>>,
     pub sound: Option<Sound>,
+    pub torch: Option<bool>,
     pub failed: bool,
 }
 
@@ -130,7 +132,13 @@ pub fn request(services: &crate::services::Services, change: Option<Toggle>) -> 
             Some(Toggle::Volume(_) | Toggle::SetVolume(_) | Toggle::Sound)
         );
         let toggle_wifi = matches!(change, Some(Toggle::Wifi));
-        let change_audio = change.is_some() && !toggle_wifi;
+        let toggle_torch = matches!(change, Some(Toggle::Torch));
+        let change_audio = change.is_some() && !toggle_wifi && !toggle_torch;
+        let lamp = if toggle_torch {
+            crate::torch::toggle()
+        } else {
+            Ok(())
+        };
         let sound = tokio::task::spawn_blocking(move || audio(change.as_ref()));
         let radio = if volume_only {
             None
@@ -142,6 +150,8 @@ pub fn request(services: &crate::services::Services, change: Option<Toggle>) -> 
             radio.as_ref().and_then(|r| r.as_ref().err())
         } else if change_audio {
             audible.as_ref().err()
+        } else if toggle_torch {
+            lamp.as_ref().err()
         } else {
             None
         };
@@ -152,6 +162,7 @@ pub fn request(services: &crate::services::Services, change: Option<Toggle>) -> 
         Settings {
             radio,
             sound: audible.ok(),
+            torch: crate::torch::state(),
             failed,
         }
     })

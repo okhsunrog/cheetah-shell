@@ -1,4 +1,5 @@
 import {SystemUi, NoticeCard} from "system.slint";
+import {Preferences} from "settings.slint";
 import {Theme} from "../look/theme.slint";
 export struct AppTile { app-index: int, title: string, icon: image, has-icon: bool, initial: string }
 export component AppButton inherits Rectangle {
@@ -82,15 +83,18 @@ export component AppDrawer inherits Rectangle {
 }
 component Setting inherits Rectangle {
     in property <string> title; in property <string> detail;
-    in property <bool> active; in property <image> glyph;
+    in property <bool> active; in property <bool> available: true; in property <image> glyph;
     callback toggle();
     background: active ? Theme.primary-container : Theme.surface-container; border-radius: 19px;
+    opacity: root.available ? 1 : 0.55;
     accessible-role: button; accessible-label: title + " " + detail; accessible-action-default => {root.toggle();}
-    private property <bool> compact: self.height < 80px;
-    Image { x: 14px; y: root.compact ? (root.height - self.height)/2 : 12px; width: 21px; height: 21px; source: root.glyph; colorize: root.active ? #123c32 : #e1efec; }
-    Text { x: root.compact ? 48px : 14px; y: root.compact ? 12px : 40px; text: root.title; color: root.active ? Theme.on-primary-container : white; font-size: 15px; font-weight: 600; }
-    Text { x: root.compact ? 48px : 14px; y: root.compact ? 34px : 60px; text: root.detail; color: root.active ? #365f53 : #b8c6c7; font-size: 12px; }
-    TouchArea { clicked => {root.toggle();} }
+    Image { x: 14px; width: 22px; height: 22px; source: root.glyph; colorize: root.active ? #123c32 : #e1efec; }
+    VerticalLayout {
+        x: 48px; width: parent.width - self.x - 8px; alignment: center; spacing: 1px;
+        Text { text: root.title; color: root.active ? Theme.on-primary-container : white; font-size: 15px; font-weight: 600; overflow: elide; }
+        if root.detail != "" : Text { text: root.detail; color: root.active ? #365f53 : #b8c6c7; font-size: 12px; overflow: elide; }
+    }
+    TouchArea { enabled: root.available; clicked => {root.toggle();} }
 }
 export component ShadePage inherits Rectangle {
     callback settings();
@@ -98,8 +102,8 @@ export component ShadePage inherits Rectangle {
     in property <string> network; in property <string> sound;
     in property <bool> radio; in property <bool> audible;
     in property <string> message;
-    in property <bool> beside-camera; callback toggle-bar();
     in property <bool> rotation-locked; callback toggle-rotation();
+    in property <int> torch; callback toggle-torch();
     callback toggle-wifi(); callback toggle-sound(); callback close();
     // The compositor lays frosted glass under the page.
     background: transparent;
@@ -115,34 +119,37 @@ export component ShadePage inherits Rectangle {
         TouchArea { clicked => {root.settings();} }
     }
     // The hardware compositor supplies the shared brightness rail above the tiles.
-    tiles := HorizontalLayout {
-        x: root.pad; y: root.compact ? 142px : 185px; width: (root.split ? parent.width / 2 : parent.width) - 2*root.pad; height: root.compact ? 66px : 84px; spacing: 10px;
-        Setting { title: "Wi-Fi"; detail: root.network; active: root.radio; glyph: @image-url("icons/wifi.svg"); toggle => {root.toggle-wifi();} }
-        Setting { title: @tr("Sound"); detail: root.sound; active: root.audible; glyph: @image-url("icons/speaker.svg"); toggle => {root.toggle-sound();} }
-    }
-    rotate := Rectangle {
-        accessible-role: button; accessible-label: @tr("Auto-rotate"); accessible-action-default => {root.toggle-rotation();}
-        x: root.pad; y: tiles.y + tiles.height + 10px; height: 44px; width: tiles.width; border-radius: Theme.corner-medium;
-        background: root.rotation-locked ? Theme.surface-container : Theme.primary-container;
-        Text { text: root.rotation-locked ? @tr("Auto-rotate off") : @tr("Auto-rotate on"); horizontal-alignment: center; vertical-alignment: center; color: root.rotation-locked ? Theme.on-surface : #102b30; }
-        TouchArea { clicked => { root.toggle-rotation(); } }
-    }
-    placement := Rectangle {
-        x: root.pad; y: rotate.y + rotate.height + 8px; width: tiles.width; height: 44px;
-        background: Theme.surface-container; border-radius: Theme.corner-medium;
-        accessible-role: button; accessible-label: label.text; accessible-action-default => {root.toggle-bar();}
-        label := Text {
-            text: root.beside-camera ? @tr("Landscape bar · By camera") : @tr("Landscape bar · Top");
-            horizontal-alignment: center; vertical-alignment: center; color: Theme.on-surface;
-        }
-        TouchArea { clicked => {root.toggle-bar();} }
+    tiles := Rectangle {
+        property <length> gap: 8px;
+        property <length> cell-w: (self.width - self.gap) / 2;
+        property <length> cell-h: root.compact ? 54px : 60px;
+        x: root.pad; y: root.compact ? 142px : 185px; width: (root.split ? parent.width / 2 : parent.width) - 2*root.pad;
+        height: 3 * self.cell-h + 2 * self.gap;
+        Setting { width: tiles.cell-w; height: tiles.cell-h; x: 0; y: 0;
+            title: "Wi-Fi"; detail: root.network; active: root.radio; glyph: @image-url("icons/wifi.svg"); toggle => {root.toggle-wifi();} }
+        Setting { width: tiles.cell-w; height: tiles.cell-h; x: tiles.cell-w + tiles.gap; y: 0;
+            title: @tr("Sound"); detail: root.sound; active: root.audible; glyph: @image-url("icons/speaker.svg"); toggle => {root.toggle-sound();} }
+        Setting { width: tiles.cell-w; height: tiles.cell-h; x: 0; y: tiles.cell-h + tiles.gap;
+            title: @tr("Do not disturb"); detail: SystemUi.quiet ? @tr("Banners hidden") : @tr("tile" => "Off"); active: SystemUi.quiet;
+            glyph: @image-url("icons/material/notification_do_not_disturb_on.svg"); toggle => {SystemUi.toggle-quiet();} }
+        Setting { width: tiles.cell-w; height: tiles.cell-h; x: tiles.cell-w + tiles.gap; y: tiles.cell-h + tiles.gap;
+            title: @tr("Auto-rotate"); detail: root.rotation-locked ? @tr("tile" => "Off") : @tr("tile" => "On"); active: !root.rotation-locked;
+            glyph: @image-url("icons/material/device_screen_rotation.svg"); toggle => {root.toggle-rotation();} }
+        Setting { width: tiles.cell-w; height: tiles.cell-h; x: 0; y: 2 * (tiles.cell-h + tiles.gap);
+            title: @tr("Night Light"); active: Preferences.night-active;
+            detail: Preferences.screen.night == 2 ? @tr("Schedule") : Preferences.night-active ? @tr("tile" => "On") : @tr("tile" => "Off");
+            glyph: @image-url("icons/material/image_brightness_3.svg"); toggle => {Preferences.screen.night = Preferences.night-active ? 0 : 1;} }
+        Setting { width: tiles.cell-w; height: tiles.cell-h; x: tiles.cell-w + tiles.gap; y: 2 * (tiles.cell-h + tiles.gap);
+            title: @tr("Flashlight"); active: root.torch == 1; available: root.torch >= 0;
+            detail: root.torch < 0 ? @tr("Unavailable") : root.torch == 1 ? @tr("tile" => "On") : @tr("tile" => "Off");
+            glyph: @image-url("icons/material/device_flashlight_on.svg"); toggle => {root.toggle-torch();} }
     }
     property <int> page-index;
     property <bool> split: self.width >= 600px && self.height < 600px;
     notice-area := Rectangle {
         x: root.split ? parent.width / 2 + 8px : root.pad;
         // The brightness rail spans both columns. Its whole row owns input.
-        y: root.split ? tiles.y : placement.y + placement.height + 6px;
+        y: root.split ? tiles.y : tiles.y + tiles.height + 8px;
         width: parent.width - self.x - root.pad;
         // Leave room for a complete card and its actions on short displays.
         height: max(root.split ? min(176px, parent.height - self.y) : 0px,

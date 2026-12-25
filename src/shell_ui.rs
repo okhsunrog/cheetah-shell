@@ -265,7 +265,7 @@ pub fn render_bar(
     let locale = crate::language::load().apply(&bar)?;
     bar.show()?;
     let status = crate::status::Status::read();
-    apply_status(&bar, &status);
+    apply_status(&bar, &status, locale);
     let actions = Rc::new(RefCell::new(Vec::new()));
     macro_rules! on {
         ($name:ident($($arg:ident),*) => $action:expr) => {{
@@ -314,6 +314,7 @@ pub fn render_bar(
     on!(on_toggle_bar() => Action::ToggleBar);
     on!(on_toggle_rotation() => Action::Rotate);
     on!(on_toggle_wifi() => Action::Toggle(Toggle::Wifi));
+    on!(on_toggle_torch() => Action::Toggle(Toggle::Torch));
     on!(on_toggle_sound() => Action::Toggle(Toggle::Sound));
     on!(on_close_shade() => Action::Close);
     let prefs = bar.global::<Preferences>();
@@ -404,8 +405,8 @@ pub struct ShellUi {
     observed_status: Option<crate::status::Status>,
 }
 use crate::services::preferences::{PinChange, Pins, config_file, read_pins};
-fn apply_status(bar: &GestureBar, status: &crate::status::Status) {
-    bar.set_date(chrono::Local::now().format("%d.%m.%Y").to_string().into());
+fn apply_status(bar: &GestureBar, status: &crate::status::Status, locale: Language) {
+    bar.set_date(crate::language::day(locale, chrono::Local::now().date_naive()).into());
     bar.set_stacked_clock(status.clock.replace(':', "\n").into());
     bar.set_clock(status.clock.as_str().into());
     bar.set_capacity(status.battery);
@@ -421,6 +422,7 @@ impl ShellUi {
     }
     pub fn change_language(&mut self, choice: Language) -> Result<()> {
         self.locale = choice.apply(&self.bar)?;
+        apply_status(&self.bar, &self.status, self.locale);
         self.bar.set_settings_error(SettingsError::None);
         self.headers.clear();
         self.sort_apps();
@@ -485,7 +487,7 @@ impl ShellUi {
         if self.status.battery != status.battery || self.status.charging != status.charging {
             self.invalidate_settings();
         }
-        apply_status(&self.bar, &status);
+        apply_status(&self.bar, &status, self.locale);
         self.status = status;
         self.tiles.invalidate(&[Tile::Status, Tile::Shade]);
         true
