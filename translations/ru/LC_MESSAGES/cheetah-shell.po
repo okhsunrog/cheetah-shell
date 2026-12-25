@@ -1145,3 +1145,14 @@ msgstr "Первое приложение ждёт полминуты"
 
 msgid "While it runs Android takes about 800 MB of memory and some of the battery, also with the display off. Stopping it closes its applications."
 msgstr "Пока Android работает, он занимает около 800 МБ памяти и немного расходует батарею, даже с погасшим экраном. При остановке его приложения закроются."
+msgid "Previous track"
+msgstr "Предыдущий трек"
+
+msgid "Next track"
+msgstr "Следующий трек"
+
+msgid "Play"
+msgstr "Воспроизвести"
+
+msgid "Pause"
+msgstr "Пауза"

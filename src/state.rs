@@ -71,6 +71,8 @@ pub struct ShellState {
     pub overlays: crate::system::Overlays,
     pub notices: crate::notifications::Model,
     pub notice_actions: Vec<crate::notifications::Request>,
+    pub media: crate::media::Model,
+    pub media_orders: Vec<crate::media::Order>,
     pub orientation: crate::panel::Rotation,
     pub rotation_mode: crate::display::RotationMode,
     pub close: bool,
@@ -122,6 +124,8 @@ impl ShellState {
             overlays: Default::default(),
             notices: Default::default(),
             notice_actions: vec![],
+            media: Default::default(),
+            media_orders: vec![],
             orientation: crate::panel::Rotation::Upright,
             rotation_mode: Default::default(),
             close: false,
@@ -178,6 +182,14 @@ impl ShellState {
                     require_swipe: true
                 }
         ) || (self.screen == Screen::Workspace && self.pin.changing())
+    }
+
+    /// Whether a card with the media player is on the screen: on the shade, or
+    /// on the cover without the keys of the PIN.
+    pub fn shows_media(&self) -> bool {
+        let covered = self.covered() && !self.pin.open();
+        let shade = self.policy().view().is_some() && self.shade.position > 0.;
+        !self.dark() && !self.lock.held() && (covered || shade)
     }
 
     /// The swipe. With a PIN it only brings the keys.

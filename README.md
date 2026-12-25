@@ -5,6 +5,7 @@ A Smithay compositor for the Pixel 7 Pro. The native session drives the DSI pane
 [Scene policy and ownership](docs/0020-scene-policy.md) maps each decision to its writer, the displayed frame and the checks a new layer needs.
 [Application lifecycle](docs/0021-application-lifecycle.md) covers foreground and background windows, pressure handling and manual reopening.
 [Android windows](docs/0024-android-windows.md) says what the shell does for the applications of droidloom.
+[Media](docs/0026-media.md) covers the card of the player and the keys of a headset.
 [Architecture decision](docs/0005-shell-boundaries.md) — Smithay and the built-in Slint UI share one process. The compositor owns Overview, including card headers and menus. Blocking service calls run outside the frame loop.
 [Compositor rework and acceptance](docs/0014-compositor-completion.md) tracks the integration checks and the separate on-device checklist.
 [Architecture review](docs/0019-compositor-review.md) follows an interaction through the new code and ranks the remaining risks.
@@ -500,6 +501,11 @@ repeat, drag the right-hand slider, or tap its speaker icon to mute. The
 panel times out three seconds after the last operation. It remains
 interactive beside the power menu. Showing or hiding it leaves the menu
 buttons in place. Power actions still take a single tap.
+
+The player that plays, or played last, has a card under the tiles of the
+shade and on the cover, and it gets the media keys of a headset, also in the
+dark. The [media notes](docs/0026-media.md) say which player that is and what
+works at a cover with a PIN.
 
 The shell owns `org.freedesktop.Notifications` on the session bus in DRM
 mode. Pull a banner down to see the list. Swipe it sideways to dismiss it

@@ -12,6 +12,7 @@ accesskit_unix = { version = "0.24", default-features = false, features = ["toki
 anyhow = "1.0.105"
 cheetah-look = { version = "0.1.0", path = "look" }
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
+data-url = "0.3.2"
 evdev = { version = "0.13.2", optional = true }
 freedesktop-desktop-entry = "0.8.4"
 freedesktop-icons = "0.4.0"
@@ -20,6 +21,7 @@ glow = "0.18.0"
 i-slint-core = { version = "1.20.0", path = ".deps/slint/internal/core", default-features = false, features = ["accessibility-text"] }
 i-slint-renderer-femtovg = { version = "1.20.0", path = ".deps/slint/internal/renderers/femtovg", features = ["opengl"] }
 i-slint-renderer-skia = { version = "1.20.0", path = ".deps/slint/internal/renderers/skia", default-features = false, features = ["vulkan", "wgpu-31"], optional = true }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 libpulse-binding = "2.30.1"
 png = "0.18.1"
 serde = { version = "1.0.230", features = ["derive"] }

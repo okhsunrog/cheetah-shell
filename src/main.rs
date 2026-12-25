@@ -20,6 +20,7 @@ mod haptics;
 mod idle;
 #[cfg(feature = "phone")]
 mod kms;
+mod media;
 mod monitor;
 mod notifications;
 mod osk;

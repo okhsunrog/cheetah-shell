@@ -48,6 +48,7 @@ pub struct Compositor {
     shell: ShellState,
     session: session::Session,
     notices: notifications::Hub,
+    media: crate::media::Media,
     sleep: sleep::ManualSleep,
     idle_sleep: sleep::IdleSleep,
     idle: crate::idle::Idle,
@@ -284,6 +285,12 @@ impl Compositor {
             &services,
             native || (!playground && std::env::var_os("CHEETAH_NOTIFICATIONS").is_some()),
         )?;
+        // Another session leaves the players of its computer alone.
+        let media = if native || std::env::var_os("CHEETAH_MEDIA").is_some() {
+            crate::media::Media::start(&handle, &services)?
+        } else {
+            Default::default()
+        };
         #[cfg(feature = "phone")]
         let feedback = native
             .then(|| haptics::Haptics::connect(&services))
@@ -303,6 +310,7 @@ impl Compositor {
             shell,
             session,
             notices,
+            media,
             sleep: Default::default(),
             idle_sleep: Default::default(),
             idle: Default::default(),

@@ -74,6 +74,7 @@ impl Compositor {
                 .then(slint::platform::duration_until_next_timer_update)
                 .flatten(),
             self.notices.timeout(),
+            self.media.timeout(now),
             self.shell
                 .router
                 .volume_key
@@ -402,6 +403,8 @@ impl Compositor {
             self.server.editor_tapped();
         }
         self.notices
+            .update(&mut self.shell, &mut self.bar, &self.services);
+        self.media
             .update(&mut self.shell, &mut self.bar, &self.services);
         let now = Instant::now();
         self.shell.poll_handle(now);

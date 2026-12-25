@@ -70,7 +70,8 @@ impl Light {
     }
 }
 enum Contact {
-    Cover([f64; 2]),
+    /// And the button of the player that it began on. A swipe may begin there.
+    Cover([f64; 2], Option<crate::media::Press>),
     /// A key of the PIN has done its work when it was pressed.
     Pad,
     Power(Option<crate::power_menu::Choice>),
@@ -109,6 +110,11 @@ enum Contact {
         start: [f64; 2],
         open: bool,
         revision: crate::notifications::Revision,
+    },
+    /// On the line of the player.
+    Seek {
+        start: [f64; 2],
+        turn: u64,
     },
 }
 /// Locations are normalized to the whole, unrotated output, as in libinput.
@@ -174,6 +180,27 @@ impl ShellState {
             self.cancel(now);
         }
         self.cards = Default::default();
+    }
+    /// The card of the player comes, goes or gets another player, and what is
+    /// below it on the shade moves. A tap must not reach something else.
+    pub fn media_changed(&mut self, now: Instant) {
+        let stale = match self.router.contact {
+            Some(Contact::Shade { .. }) => self.gesture().accepts(Kind::Tap),
+            Some(Contact::Seek { .. }) => true,
+            _ => false,
+        };
+        if stale {
+            self.cancel(now);
+        }
+    }
+    /// The button of the player on the displayed cover.
+    fn media_hit(
+        &self,
+        p: [f64; 2],
+        frame: Option<&crate::layout::ShellFrame>,
+    ) -> Option<crate::media::Press> {
+        let press = frame?.media.as_ref()?.hit(frame?.pixel(p))?;
+        self.media.accepts(press).then_some(press)
     }
     fn system_hit(
         &self,
@@ -323,6 +350,7 @@ impl ShellState {
             target,
             Target::Audio { .. }
                 | Target::Cover
+                | Target::Media(_)
                 | Target::Pad(_)
                 | Target::Banner(..)
                 | Target::Power(_)
@@ -342,7 +370,9 @@ impl ShellState {
                 }
                 Contact::Audio(mute)
             }
-            Target::Cover => Contact::Cover(p),
+            Target::Cover => Contact::Cover(p, None),
+            Target::Media(press) => Contact::Cover(p, Some(press)),
+            Target::Seek(turn) => Contact::Seek { start: p, turn },
             Target::Pad(key) => {
                 self.press_pad(key);
                 Contact::Pad
@@ -449,7 +479,7 @@ impl ShellState {
                 .observe(contact, p, self.router.back.extent);
         }
         match self.router.contact {
-            Some(Contact::Cover(start)) => {
+            Some(Contact::Cover(start, _)) => {
                 if !self.pin.open() {
                     self.pull = ((start[1] - p[1]) * self.height_dp).clamp(0., 150.);
                 }
@@ -505,6 +535,21 @@ impl ShellState {
             Some(Contact::Shade { .. }) => {
                 self.shade.motion(p[1]);
             }
+            Some(Contact::Seek { start, .. }) => match self.router.arena.winner() {
+                Some(Kind::Seek) => {
+                    self.media.held = Some(self.media.part(p[0] * self.light.width));
+                }
+                Some(Kind::Shade) => {
+                    self.shade.begin(start[1], now);
+                    self.shade.motion(p[1]);
+                    self.router.contact = Some(Contact::Shade {
+                        start,
+                        open: true,
+                        revision: self.notices.revision,
+                    });
+                }
+                _ => {}
+            },
             Some(Contact::Launcher { start, .. })
                 if self.router.arena.winner() == Some(Kind::Shade) =>
             {
@@ -576,6 +621,7 @@ impl ShellState {
         match finish.motion {
             Motion::None => {}
             Motion::ResetCover => self.pull = 0.,
+            Motion::LeaveLine => self.media.held = None,
             Motion::CancelDeck => self.wm.lift.cancel(now),
             Motion::FinishDeck => self.wm.finish_deck(now),
             Motion::CancelDrawer => self.drawer.cancel(now),
@@ -589,6 +635,7 @@ impl ShellState {
             Action::Uncover => self.uncover(),
             Action::LeavePad => self.pin.close(),
             Action::ReleaseKey => self.pin.release(),
+            Action::Media(order) => self.media_orders.push(order),
             Action::Volume { mute } => {
                 if mute {
                     self.router.events.push(ShellEvent::Mute);

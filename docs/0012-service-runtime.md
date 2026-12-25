@@ -22,7 +22,9 @@ temporary charging policies still have their own deadlines.
 
 The orientation task retains its owner-change subscription. The ambient
 light task keeps a dedicated bus connection so that dropping it releases
-the claim. Notifications own a session bus name. PulseAudio calls use
+the claim. Notifications own a session bus name. The media players have a
+session connection of their own, which waits for signals and sleeps between
+them. PulseAudio calls use
 `spawn_blocking` and panel writes use Tokio filesystem operations. These
 operations may create auxiliary threads. AccessKit also runs its own
 accessibility context. The separate power daemon uses its own Tokio

@@ -7,6 +7,8 @@ export {Header, CardAction} from "recents.slint";
 export {PowerUi, BatteryData, PowerOffer, ScreenPrefs, PanelSize, Preferences, NetworkRow, OutputRow, Section, Language, WifiNotice, NetworkState, PinState, AndroidState} from "settings.slint";
 import {BluetoothUi} from "bluetooth.slint";
 export {BluetoothUi, BluetoothDevice, BluetoothPower, BluetoothKind, BluetoothState, BluetoothAsk, BluetoothFault, BluetoothQuestion} from "bluetooth.slint";
+import {MediaUi} from "media.slint";
+export {MediaUi, MediaView, MediaProgress, MediaPlace, MediaKey} from "media.slint";
 component Meter inherits Rectangle {
     in property <string> name;
     in property <string> amount;
@@ -275,7 +277,12 @@ export component GestureBar inherits Window {
         clock: root.clock; date: root.date;
         battery: root.capacity < 0 ? "" : root.charging ? @tr("Charging · {}%", root.capacity) : @tr("Battery · {}%", root.capacity);
     }
-    if !SystemUi.covered : ShadePage {
+    out property <length> media-x: shade.media-x;
+    out property <length> media-y: shade.media-y;
+    out property <length> media-width: shade.media-width;
+    out property <length> media-height: shade.media-height;
+    shade := ShadePage {
+        visible: !SystemUi.covered;
         settings => { Preferences.show(); }
         x:root.shade-x; y:root.shade-y; width:root.page-w; height:root.page-h;
         clock:root.clock; date:root.date; battery:root.capacity < 0 ? "" : root.charging ? @tr("Charging · {}%", root.capacity) : @tr("Battery · {}%", root.capacity);

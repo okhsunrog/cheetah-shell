@@ -48,6 +48,11 @@ are still valid. A touch that only dismissed a popup has no such route.
 Cancelling never resumes the old client stream. The arrow retracts on
 the motion clock, using static atlas samples throughout.
 
+The buttons of the player on the cover are a part of the contact with the
+cover: a swipe that begins on one still opens it. On the line in the shade
+a finger that moves along goes to another place of the track, one that
+moves up or down takes the shade.
+
 The notification list freezes its revision on press. A mutation before
 release invalidates that tap. The inbox checks again under its mutex
 before issuing a command. Replacing a notification while preserving its
