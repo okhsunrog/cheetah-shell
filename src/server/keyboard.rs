@@ -1,6 +1,7 @@
 //! What the policy in `osk` needs to know: text fields, focus and touches. The
 //! keyboard's program gets every activation, but its surface is part of the
 //! layout only while the policy wants it.
+pub(super) mod insets;
 mod panel;
 
 use super::{Room, Server};
@@ -80,6 +81,7 @@ impl Server {
     pub(super) fn text_fields(dh: &DisplayHandle) {
         dh.create_global::<Self, ZwpTextInputManagerV3, _>(2, ());
         panel::create(dh);
+        insets::create(dh);
     }
 
     /// The window that a surface belongs to, with its dialogs and popups.

@@ -1,5 +1,5 @@
 //! XDG configure policy and popup grabs.
-use super::{Room, Server, app_id, surfaces::send_scale, window_geometry};
+use super::{Room, Server, app_id, keyboard::insets, surfaces::send_scale, window_geometry};
 use smithay::reexports::wayland_server::Resource;
 use smithay::wayland::compositor::with_states;
 use smithay::{
@@ -160,10 +160,9 @@ impl Server {
             ..
         } = panel.client_area(edge).size;
         // A dialog has the room of its window.
-        let room = Room::of(self.window_root(top.wl_surface()))
-            .area(&panel)
-            .size
-            .h;
+        let room = Room::of(self.window_root(top.wl_surface()));
+        let covered = room.covered(&panel);
+        let room = room.area(&panel).size.h;
         let (min, max) = with_states(top.wl_surface(), |state| {
             let mut cached = state.cached_state.get::<SurfaceCachedState>();
             let hints = cached.current();
@@ -173,6 +172,10 @@ impl Server {
             .pixels_per_logical
             .min(f64::from(width) / f64::from(min.w.max(1)))
             .min(f64::from(height) / f64::from(min.h.max(1)));
+        insets::tell(
+            top.wl_surface(),
+            (f64::from(covered) / scale).round() as u32,
+        );
         let axis = |px: i32, min: i32, max: i32| {
             let size = (f64::from(px) / scale).round().max(1.) as i32;
             size.clamp(

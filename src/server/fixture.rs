@@ -71,6 +71,10 @@ struct Client {
     fields: Option<[keyboard::Fields; 2]>,
     panels: Option<keyboard::Panels>,
     dismissals: Vec<u32>,
+    insets: Option<keyboard::insets::Manager>,
+    /// By the number of the window
+    covered: Vec<(u32, u32)>,
+    bars: Vec<(u32, u32)>,
     methods: Option<keyboard::Methods>,
     layer_configures: Vec<(u32, i32, i32)>,
     synced: bool,
@@ -146,6 +150,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Client {
                     s.fields = Some([1, 2].map(|version| r.bind(name, version, q, ())));
                 }
                 "denial_text_input_panel_manager_v1" => s.panels = Some(r.bind(name, 2, q, ())),
+                "denial_insets_manager_v1" => s.insets = Some(r.bind(name, 3, q, ())),
                 "zwp_input_method_manager_v2" => s.methods = Some(r.bind(name, 1, q, ())),
                 "wl_seat" => {
                     let seat = r.bind::<wl_seat::WlSeat, _, _>(name, 1, q, ());

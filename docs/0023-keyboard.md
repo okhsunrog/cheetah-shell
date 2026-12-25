@@ -58,6 +58,10 @@ keyboard itself stays clear of the status, which is at the side in landscape, an
 A window has a smallest size, and in landscape there is less room than that. It is not scaled down for the keyboard, as it is for
 a screen that is too narrow. It keeps its size and moves up until the line of the caret shows.
 
+A client that wants to keep the field in sight itself asks for `denial_insets_manager_v1`. Its window stays as it is, and it hears
+once how many logical pixels at its bottom are under the keyboard and the strip, and 0 when they are free again. This is for
+[Android](0024-android-windows.md#the-keyboard).
+
 A key types when it is pressed. For a finger at the edge of the display, where Back begins, the keyboard hears of the press when
 the finger is lifted, moves another way or stays for 80 ms.
 
@@ -83,7 +87,8 @@ and waits longer each time it does not stay.
 [osk.rs](../src/osk.rs) is the decision, without a clock or a Wayland type of its own. [Its tests](../src/osk/tests.rs) are the
 rules above. [server/keyboard.rs](../src/server/keyboard.rs) tells it about fields, focus and touches,
 [layers.rs](../src/server/layers.rs) places the surface or not, [keyboard/panel.rs](../src/server/keyboard/panel.rs) tells clients
-that it was closed, [input/keyboard.rs](../src/input/keyboard.rs) is the long press,
+that it was closed, [keyboard/insets.rs](../src/server/keyboard/insets.rs) how much of a window it covers,
+[input/keyboard.rs](../src/input/keyboard.rs) is the long press,
 [layout.rs](../src/layout.rs) has the places in the strip,
 [runtime/keyboard.rs](../src/runtime/keyboard.rs) the process
 and [runtime/keyboard/layouts.rs](../src/runtime/keyboard/layouts.rs) the layouts.

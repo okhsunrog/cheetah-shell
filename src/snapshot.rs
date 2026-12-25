@@ -583,7 +583,7 @@ impl SceneSnapshot {
             let edge_to_edge = room.edge_to_edge;
             let available = panel.client_area(edge_to_edge).size;
             let mut placement = Placement::fit(card, layout.card_scale, available, bounds.size);
-            if let Some(caret) = room.caret {
+            if let Some(caret) = room.yields() {
                 placement = Placement::typing(card, available, bounds.size, caret);
             }
             let mut trees = Vec::new();

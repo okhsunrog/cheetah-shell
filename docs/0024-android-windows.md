@@ -16,6 +16,16 @@ not have, so a program that takes the name wins nothing by it.
 A swipe from the side is Android's Back key there, evdev's `KEY_BACK`. Other applications get Escape, or Alt+Left with
 `CHEETAH_BACK_KEY`. Android's key map gives Escape no meaning: only a dialog that looks for it would close.
 
+## The keyboard
+
+A window of Android does not get smaller for the [on-screen keyboard](0023-keyboard.md). There a new size is a new configuration:
+the field loses its focus, and Android closes the keyboard that has just opened. droidloom asks for the height that is covered
+instead, with `denial_insets_manager_v1`, and Android handles it like that of a keyboard of its own.
+
+The shell offers the third version, in which it says that none of its bars lies over a window. From a compositor with an older one
+droidloom expects the bars of Denial and leaves 48 and 24 logical pixels free for them. With the protocol it also takes the
+shell for Denial in one more way: it no longer reads its list of applications that go on while hidden.
+
 ## Launches and names
 
 An icon runs `droidloomctl launch`, which ends as soon as Android has taken the request, and the window comes from a program
