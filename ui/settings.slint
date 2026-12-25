@@ -110,7 +110,6 @@ export global PowerUi {
     in-out property <[PowerOffer]> sinks;
     in-out property <bool> ready;
     in-out property <bool> failed;
-    in-out property <bool> busy;
     callback change(string,int);
     public pure function span(minutes: int) -> string {
         return minutes < 60 ? @tr("{} min", minutes) : @tr("{} h {} min", floor(minutes / 60), mod(minutes, 60));
@@ -282,10 +281,10 @@ component PowerChoice inherits Rectangle {
     height: 48px; border-radius: 12px;
     background: root.selected ? #b7ebd8 : touch.pressed ? #384c50 : #293c43;
     accessible-role: button; accessible-label: root.title;
-    accessible-action-default => { if !PowerUi.busy { root.choose(); } }
+    accessible-action-default => { root.choose(); }
     Text { text: root.title; font-size: 13px; color: root.selected ? #13392f : #eef7f1;
         wrap: word-wrap; horizontal-alignment: center; vertical-alignment: center; }
-    touch := TouchArea { enabled: !PowerUi.busy; clicked => { root.choose(); } }
+    touch := TouchArea { clicked => { root.choose(); } }
 }
 
 component Fact inherits Rectangle {
@@ -388,14 +387,14 @@ component BatteryPanel inherits VerticalLayout {
         Row { title: @tr("Battery health"); glyph: @image-url("icons/material/device_battery_full.svg"); accent: #ffd1ab;
             subtitle: root.d.soh; clicked => { Preferences.section = Section.health; } }
         Row { title: @tr("Pause charging"); glyph: @image-url("icons/power/bolt.svg"); accent: #ffe09c;
-            interactive: !PowerUi.busy && !root.d.once && (root.connected || root.d.paused);
+            interactive: !root.d.once && (root.connected || root.d.paused);
             subtitle: root.connected ? @tr("Until disconnected") : @tr("No external power"); toggle: true; checked: root.d.paused;
             clicked => {PowerUi.change("pause",root.d.paused ? 0 : 1);} }
     }
     if PowerUi.ready && root.page == Section.charge : VerticalLayout {
         spacing: 5px;
         Row { title: @tr("Limit charging"); subtitle: @tr("Kept across restarts"); checked: root.d.enabled; toggle: true;
-            interactive: !PowerUi.busy; clicked => { PowerUi.change("enabled",root.d.enabled ? 0 : 1); } }
+            clicked => { PowerUi.change("enabled",root.d.enabled ? 0 : 1); } }
         if root.d.enabled : VerticalLayout {
             spacing: 5px;
             Label { text: @tr("Stop at {}%",root.d.limit); }
@@ -412,14 +411,14 @@ component BatteryPanel inherits VerticalLayout {
             }
             Hint { text: @tr("Separate thresholds avoid repeated charging near the limit."); }
             Row { title: @tr("Charge to 100% once"); subtitle: @tr("Reset at full charge or unplug"); toggle: true; checked: root.d.once;
-                interactive: !PowerUi.busy && !root.d.paused && (root.connected || root.d.once);
+                interactive: !root.d.paused && (root.connected || root.d.once);
                 clicked => {PowerUi.change("once",root.d.once ? 0 : 1);} }
         }
         Label { text: @tr("Power sources"); }
         Row { title: @tr("Wireless charging"); subtitle: @tr("USB takes priority"); toggle: true; checked: root.d.qi;
-            interactive: !PowerUi.busy; clicked => {PowerUi.change("qi",root.d.qi ? 0 : 1);} }
+            clicked => {PowerUi.change("qi",root.d.qi ? 0 : 1);} }
         Row { title: @tr("PPS fast charging"); subtitle: @tr("On compatible USB chargers"); toggle: true; checked: root.d.pps;
-            interactive: !PowerUi.busy; clicked => {PowerUi.change("pps",root.d.pps ? 0 : 1);} }
+            clicked => {PowerUi.change("pps",root.d.pps ? 0 : 1);} }
         Hint { text: @tr("Fixed USB PD remains available without PPS. All profiles retain thermal protection."); }
     }
     if PowerUi.ready && root.page == Section.readings : VerticalLayout {

@@ -232,7 +232,10 @@ impl Session {
                     services.save(Edit::Rotation(mode));
                     tracing::info!(?mode, "rotation preference changed");
                 }
-                Action::Power(key, value) => self.power.change(key, value),
+                Action::Power(key, value) => {
+                    self.power
+                        .change(&ui.bar.global::<crate::shell_ui::PowerUi>(), key, value)
+                }
                 Action::Toggle(kind) => self.controls.push(kind),
             }
         }

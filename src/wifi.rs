@@ -106,13 +106,16 @@ trait Active {
     fn state(&self) -> zbus::Result<u32>;
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Auth {
     Open,
     Psk,
     Sae,
     Other,
 }
+
+/// The open half of a network that has an encrypted one beside it.
+const OWE_TRANSITION: u32 = 0x1000;
 
 impl Auth {
     fn detect(flags: u32, security: u32) -> Self {
@@ -121,7 +124,7 @@ impl Auth {
             Self::Sae
         } else if security & 0x100 != 0 {
             Self::Psk
-        } else if flags & 1 == 0 && security == 0 {
+        } else if flags & 1 == 0 && security & !OWE_TRANSITION == 0 {
             Self::Open
         } else {
             Self::Other
@@ -493,6 +496,17 @@ impl Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_open_network_with_an_encrypted_twin_is_open() {
+        assert_eq!(Auth::detect(0, 0), Auth::Open);
+        assert_eq!(Auth::detect(0, OWE_TRANSITION), Auth::Open);
+        assert_eq!(Auth::detect(0, 0x800), Auth::Other, "the twin itself");
+        assert_eq!(Auth::detect(1, 0), Auth::Other, "WEP");
+        assert_eq!(Auth::detect(1, 0x100 | 0x400), Auth::Sae);
+        assert_eq!(Auth::detect(1, 0x188), Auth::Psk);
+    }
+
     struct Activating(tokio::sync::mpsc::UnboundedSender<()>);
     #[zbus::interface(name = "org.freedesktop.NetworkManager.Connection.Active")]
     impl Activating {
