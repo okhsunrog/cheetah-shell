@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 pub(super) enum Motion {
     None,
     ResetCover,
+    LeaveLine,
     CancelDeck,
     FinishDeck,
     CancelDrawer,
@@ -19,6 +20,7 @@ pub(super) enum Action {
     Uncover,
     LeavePad,
     ReleaseKey,
+    Media(crate::media::Order),
     Volume { mute: bool },
     Brightness(f64),
     Home,
@@ -60,7 +62,8 @@ impl Finish {
             Contact::Navigation { .. } | Contact::Card { .. } => {
                 Self::new(Motion::CancelDeck, Action::None)
             }
-            Contact::Cover(_) => Self::new(Motion::ResetCover, Action::None),
+            Contact::Cover(..) => Self::new(Motion::ResetCover, Action::None),
+            Contact::Seek { .. } => Self::new(Motion::LeaveLine, Action::None),
             Contact::Pad => Self::new(Motion::None, Action::ReleaseKey),
             Contact::Audio(_)
             | Contact::Light { .. }
@@ -77,7 +80,7 @@ impl ShellState {
         let p = self.router.pointer;
         let moved = !self.gesture().accepts(Kind::Tap);
         let action = match contact {
-            Contact::Cover(start) => {
+            Contact::Cover(start, press) => {
                 let up = (start[1] - p[1]) * self.height_dp;
                 // Down again puts the keys of the PIN away.
                 let along = if self.pin.open() { -up } else { up };
@@ -89,7 +92,28 @@ impl ShellState {
                     match swipe {
                         true if self.pin.open() => Action::LeavePad,
                         true => Action::Uncover,
-                        false => Action::None,
+                        false => {
+                            let shown = self.shown();
+                            let frame = shown.as_ref().and_then(|s| s.shell.as_ref());
+                            press
+                                .filter(|press| self.media_hit(p, frame) == Some(*press))
+                                .map_or(Action::None, |press| {
+                                    Action::Media(crate::media::Order::Card(press.command))
+                                })
+                        }
+                    },
+                );
+            }
+            Contact::Seek { turn, .. } => {
+                let there = self.media.shown && self.media.turn == turn;
+                let seeks = !moved || self.router.arena.winner() == Some(Kind::Seek);
+                return Finish::new(
+                    Motion::LeaveLine,
+                    if there && seeks {
+                        let part = self.media.part(p[0] * self.light.width);
+                        Action::Media(crate::media::Order::Line(part))
+                    } else {
+                        Action::None
                     },
                 );
             }

@@ -1,3 +1,4 @@
+import {MediaUi, MediaCard} from "media.slint";
 export struct Notice {
     id: int, app: string, title: string, body: string, urgent: bool,
     primary: string, secondary: string, primary-key: string, secondary-key: string,
@@ -115,6 +116,10 @@ export component Cover inherits Rectangle {
             Rectangle { width: 19px; Image { width: 19px; height: 19px; source: @image-url("icons/material/social_notifications.svg"); colorize: #b7ebd8; } }
             Text { text: @tr("Notifications") + "  ·  " + SystemUi.notices.length; color: #edf8f4; font-size: 15px; vertical-alignment: center; }
         }
+    }
+    if MediaUi.view.shown && !root.keys : MediaCard {
+        strip: true; cover: true; key: MediaUi.cover.key * 1px;
+        x: MediaUi.cover.left * 1px; y: MediaUi.cover.top * 1px; width: MediaUi.cover.width * 1px; height: MediaUi.cover.height * 1px;
     }
     if !root.keys : Path { y: root.height - 89px; x: (root.width - 18px)/2; width: 18px; height: 9px;
         commands: "M 1 8 L 9 1 L 17 8"; stroke: #b7ebd8; stroke-width: 2px; }

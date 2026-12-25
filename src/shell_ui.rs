@@ -10,6 +10,7 @@ use std::{
 
 use crate::{input::Layer, lifecycle::Catalog, panel::Panel, settings::Toggle};
 mod icons;
+mod media;
 mod painter;
 mod tiles;
 pub use painter::Painter;
@@ -174,6 +175,7 @@ pub enum Action {
     ScreenLock(crate::pin::Change),
     Toggle(Toggle),
     Close,
+    Media(crate::media::Command),
 }
 slint::include_modules!();
 
@@ -305,6 +307,16 @@ pub fn render_bar(
         if let Some(choice) = crate::power_menu::Choice::ALL.get(row as usize) {
             queue.borrow_mut().push(Action::PowerMenu(*choice));
         }
+    });
+    let queue = actions.clone();
+    bar.global::<MediaUi>().on_press(move |key| {
+        use crate::media::Command;
+        let command = match key {
+            MediaKey::Previous => Command::Previous,
+            MediaKey::Toggle => Command::Toggle,
+            MediaKey::Next => Command::Next,
+        };
+        queue.borrow_mut().push(Action::Media(command));
     });
     on!(on_expand() => Action::Expand);
     on!(on_card_action(task, action) => Action::Card(crate::wm::TaskId(task), action));

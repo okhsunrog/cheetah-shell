@@ -17,6 +17,7 @@ mod gesture;
 mod haptics;
 #[cfg(feature = "phone")]
 mod kms;
+mod media;
 mod monitor;
 mod notifications;
 mod panel;

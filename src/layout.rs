@@ -42,6 +42,9 @@ pub struct ShellFrame {
     pub settings_active: bool,
     pub cover: Option<Rect>,
     pub pad: Option<crate::pin::Grid>,
+    pub media: Option<crate::media::Buttons>,
+    /// The line of the player on the open shade, and the model it belongs to.
+    pub media_line: Option<crate::media::Model>,
     pub opening: Option<Launch>,
     pub empty: bool,
     pub progress: f64,
@@ -98,6 +101,9 @@ impl ShellFrame {
         let pad = cover
             .filter(|_| s.pin.open())
             .map(|dst| crate::pin::Grid::new(dst, (a.pw, a.ph), a.scale));
+        let media = cover
+            .filter(|_| !s.pin.open())
+            .and_then(|dst| crate::media::Buttons::new(&s.media, dst, (a.pw, a.ph), a.scale));
         let layers = crate::system::Stack::sample(s, app, work, a.scale);
         let mut settings = None;
         let mut placements = Vec::new();
@@ -157,6 +163,8 @@ impl ShellFrame {
             settings_active: s.settings_active(),
             cover,
             pad,
+            media,
+            media_line: Some(s.media).filter(|m| m.shown && m.can.seek && shade_position == 1.),
             opening,
             empty: lift.is_empty(),
             progress: lift.progress,

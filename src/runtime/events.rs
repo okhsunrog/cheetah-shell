@@ -69,6 +69,7 @@ impl Compositor {
                 .then(slint::platform::duration_until_next_timer_update)
                 .flatten(),
             self.notices.timeout(),
+            self.media.timeout(now),
             self.shell
                 .router
                 .volume_key
@@ -384,6 +385,8 @@ impl Compositor {
             self.scheduler.request(Reason::Shell);
         }
         self.notices
+            .update(&mut self.shell, &mut self.bar, &self.services);
+        self.media
             .update(&mut self.shell, &mut self.bar, &self.services);
         let now = Instant::now();
         if (animate || self.shell.hold_wait(now) == Some(Duration::ZERO))

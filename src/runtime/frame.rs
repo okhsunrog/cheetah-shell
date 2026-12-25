@@ -84,6 +84,7 @@ impl Compositor {
             shell_ui::Atlas::new(&panel).with_settings(self.shell.wm.settings_index().is_some()),
         );
         self.shell.configure_geometry(&panel, self.bar.atlas);
+        self.shell.media.line = self.bar.media_line();
         let prefs = self.bar.bar.global::<shell_ui::Preferences>();
         self.shell.light.settings_y =
             (prefs.get_section() == shell_ui::Section::Display).then(|| {

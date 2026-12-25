@@ -1,5 +1,6 @@
 import {SystemUi, NoticeCard} from "system.slint";
 import {Preferences} from "settings.slint";
+import {MediaUi, MediaCard} from "media.slint";
 import {Theme} from "../look/theme.slint";
 export struct AppTile { app-index: int, title: string, icon: image, has-icon: bool, initial: string }
 export component AppButton inherits Rectangle {
@@ -146,10 +147,27 @@ export component ShadePage inherits Rectangle {
     }
     property <int> page-index;
     property <bool> split: self.width >= 600px && self.height < 600px;
+    // The player is below the tiles. Lying down, if there is no room above the edge that goes Home, it is above
+    // the notifications.
+    property <bool> player: MediaUi.view.shown;
+    property <length> below-tiles: tiles.y + tiles.height + 8px;
+    property <bool> player-aside: root.split && root.below-tiles + media.height > root.height - 26px;
+    media := MediaCard {
+        visible: root.player; strip: root.compact;
+        x: root.player-aside ? parent.width / 2 + 8px : root.pad; y: root.player-aside ? tiles.y : root.below-tiles;
+        width: root.player-aside ? parent.width / 2 - 8px - root.pad : tiles.width;
+    }
+    out property <length> media-x: media.x + media.line-x;
+    out property <length> media-y: media.y + media.line-y;
+    out property <length> media-width: media.line-width;
+    out property <length> media-height: media.line-height;
+    // Where the notifications begin.
+    property <length> list-top: (root.split ? tiles.y : root.below-tiles)
+        + (root.player && (root.player-aside || !root.split) ? media.height + 8px : 0px);
     notice-area := Rectangle {
         x: root.split ? parent.width / 2 + 8px : root.pad;
         // The brightness rail spans both columns. Its whole row owns input.
-        y: root.split ? tiles.y : tiles.y + tiles.height + 8px;
+        y: root.list-top;
         width: parent.width - self.x - root.pad;
         // Leave room for a complete card and its actions on short displays.
         height: max(root.split ? min(176px, parent.height - self.y) : 0px,

@@ -27,7 +27,7 @@ impl Arena {
         use Contact::*;
         match contact {
             Client => Self::exclusive(Kind::Client),
-            Cover(_) | Pad => Self::exclusive(Kind::Cover),
+            Cover(..) | Pad => Self::exclusive(Kind::Cover),
             Audio(_) => Self::exclusive(Kind::Volume),
             Banner(..) => Self::exclusive(Kind::Banner),
             Power(_) => Self::new(&[Kind::Tap]),
@@ -37,6 +37,7 @@ impl Arena {
             SideBar(_) => Self::new(&[Kind::Tap, Kind::Back]),
             Shade { .. } => Self::new(&[Kind::Tap, Kind::Shade]),
             HomeEdge { .. } => Self::new(&[Kind::Tap, Kind::HomeEdge]),
+            Seek { .. } => Self::new(&[Kind::Tap, Kind::Seek, Kind::Shade]),
             Launcher { home: true, .. } => {
                 Self::new(&[Kind::Tap, Kind::Drawer, Kind::Page, Kind::Shade])
             }
@@ -60,6 +61,7 @@ impl Arena {
             | Launcher { start, .. }
             | Shade { start, .. }
             | HomeEdge { start, .. }
+            | Seek { start, .. }
             | SettingsEdge { start, .. }
             | SideBar(start) => start,
             _ => return,
@@ -102,6 +104,13 @@ impl Arena {
             },
             Shade { .. } if drag => {
                 self.claim(Kind::Shade);
+            }
+            // Along the line, or away with the shade.
+            Seek { .. } => {
+                let (x, y) = (dx * extent.width, dy * extent.height);
+                if x.max(y) > 8. {
+                    self.claim(if y > x { Kind::Shade } else { Kind::Seek });
+                }
             }
             HomeEdge { .. } if drag => {
                 self.claim(Kind::HomeEdge);

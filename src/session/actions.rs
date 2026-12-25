@@ -116,6 +116,7 @@ impl Session {
                         | Action::Search
                         | Action::Page(_)
                         | Action::Close
+                        | Action::Media(_)
                         | Action::Expand
                         | Action::Card(_, CardAction::Menu | CardAction::Close)
                         | Action::Launch(..)
@@ -234,6 +235,9 @@ impl Session {
                 }
                 Action::Power(key, value) => self.power.change(key, value),
                 Action::Toggle(kind) => self.controls.push(kind),
+                Action::Media(command) => {
+                    input.media_orders.push(crate::media::Order::Card(command))
+                }
             }
         }
         changed

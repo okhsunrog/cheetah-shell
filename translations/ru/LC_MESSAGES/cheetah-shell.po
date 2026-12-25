@@ -902,3 +902,15 @@ msgstr "Вкл."
 msgctxt "tile"
 msgid "Off"
 msgstr "Выкл."
+
+msgid "Previous track"
+msgstr "Предыдущий трек"
+
+msgid "Next track"
+msgstr "Следующий трек"
+
+msgid "Play"
+msgstr "Воспроизвести"
+
+msgid "Pause"
+msgstr "Пауза"
