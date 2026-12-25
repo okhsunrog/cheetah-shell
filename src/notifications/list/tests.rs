@@ -27,6 +27,7 @@ fn row(id: u32, app: &str, body: usize) -> Row {
         urgent: false,
         actions: vec![],
         picture: None,
+        clearable: true,
     }
 }
 
@@ -115,6 +116,25 @@ fn an_application_with_many_notifications_shows_the_newest_and_their_number() {
     list.rest();
     list.update(now, measure);
     assert_eq!(list.cards().len(), 4);
+}
+
+#[test]
+fn a_card_that_only_its_sender_may_take_away_comes_back() {
+    for clearable in [true, false] {
+        let rows = vec![Row {
+            clearable,
+            ..row(1, "phone", 10)
+        }];
+        let (mut list, start) = list(rows);
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let spot = Spot::Card(NoticeId(1));
+        list.swipe(&spot, 100., at(0));
+        list.swipe(&spot, 600., at(300));
+        list.release(at(400));
+        let gone = list.tick(at(5_000));
+        assert_eq!(gone, clearable.then_some(NoticeId(1)));
+        assert!(!list.animating());
+    }
 }
 
 #[test]

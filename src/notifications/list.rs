@@ -674,14 +674,15 @@ impl List {
                 now,
             );
         }
-        if let Some((_, held, swipe)) = &mut self.swipe
+        if let Some((id, held, swipe)) = &mut self.swipe
             && let Swipe::Held(drag) = swipe
         {
+            let leaves = self.rows.iter().any(|r| r.id == *id && r.clearable);
             let width = f64::from(self.place.area.size.w);
             let speed = drag.velocity(now) / self.place.scale;
             let thrown = speed.abs() > 600. && speed.signum() == held.signum();
             let from = *held;
-            *swipe = if from.abs() > width * 0.35 || (thrown && from != 0.) {
+            *swipe = if leaves && (from.abs() > width * 0.35 || (thrown && from != 0.)) {
                 Swipe::Away {
                     from,
                     to: (width * 1.1).copysign(from),

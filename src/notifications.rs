@@ -134,6 +134,8 @@ enum Effect {
     Stay,
     Open,
     Close,
+    /// Go to the application of this desktop entry, if there is one.
+    Application(u32, String),
 }
 
 /// A notification as the shell shows it.
@@ -153,6 +155,8 @@ pub struct Row {
     /// Keys and labels.
     pub actions: Vec<(String, String)>,
     pub picture: Option<Pixels>,
+    /// Whether the user may take it away.
+    pub clearable: bool,
 }
 
 #[derive(Clone)]
@@ -165,6 +169,10 @@ struct Entry {
     ring: &'static str,
     /// Low urgency: it only waits in the list.
     low: bool,
+    /// The sender knows itself whether it asks for attention.
+    alert: Option<bool>,
+    /// Whether the user may take it away. A call stays until it ends.
+    clearable: bool,
     /// The application makes its own sound.
     silent: bool,
     title: String,
@@ -227,10 +235,13 @@ impl Entry {
                 .cloned()
                 .collect(),
             picture: self.picture.clone(),
+            clearable: self.clearable,
         }
     }
 }
 enum Signal {
+    /// Goes before the action it belongs to.
+    Token(u32, String),
     Closed(u32, u32),
     Action(u32, String),
 }
@@ -265,6 +276,13 @@ impl Inbox {
         let _ = self.out.send(Signal::Closed(self.next, 4));
         self.next
     }
+    /// The user has answered it.
+    fn finish(&mut self, id: u32) {
+        let stays = |e: &Entry| e.resident || !e.clearable;
+        if self.entries.iter().any(|e| e.id == id && !stays(e)) {
+            self.put_away(id, false);
+        }
+    }
     /// The user has dealt with it. `seen` also makes later versions quiet.
     fn put_away(&mut self, id: u32, seen: bool) {
         if let Some(entry) = self.entries.iter().find(|e| e.id == id) {
@@ -290,7 +308,8 @@ impl Inbox {
             let i = self.gone.iter().position(same);
             i.and_then(|i| self.gone.remove(i))
         };
-        let alert = old.as_ref().is_none_or(|old| entry.alerts_after(old));
+        let news = || old.as_ref().is_none_or(|old| entry.alerts_after(old));
+        let alert = entry.alert.unwrap_or_else(news);
         if self.entries.len() >= LIMIT {
             self.remove(self.entries.last().unwrap().id, 4);
         }
@@ -318,7 +337,7 @@ impl Inbox {
             entry.id = self.next;
         }
         let id = entry.id;
-        if alert && !entry.low {
+        if alert && (entry.alert.is_some() || !entry.low) {
             self.news.push(id);
             self.banner = Some((
                 id,
@@ -352,13 +371,19 @@ impl Inbox {
             self.remove(e.id, 1);
         }
     }
-    fn act(&mut self, revision: Revision, action: Action) -> Effect {
+    fn act(
+        &mut self,
+        revision: Revision,
+        action: Action,
+        token: impl FnOnce() -> String,
+    ) -> Effect {
         // A D-Bus message may already have changed the inbox even though
         // the display has not been refreshed yet. What came later, or means
         // something else now, is not what the user has seen.
         let id = match &action {
             Action::Clear => {
-                let known = self.entries.iter().filter(|e| e.since <= revision);
+                let known = |e: &&Entry| e.since <= revision && e.clearable;
+                let known = self.entries.iter().filter(known);
                 for id in known.map(|e| e.id).collect::<Vec<_>>() {
                     self.put_away(id, true);
                 }
@@ -375,11 +400,11 @@ impl Inbox {
         else {
             return Effect::Ignore;
         };
-        if matches!(action, Action::Dismiss(_)) {
+        if matches!(action, Action::Dismiss(_)) && e.clearable {
             self.put_away(id, true);
             return Effect::Stay;
         }
-        if matches!(action, Action::Hide(_)) {
+        if matches!(action, Action::Hide(_) | Action::Dismiss(_)) {
             e.seen = true;
         }
         if self.banner.is_some_and(|(b, _)| b == id) {
@@ -388,15 +413,17 @@ impl Inbox {
         }
         match action {
             Action::Expand(_) => Effect::Open,
-            Action::Hide(_) => Effect::Stay,
+            Action::Hide(_) | Action::Dismiss(_) => Effect::Stay,
             Action::Invoke(_, key) if e.actions.iter().any(|(k, _)| *k == key) => {
+                let _ = self.out.send(Signal::Token(id, token()));
                 let _ = self.out.send(Signal::Action(id, key));
-                if !e.resident {
-                    self.put_away(id, false);
-                }
+                self.finish(id);
                 Effect::Close
             }
-            Action::Invoke(_, key) if key == "default" => Effect::Open,
+            Action::Invoke(_, key) if key == "default" => match &e.desktop {
+                Some(entry) => Effect::Application(id, entry.clone()),
+                None => Effect::Open,
+            },
             _ => Effect::Ignore,
         }
     }
@@ -469,6 +496,9 @@ impl Service {
             desktop: Some(text(hints.text("desktop-entry"), 200)).filter(|id| !id.is_empty()),
             ring: bell::event(hints.text("category")),
             low: urgency == 0,
+            // Hints of Denial, which droidloom gives to what comes from Android.
+            alert: hints.answer("x-denial-alert"),
+            clearable: hints.answer("x-denial-clearable").unwrap_or(true),
             silent: hints.flag("suppress-sound"),
             title: text(summary, 200),
             body: lines(body),
@@ -527,6 +557,12 @@ impl Service {
         reason: u32,
     ) -> zbus::Result<()>;
     #[zbus(signal)]
+    async fn activation_token(
+        emitter: &zbus::object_server::SignalEmitter<'_>,
+        id: u32,
+        activation_token: &str,
+    ) -> zbus::Result<()>;
+    #[zbus(signal)]
     async fn action_invoked(
         emitter: &zbus::object_server::SignalEmitter<'_>,
         id: u32,
@@ -583,6 +619,16 @@ impl Hub {
                 };
                 while let Some(signal) = rx.recv().await {
                     let sent = match signal {
+                        Signal::Token(id, token) => {
+                            conn.emit_signal(
+                                None::<&str>,
+                                PATH,
+                                BUS,
+                                "ActivationToken",
+                                &(id, token),
+                            )
+                            .await
+                        }
                         Signal::Closed(id, reason) => {
                             conn.emit_signal(
                                 None::<&str>,
@@ -625,6 +671,7 @@ impl Hub {
         input: &mut ShellState,
         ui: &mut ShellUi,
         services: &crate::services::Services,
+        mut token: impl FnMut() -> String,
     ) {
         let mut inbox = self.inbox.lock().unwrap();
         let now = Instant::now();
@@ -640,10 +687,18 @@ impl Hub {
                     services.save(crate::services::preferences::Edit::Notices(setting, value));
                     inbox.dirty = true;
                 }
-                Request::At(revision, action) => match inbox.act(revision, action) {
+                Request::At(revision, action) => match inbox.act(revision, action, &mut token) {
                     Effect::Ignore => continue,
                     Effect::Open => input.shade.open(now),
                     Effect::Close => input.shade.close(now),
+                    Effect::Application(id, entry) => match ui.apps.resolve(&entry) {
+                        Some(app) => {
+                            inbox.finish(id);
+                            input.shade.close(now);
+                            ui.open(app);
+                        }
+                        None => input.shade.open(now),
+                    },
                     Effect::Stay => {}
                 },
             }
@@ -765,6 +820,8 @@ mod tests {
             desktop: None,
             ring: "message-new-instant",
             low: false,
+            alert: None,
+            clearable: true,
             silent: false,
             title: "Hello".into(),
             body: String::new(),
@@ -785,6 +842,77 @@ mod tests {
             picture: None,
         }
     }
+    fn token() -> String {
+        "token".into()
+    }
+
+    #[test]
+    fn the_token_goes_before_the_action() {
+        let (mut i, mut rx) = inbox();
+        let id = i.put(entry("a"), 0);
+        let open = Action::Invoke(NoticeId(id), "default".into());
+        assert_eq!(i.act(i.revision, open, token), Effect::Close);
+        assert!(matches!(rx.try_recv().unwrap(), Signal::Token(n, t) if n == id && t == "token"));
+        assert!(matches!(rx.try_recv().unwrap(), Signal::Action(n, _) if n == id));
+        assert!(matches!(rx.try_recv().unwrap(), Signal::Closed(n, 2) if n == id));
+    }
+    #[test]
+    fn without_an_action_a_tap_goes_to_the_application() {
+        let (mut i, mut rx) = inbox();
+        let mut note = entry("a");
+        note.actions.remove(0);
+        let id = i.put(note, 0);
+        let open = || Action::Invoke(NoticeId(id), "default".into());
+        assert_eq!(i.act(i.revision, open(), token), Effect::Open);
+        i.entries[0].desktop = Some("org.example.Mail".into());
+        assert_eq!(
+            i.act(i.revision, open(), token),
+            Effect::Application(id, "org.example.Mail".into())
+        );
+        assert!(rx.try_recv().is_err());
+        i.finish(id);
+        assert!(matches!(rx.try_recv().unwrap(), Signal::Closed(n, 2) if n == id));
+    }
+    #[test]
+    fn what_the_user_may_not_clear_stays_until_the_sender_closes_it() {
+        let (mut i, mut rx) = inbox();
+        let call = Entry {
+            clearable: false,
+            ..entry("a")
+        };
+        let id = i.put(call, 0);
+        i.act(i.revision, Action::Dismiss(NoticeId(id)), token);
+        assert!(i.banner.is_none() && i.entries[0].seen);
+        i.put(entry("a"), 0);
+        let answer = Action::Invoke(NoticeId(id), "reply".into());
+        assert_eq!(i.act(i.revision, answer, token), Effect::Close);
+        i.act(i.revision, Action::Clear, token);
+        assert_eq!(i.entries.iter().map(|e| e.id).collect::<Vec<_>>(), [id]);
+        while let Ok(signal) = rx.try_recv() {
+            assert!(!matches!(signal, Signal::Closed(n, _) if n == id));
+        }
+        i.remove(id, 3);
+        assert!(i.entries.is_empty());
+    }
+    /// Android has its own rules for what may disturb.
+    #[test]
+    fn the_sender_can_decide_whether_it_asks_for_attention() {
+        let (mut i, _rx) = inbox();
+        let with = |alert: bool, low: bool| Entry {
+            alert: Some(alert),
+            low,
+            ..entry("a")
+        };
+        let id = i.put(with(false, false), 0);
+        assert!(i.banner.is_none() && i.news.is_empty());
+        i.put(entry("a"), 0);
+        i.put(with(false, false), id);
+        assert_eq!(i.entries[1].id, id);
+        // At once, with the same words, and although it is not important.
+        i.put(with(true, true), id);
+        assert_eq!(i.banner.map(|(b, _)| b), Some(id));
+        assert_eq!((i.entries[0].id, i.news.last()), (id, Some(&id)));
+    }
     #[test]
     fn replace_then_invoke() {
         let (mut i, mut rx) = inbox();
@@ -792,7 +920,12 @@ mod tests {
         assert_eq!(i.put(entry("a"), id), id);
         assert_ne!(i.put(entry("b"), id), id);
         assert_eq!(i.entries.len(), 2);
-        i.act(i.revision, Action::Invoke(NoticeId(id), "reply".into()));
+        i.act(
+            i.revision,
+            Action::Invoke(NoticeId(id), "reply".into()),
+            token,
+        );
+        assert!(matches!(rx.try_recv().unwrap(), Signal::Token(..)));
         assert!(matches!(rx.try_recv().unwrap(),Signal::Action(n,key) if n==id && key=="reply"));
         assert!(matches!(rx.try_recv().unwrap(),Signal::Closed(n,2) if n==id));
         assert!(i.banner.is_some_and(|(b, _)| b != id));
@@ -809,7 +942,7 @@ mod tests {
         for away in [Action::Hide, Action::Dismiss] {
             let (mut i, _rx) = inbox();
             let id = i.put(at(0, "1 %"), 0);
-            i.act(i.revision, away(NoticeId(id)));
+            i.act(i.revision, away(NoticeId(id)), token);
             assert!(i.banner.is_none());
             for (ms, body) in [(200, "2 %"), (400, "3 %"), (90_000, "Done")] {
                 assert_eq!(i.put(at(ms, body), id), id);
@@ -838,7 +971,11 @@ mod tests {
         for (ms, news) in [(200, false), (60_000, true)] {
             let (mut i, _rx) = inbox();
             let id = i.put(at(0, "One"), 0);
-            i.act(i.revision, Action::Invoke(NoticeId(id), "default".into()));
+            i.act(
+                i.revision,
+                Action::Invoke(NoticeId(id), "default".into()),
+                token,
+            );
             assert!(i.entries.is_empty());
             assert_eq!(i.put(at(ms, "Two"), id), id);
             assert_eq!((i.entries.len(), i.banner.is_some()), (1, news), "{ms}");
@@ -907,17 +1044,22 @@ mod tests {
             i.put(next, id);
         }
         let later = i.put(entry("a"), 0);
-        i.act(displayed, Action::Invoke(NoticeId(id), "reply".into()));
+        i.act(
+            displayed,
+            Action::Invoke(NoticeId(id), "reply".into()),
+            token,
+        );
+        assert!(matches!(rx.try_recv().unwrap(), Signal::Token(..)));
         assert!(
             matches!(rx.try_recv().unwrap(), Signal::Action(n, key) if n == id && key == "reply")
         );
         let kept = i.put(entry("a"), 0);
-        i.act(displayed.next(), Action::Clear);
+        i.act(displayed.next(), Action::Clear, token);
         assert_eq!(
             i.entries.iter().map(|e| e.id).collect::<Vec<_>>(),
             [kept, later]
         );
-        i.act(i.revision, Action::Clear);
+        i.act(i.revision, Action::Clear, token);
         assert!(i.entries.is_empty());
     }
     /// Two downloads must not change places all the time.
@@ -970,7 +1112,12 @@ mod tests {
         item.resident = true;
         item.expires = Some(Instant::now());
         let id = i.put(item, 0);
-        i.act(i.revision, Action::Invoke(NoticeId(id), "default".into()));
+        i.act(
+            i.revision,
+            Action::Invoke(NoticeId(id), "default".into()),
+            token,
+        );
+        assert!(matches!(rx.try_recv().unwrap(), Signal::Token(..)));
         assert!(matches!(rx.try_recv().unwrap(),Signal::Action(n,key) if n==id && key=="default"));
         assert_eq!(i.entries.len(), 1);
         i.expire(Instant::now());
@@ -993,7 +1140,7 @@ mod tests {
             i.put(entry("a"), 0);
         }
         assert_eq!(i.entries.len(), LIMIT);
-        i.act(i.revision, Action::Clear);
+        i.act(i.revision, Action::Clear, token);
         assert!(i.entries.is_empty() && i.banner.is_none());
     }
 
@@ -1009,21 +1156,29 @@ mod tests {
             Action::Dismiss(NoticeId(id)),
             Action::Invoke(NoticeId(id), "delete".into()),
         ] {
-            assert_eq!(i.act(displayed, action), Effect::Ignore);
+            assert_eq!(i.act(displayed, action, token), Effect::Ignore);
         }
-        i.act(displayed, Action::Clear);
+        i.act(displayed, Action::Clear, token);
         assert_eq!(i.entries.len(), 1);
         assert!(rx.try_recv().is_err());
         let displayed = i.revision;
         assert_eq!(
-            i.act(displayed, Action::Invoke(NoticeId(id), "reply".into())),
+            i.act(
+                displayed,
+                Action::Invoke(NoticeId(id), "reply".into()),
+                token
+            ),
             Effect::Ignore
         );
         assert!(rx.try_recv().is_err());
         i.entries[0].expires = Some(Instant::now());
         i.expire(Instant::now());
         assert_eq!(
-            i.act(displayed, Action::Invoke(NoticeId(id), "delete".into())),
+            i.act(
+                displayed,
+                Action::Invoke(NoticeId(id), "delete".into()),
+                token
+            ),
             Effect::Ignore
         );
         assert!(matches!(rx.try_recv().unwrap(),Signal::Closed(n,1) if n==id));

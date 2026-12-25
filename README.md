@@ -526,7 +526,8 @@ mode. Pull a banner down to see the list. Swipe it sideways to dismiss it
 or up to hide just the banner. It then stays away when the application
 replaces the notification, unless that becomes critical. The progress of a
 download does not hold its banner either: a new version is news after ten
-seconds without one. Tap it for the default action.
+seconds without one. Tap it for the default action, or for the application
+if it has none.
 
 The list in the shade scrolls. Swipe a card sideways to dismiss it, tap the
 mark in its corner for the whole text. An application with three or more

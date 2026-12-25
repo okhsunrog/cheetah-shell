@@ -14,6 +14,10 @@ So the progress of a download shows its banner once and stays where it is in the
 notification for all its messages is heard again. An application may go on replacing one that the user has dismissed or
 answered. It comes back under its old number, and the same rules decide whether it is heard.
 
+A sender can decide itself with `x-denial-alert`, a hint of [Denial](https://github.com/denialwm/denial). [droidloom](0024-android-windows.md)
+gives it to each notification of Android, by the rules that the user has set there. It wins over the ones above and over a low
+urgency, but not over do not disturb.
+
 | Asked for attention | Display on | Cover or dark display | Do not disturb |
 | --- | --- | --- | --- |
 | Banner | yes, unless the shade is open | no | critical only |
@@ -54,8 +58,17 @@ An application with three or more notifications shows the newest one and a line 
 | --- | --- |
 | Up and down | Scrolls. Up from the end of the list closes the shade |
 | Sideways on a card | Takes the card along. Past a third of its width, or thrown, it is dismissed |
-| Tap on a card | The default action |
+| Tap on a card | The default action, or the application of the `desktop-entry` if there is none |
 | Tap on a moving list | Stops it |
+
+With the hint `x-denial-clearable` set to false only the sender takes a card away, as with a call: it comes back from a
+swipe, Clear all leaves it, and it stays after an answer.
+
+### Who comes to the front
+
+Before `ActionInvoked` the shell sends `ActivationToken`. With it the application may bring its window to the front, for ten
+seconds or until the user touches another one ([activation.rs](../src/server/activation.rs)). An application that ignores the
+token stays where it is, as before.
 
 ### Motion without paint
 

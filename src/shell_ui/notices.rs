@@ -106,6 +106,7 @@ impl ShellUi {
             has_picture: picture.is_some(),
             picture: picture.unwrap_or_default(),
             group: row.group.as_str().into(),
+            clearable: row.clearable,
             ..Default::default()
         }
     }

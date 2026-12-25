@@ -378,6 +378,7 @@ mod tests {
             urgent: false,
             actions: vec![("reply".into(), "Reply".into())],
             picture: None,
+            clearable: true,
         });
         let mut list = List::default();
         list.place(rect(20, 400, 360, 400), (400, 800), 1.);

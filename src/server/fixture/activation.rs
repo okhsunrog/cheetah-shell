@@ -155,6 +155,37 @@ fn an_android_window_that_nobody_asked_for_can_only_end_a_launch() {
 }
 
 #[test]
+fn the_answer_to_a_notification_opens_its_application_until_another_is_touched() {
+    let mut f = Fixture::new();
+    f.map_fullscreen();
+    let frame = f.submit();
+    assert!(f.server.frames.borrow_mut().complete(frame));
+    let task = f.input.wm.active().unwrap().id;
+    let request = |f: &mut Fixture, token: String| {
+        let surface = f.client.surface.clone().unwrap();
+        f.client
+            .activation
+            .clone()
+            .unwrap()
+            .activate(token, &surface);
+        f.sync();
+        // The shade closes and an unrelated launch ends meanwhile.
+        f.server.revoke_activation(false);
+        f.server.sync_launch_grant(None);
+        f.server.take_activation(&f.input.wm, None)
+    };
+    let token = f.server.notice_token();
+    f.server.revoke_activation(false);
+    f.server.sync_launch_grant(None);
+    let answer = request(&mut f, token.clone());
+    assert!(matches!(answer, Some(crate::server::Activation::Client(id)) if id == task));
+    assert!(request(&mut f, token).is_none());
+    let late = f.server.notice_token();
+    f.touch_serial();
+    assert!(request(&mut f, late).is_none());
+}
+
+#[test]
 fn shade_and_lock_revoke_client_authority() {
     let mut f = Fixture::new();
     f.map_fullscreen();

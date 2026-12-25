@@ -34,6 +34,12 @@ client that is a refusal. For Android it ends the launch that waits for a window
 A window has the scale from `fractional-scale-v1`. For things without a window, such as the pages of a browser, Android takes
 the scale of the display from the size in `xdg-output`. Without that it would be 4 where a window has 3.5.
 
+## Notifications
+
+droidloom passes Android's notifications on as [ordinary ones](0027-notifications.md), with hints that say whether to make
+a noise about it and whether the user may take it away. It hands the activation token of an answer to the window that Android
+opens for it. Without one the window would stay behind the current one, because Android has no press of the user to show.
+
 ## Hidden windows
 
 xdg-shell's `suspended` is more than a hint for droidloom: it stops the application, as if the user had left it, and starts it
@@ -48,3 +54,8 @@ again later. So the shell is careful with it ([activity.rs](../src/lifecycle/act
 
 droidloom writes a desktop entry for each launcher icon of Android. The shell watches the
 [directories of entries](0012-service-runtime.md), so an application that Android has installed is in All Apps a second later.
+
+## The display goes dark
+
+`zwlr_output_power_v1` tells a client whether the display is lit ([output_power.rs](../src/server/output_power.rs)). droidloom
+puts Android to sleep with it. A client can only ask: a wish for another state gets the present one as the answer.
